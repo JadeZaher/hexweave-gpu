@@ -142,20 +142,22 @@ fn infer_snapshot(
     let options = config
         .connected
         .context("connected completion requires connected options")?;
-    let (root, manifest, window) = match &config.data {
-        Data::Corpus {
-            root,
-            manifest_sha256,
-            window,
-        } => (root, manifest_sha256, *window),
-        _ => anyhow::bail!("connected completion requires a corpus checkpoint"),
+    let Data::Corpus {
+        root,
+        manifest_sha256: manifest,
+        window,
+    } = &config.data
+    else {
+        anyhow::bail!("connected completion requires a corpus checkpoint");
     };
+    let window = *window;
     ensure!(
         (1..=geometry.context).contains(&window),
         "connected completion window exceeds context"
     );
     let identity = config.identity()?;
     tuning::install(config.knobs());
+    super::gpu_live::reset_session(true);
     let loaded = connected_checkpoint::load(path, scratch, geometry, &identity, options.workers)?;
     let state = State::restore(&loaded.payloads, geometry, config.seed)?;
     ensure!(
@@ -199,7 +201,8 @@ fn infer_snapshot(
         "excluded_from_fingerprint": ["read-and-cache-statistics", "isolated-generation-memory"],
         "weights_and_predictor_frozen": true, "training_stop_ignored": true,
         "budget_seconds": TIMEOUT.as_secs(), "elapsed_seconds": started.elapsed().as_secs_f64(),
-        "paging": store.stats(), "corpus_opened": true, "context_bytes": context.len(),
+        "paging": store.stats(), "gpu_vram_paging": super::gpu_live::stats(),
+        "corpus_opened": true, "context_bytes": context.len(),
     });
     report
         .as_object_mut()

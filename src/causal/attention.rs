@@ -71,13 +71,12 @@ pub(super) fn backward(
 }
 
 pub(super) fn dot(left: &[f32], right: &[f32]) -> f32 {
-    left.iter().zip(right).map(|(a, b)| a * b).sum()
+    super::connected_simd::dot_candidate(left, right)
 }
 
 pub(super) fn weighted_sum(output: &mut [f32], memory: &[f32], weights: &[f32]) {
-    for (row, &weight) in memory.chunks_exact(output.len()).zip(weights) {
-        for (sum, &value) in output.iter_mut().zip(row) {
-            *sum += weight * value;
-        }
-    }
+    let cols = output.len();
+    let count = (memory.len() / cols.max(1)).min(weights.len());
+    let sum = super::connected_simd::rows_transpose(memory, cols, 0, count, weights);
+    super::connected_simd::add_slice(output, &sum);
 }

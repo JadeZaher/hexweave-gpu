@@ -24,6 +24,7 @@ pub(super) fn run(config: &Config) -> Result<Value> {
     config.validate()?;
     let options = config.connected.context("connected options missing")?;
     tuning::install(config.knobs());
+    super::gpu_live::reset_session(false);
     let Data::Corpus {
         root,
         manifest_sha256,
@@ -67,6 +68,7 @@ pub(super) fn run(config: &Config) -> Result<Value> {
         "elapsed_seconds": started.elapsed().as_secs_f64(), "training_seconds": training_seconds,
         "anchors_per_training_second": (state.anchors - initial_anchors) as f64 / training_seconds.max(1e-9),
         "eval": final_eval, "mechanism": state.counters, "paging": store.stats(),
+        "gpu_vram_paging": super::gpu_live::stats(),
         "gains": log::gains(&state, &store), "trust": log::trust(&state), "run_identity": identity,
         "from_scratch": !config.resume, "initial_anchors": initial_anchors, "readout_prior": READOUT_PRIOR,
         "memory_records": state.memory.records.len(), "predictor_fits": state.predictor.fits,

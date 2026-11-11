@@ -50,7 +50,15 @@ pub(super) fn forward_visit(
     history: &[f32],
 ) -> Result<Cache> {
     let scale = (tile.geometry.width as f32).sqrt().recip();
-    let mut gate = tile.project(G, normalized, scale)?;
+    let (mut gate, preactivation) =
+        if let Some(res) = super::gpu_live::try_project_ga(tile, normalized, scale) {
+            res?
+        } else {
+            (
+                tile.project(G, normalized, scale)?,
+                tile.project(A, normalized, scale)?,
+            )
+        };
     for value in &mut gate {
         *value = if *value >= 0.0 {
             1.0 / (1.0 + (-*value).exp())
@@ -59,7 +67,6 @@ pub(super) fn forward_visit(
             e / (1.0 + e)
         };
     }
-    let preactivation = tile.project(A, normalized, scale)?;
     let mut curved = Vec::with_capacity(tile.geometry.ffn);
     for (j, &z) in preactivation.iter().enumerate() {
         curved.push(curve(tile, j, z, &controls)?.0);
@@ -72,7 +79,11 @@ pub(super) fn forward_visit(
         .zip(&mask)
         .map(|((g, c), w)| g * c * w)
         .collect();
-    let output = tile.project(DOWN, &product, down_scale)?;
+    let output = if let Some(res) = super::gpu_live::try_project_down(tile, &product, down_scale) {
+        res?
+    } else {
+        tile.project(DOWN, &product, down_scale)?
+    };
     Ok(Cache {
         gate,
         preactivation,

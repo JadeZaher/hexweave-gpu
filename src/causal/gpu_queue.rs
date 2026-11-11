@@ -16,18 +16,19 @@ use anyhow::{Context, Result};
 use serde_json::json;
 use std::time::Instant;
 
-const VRAM_SLOT_CAP: usize = 4;
+pub(super) const VRAM_SLOT_CAP: usize = 4;
 
-struct VramSlot {
-    tile_id: usize,
-    version: u64,
-    ptrs: [u64; 6],
+pub(super) struct VramSlot {
+    pub(super) tile_id: usize,
+    pub(super) version: u64,
+    pub(super) mode: precision::View,
+    pub(super) ptrs: [u64; 6],
     bytes: usize,
 }
 
 /// Bounded 4-slot GPU VRAM LRU cache for tile FFN matrices `[G, A, DOWN]` and gradients `[dG, dA, dDOWN]`.
 pub(super) struct GpuTileCache {
-    slots: Vec<VramSlot>,
+    pub(super) slots: Vec<VramSlot>,
     pub hits: u64,
     pub misses: u64,
     pub evictions: u64,
@@ -47,11 +48,15 @@ impl GpuTileCache {
         }
     }
 
-    fn checkout_slot(&mut self, cuda: &CudaContext, tile: &Tile) -> Result<[u64; 6]> {
+    pub(super) fn checkout_slot(&mut self, cuda: &CudaContext, tile: &Tile) -> Result<[u64; 6]> {
         let elems = tile.geometry.width * tile.geometry.ffn;
+        let mode = tile
+            .weights
+            .as_ref()
+            .map_or(precision::View::Fp32, |w| w.mode);
         if let Some(pos) = self.slots.iter().position(|s| s.tile_id == tile.id) {
             self.hits += 1;
-            if self.slots[pos].version != tile.version {
+            if self.slots[pos].version != tile.version || self.slots[pos].mode != mode {
                 sync_slot(cuda, tile, &mut self.slots[pos])?;
             }
             let slot = self.slots.remove(pos);
@@ -71,6 +76,7 @@ impl GpuTileCache {
         let mut slot = VramSlot {
             tile_id: tile.id,
             version: 0,
+            mode,
             ptrs: [0u64; 6],
             bytes: 6 * elems * 4,
         };
@@ -106,6 +112,10 @@ fn sync_slot(cuda: &CudaContext, tile: &Tile, slot: &mut VramSlot) -> Result<()>
         cuda.copy_htod(slot.ptrs[i], w)?;
     }
     slot.version = tile.version;
+    slot.mode = tile
+        .weights
+        .as_ref()
+        .map_or(precision::View::Fp32, |w| w.mode);
     Ok(())
 }
 
@@ -243,31 +253,20 @@ pub fn gpu_bench(
         .collect();
     let (cpu_ms, cpu_out, cpu_grad) =
         run_cpu_waves(&mut store, &inputs, &upstreams, waves, wave_size)?;
-    let cuda = CudaContext::try_new()?;
-    let mut vram = GpuTileCache::new();
+    let (cuda, mut vram) = (CudaContext::try_new()?, GpuTileCache::new());
     for id in 0..VRAM_SLOT_CAP {
         let lease = store.checkout(id)?;
-        let _ = execute_stacked_tile_queue(
-            lease.tile(),
-            &inputs,
-            &upstreams,
-            wave_size,
-            Some((&cuda, &mut vram)),
-        )?;
+        let (t, ws) = (lease.tile(), wave_size);
+        let _ = execute_stacked_tile_queue(t, &inputs, &upstreams, ws, Some((&cuda, &mut vram)))?;
         store.return_read(lease)?;
     }
     let gpu_start = Instant::now();
     let (mut gpu_queue_ms, mut gpu_out, mut gpu_grad) = (0.0f64, Vec::new(), 0.0f32);
     for w in 0..waves {
-        let mut lease = store.checkout(w % TILES)?;
-        let q0 = Instant::now();
-        let (out, grads) = execute_stacked_tile_queue(
-            lease.tile(),
-            &inputs,
-            &upstreams,
-            wave_size,
-            Some((&cuda, &mut vram)),
-        )?;
+        let (mut lease, q0) = (store.checkout(w % TILES)?, Instant::now());
+        let (t, ws) = (lease.tile(), wave_size);
+        let (out, grads) =
+            execute_stacked_tile_queue(t, &inputs, &upstreams, ws, Some((&cuda, &mut vram)))?;
         gpu_queue_ms += q0.elapsed().as_secs_f64() * 1000.0;
         if w == 0 {
             (gpu_out, gpu_grad) = (out, grads.values[DOWN][0]);
@@ -280,8 +279,7 @@ pub fn gpu_bench(
     let max_diff = cpu_out
         .iter()
         .zip(&gpu_out)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f32, f32::max);
+        .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
     norm::finite(&gpu_out)?;
     let res = json!({
         "gpu_device": cuda.device_name, "total_vram_mib": cuda.total_vram_bytes / (1024 * 1024),

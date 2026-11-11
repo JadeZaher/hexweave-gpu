@@ -23,11 +23,7 @@ fn rows_product(
     );
     let output: Vec<f32> = (start..start + count)
         .map(|row| {
-            weights[row * cols..(row + 1) * cols]
-                .iter()
-                .zip(input)
-                .map(|(weight, value)| weight * value)
-                .sum()
+            super::connected_simd::dot_candidate(&weights[row * cols..(row + 1) * cols], input)
         })
         .collect();
     norm::finite(&output)?;

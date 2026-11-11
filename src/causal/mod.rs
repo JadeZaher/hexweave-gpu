@@ -78,6 +78,7 @@ mod ffn;
 mod generation;
 mod geometry;
 mod gpu_cuda;
+mod gpu_live;
 mod gpu_queue;
 mod history;
 mod immutable;

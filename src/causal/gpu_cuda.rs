@@ -49,10 +49,10 @@ pub(super) struct CudaContext {
     pub device_name: String,
     pub total_vram_bytes: usize,
     ctx: *mut c_void,
-    fn_matvec: *mut c_void,
+    pub(super) fn_matvec: *mut c_void,
     fn_outer: *mut c_void,
-    scratch_a: u64,
-    scratch_b: u64,
+    pub(super) scratch_a: u64,
+    pub(super) scratch_b: u64,
     cu_ctx_set: CuCtxSetCurrent,
     cu_sync: CuCtxSynchronize,
     cu_destroy: CuCtxDestroy,
@@ -192,7 +192,7 @@ impl CudaContext {
         }
     }
 
-    fn launch_7(
+    pub(super) fn launch_7(
         &self,
         func: *mut c_void,
         threads: u32,

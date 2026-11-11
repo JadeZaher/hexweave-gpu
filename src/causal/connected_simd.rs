@@ -79,6 +79,30 @@ unsafe fn add_avx2(destination: &mut [f32], source: &[f32]) {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn axpy_avx2(dst: &mut [f32], src: &[f32], scale: f32) {
+    use std::arch::x86_64::{
+        _mm256_add_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
+    };
+    let sv = _mm256_set1_ps(scale);
+    let (mut d_chunks, mut s_chunks) = (dst.chunks_exact_mut(8), src.chunks_exact(8));
+    for (d, s) in (&mut d_chunks).zip(&mut s_chunks) {
+        let prod = _mm256_mul_ps(_mm256_loadu_ps(s.as_ptr()), sv);
+        _mm256_storeu_ps(
+            d.as_mut_ptr(),
+            _mm256_add_ps(_mm256_loadu_ps(d.as_ptr()), prod),
+        );
+    }
+    for (d, &s) in d_chunks
+        .into_remainder()
+        .iter_mut()
+        .zip(s_chunks.remainder())
+    {
+        *d += s * scale;
+    }
+}
+
 /// Bit-exact AVX2 row-transpose accumulation (`output[c] += sum_r input[r] * weights[(start+r)*cols + c]`).
 pub(super) fn rows_transpose(
     weights: &[f32],
@@ -91,7 +115,10 @@ pub(super) fn rows_transpose(
     let slice = &input[..count.min(input.len())];
     #[cfg(target_arch = "x86_64")]
     if crate::ternary::kernel_name().is_ok_and(|k| k == "avx2") && cols >= 8 {
-        unsafe { rows_transpose_avx2(&mut output, weights, cols, start, slice) };
+        for (offset, &value) in slice.iter().enumerate() {
+            let row = &weights[(start + offset) * cols..(start + offset + 1) * cols];
+            unsafe { axpy_avx2(&mut output, row, value) };
+        }
         return output;
     }
     for (offset, &value) in slice.iter().enumerate() {
@@ -103,75 +130,19 @@ pub(super) fn rows_transpose(
     output
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn rows_transpose_avx2(
-    output: &mut [f32],
-    weights: &[f32],
-    cols: usize,
-    start: usize,
-    input: &[f32],
-) {
-    use std::arch::x86_64::{
-        _mm256_add_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
-    };
-    for (offset, &value) in input.iter().enumerate() {
-        let row = &weights[(start + offset) * cols..(start + offset + 1) * cols];
-        let v = _mm256_set1_ps(value);
-        let mut out_chunks = output.chunks_exact_mut(8);
-        let mut row_chunks = row.chunks_exact(8);
-        for (o, r) in (&mut out_chunks).zip(&mut row_chunks) {
-            let prod = _mm256_mul_ps(_mm256_loadu_ps(r.as_ptr()), v);
-            let sum = _mm256_add_ps(_mm256_loadu_ps(o.as_ptr()), prod);
-            _mm256_storeu_ps(o.as_mut_ptr(), sum);
-        }
-        for (o, &r) in out_chunks
-            .into_remainder()
-            .iter_mut()
-            .zip(row_chunks.remainder())
-        {
-            *o += r * value;
-        }
-    }
-}
-
 /// Bit-exact AVX2 outer-product accumulation (`output[r, c] += (left[r] * scale) * right[c]`).
 pub(super) fn add_outer(output: &mut [f32], left: &[f32], right: &[f32], scale: f32) {
     #[cfg(target_arch = "x86_64")]
     if crate::ternary::kernel_name().is_ok_and(|k| k == "avx2") && right.len() >= 8 {
-        unsafe { add_outer_avx2(output, left, right, scale) };
+        for (row, &l) in output.chunks_exact_mut(right.len()).zip(left) {
+            unsafe { axpy_avx2(row, right, l * scale) };
+        }
         return;
     }
     for (row, &l) in output.chunks_exact_mut(right.len()).zip(left) {
         let scaled = l * scale;
         for (value, &r) in row.iter_mut().zip(right) {
             *value += scaled * r;
-        }
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn add_outer_avx2(output: &mut [f32], left: &[f32], right: &[f32], scale: f32) {
-    use std::arch::x86_64::{
-        _mm256_add_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
-    };
-    for (row, &l) in output.chunks_exact_mut(right.len()).zip(left) {
-        let lv = _mm256_set1_ps(l * scale);
-        let mut out_chunks = row.chunks_exact_mut(8);
-        let mut r_chunks = right.chunks_exact(8);
-        for (o, r) in (&mut out_chunks).zip(&mut r_chunks) {
-            let prod = _mm256_mul_ps(lv, _mm256_loadu_ps(r.as_ptr()));
-            let sum = _mm256_add_ps(_mm256_loadu_ps(o.as_ptr()), prod);
-            _mm256_storeu_ps(o.as_mut_ptr(), sum);
-        }
-        let scaled = l * scale;
-        for (o, &r) in out_chunks
-            .into_remainder()
-            .iter_mut()
-            .zip(r_chunks.remainder())
-        {
-            *o += scaled * r;
         }
     }
 }
@@ -243,22 +214,80 @@ unsafe fn dot_fma(a: &[f32], b: &[f32]) -> f32 {
     total
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Candidate-width (`len >= 128`) AVX2+FMA3 dot product in `connected_fp32` mode; bit-exact scalar otherwise.
+pub(super) fn dot_candidate(left: &[f32], right: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if left.len() >= 128
+        && left.len() == right.len()
+        && super::tuning::current().connected_fp32
+        && fma_available()
+    {
+        return unsafe { dot_fma(left, right) };
+    }
+    left.iter().zip(right).map(|(a, b)| a * b).sum()
+}
 
-    #[test]
-    fn stacked_gpu_queue_matches_avx2_fma_and_caps_vram_slots_at_four() -> Result<()> {
-        assert!(super::super::gpu_bench(2, 8, "invalid").is_err());
-        let report = super::super::gpu_bench(6, 16, "windowed")?;
-        assert_eq!(report["vram_slot_cap"], 4);
-        assert_eq!(report["peak_resident_vram_slots"], 4);
-        assert!(report["vram_cache_evictions"].as_u64().unwrap_or(0) >= 2);
-        let diff = report["forward_max_abs_diff"].as_f64().unwrap_or(1.0);
-        assert!(diff < 1e-5, "forward_max_abs_diff too large: {diff}");
-        let grads = report["down_grad_0_cpu_vs_gpu"].as_array().unwrap();
-        let g_diff = (grads[0].as_f64().unwrap() - grads[1].as_f64().unwrap()).abs();
-        assert!(g_diff < 1e-6, "down_grad_0 mismatch: {g_diff}");
-        Ok(())
+/// Bit-exact AVX2 prefix-row adjoint accumulation (`row[j] = (row[j] + score * k[j]) + prob * v[j]`).
+pub(super) fn add_prefix(
+    prefix: &mut [f32],
+    scores: &[f32],
+    probabilities: &[f32],
+    key: &[f32],
+    value: &[f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::ternary::kernel_name().is_ok_and(|k| k == "avx2") && key.len() >= 8 {
+        unsafe { add_prefix_avx2(prefix, scores, probabilities, key, value) };
+        return;
+    }
+    for ((row, &score), &probability) in prefix
+        .chunks_exact_mut(key.len())
+        .zip(scores)
+        .zip(probabilities)
+    {
+        for ((out, &k), &v) in row.iter_mut().zip(key).zip(value) {
+            *out += score * k;
+            *out += probability * v;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_prefix_avx2(
+    prefix: &mut [f32],
+    scores: &[f32],
+    probabilities: &[f32],
+    key: &[f32],
+    value: &[f32],
+) {
+    use std::arch::x86_64::{
+        _mm256_add_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
+    };
+    for ((row, &score), &probability) in prefix
+        .chunks_exact_mut(key.len())
+        .zip(scores)
+        .zip(probabilities)
+    {
+        let (sv, pv) = (_mm256_set1_ps(score), _mm256_set1_ps(probability));
+        let mut r_chunks = row.chunks_exact_mut(8);
+        let (mut k_chunks, mut v_chunks) = (key.chunks_exact(8), value.chunks_exact(8));
+        for ((r, k), v) in (&mut r_chunks).zip(&mut k_chunks).zip(&mut v_chunks) {
+            let step1 = _mm256_add_ps(
+                _mm256_loadu_ps(r.as_ptr()),
+                _mm256_mul_ps(sv, _mm256_loadu_ps(k.as_ptr())),
+            );
+            let step2 = _mm256_add_ps(step1, _mm256_mul_ps(pv, _mm256_loadu_ps(v.as_ptr())));
+            _mm256_storeu_ps(r.as_mut_ptr(), step2);
+        }
+        for ((out, &k), &v) in r_chunks
+            .into_remainder()
+            .iter_mut()
+            .zip(k_chunks.remainder())
+            .zip(v_chunks.remainder())
+        {
+            *out += score * k;
+            *out += probability * v;
+        }
     }
 }

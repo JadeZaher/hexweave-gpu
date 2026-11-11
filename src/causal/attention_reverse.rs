@@ -134,15 +134,5 @@ fn add_prefix(
     key: &[f32],
     value: &[f32],
 ) {
-    for ((row, &score), &probability) in prefix
-        .chunks_exact_mut(key.len())
-        .zip(scores)
-        .zip(probabilities)
-    {
-        // A prefix row affects both its attention score and its weighted value.
-        for ((out, &k), &v) in row.iter_mut().zip(key).zip(value) {
-            *out += score * k;
-            *out += probability * v;
-        }
-    }
+    super::connected_simd::add_prefix(prefix, scores, probabilities, key, value);
 }
