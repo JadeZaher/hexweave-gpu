@@ -21,7 +21,10 @@ impl Accumulator {
     pub fn add(&mut self, tile: usize, gradient: TileGradients) -> Result<()> {
         let slot = &mut self.sums[tile];
         if let Some((sum, count)) = slot {
-            for (total, values) in sum.values.iter_mut().zip(&gradient.values) {
+            for (idx, (total, values)) in sum.values.iter_mut().zip(&gradient.values).enumerate() {
+                if super::gpu_live::skip_host_ffn_accum(idx) {
+                    continue;
+                }
                 norm::add(total, values)?;
             }
             *count += 1;
@@ -35,6 +38,54 @@ impl Accumulator {
     pub fn add_exact(&mut self, tile: usize, gradient: TileGradients) -> Result<()> {
         self.exact[tile] = true;
         self.add(tile, gradient)
+    }
+
+    /// Applies each routed tile's mean `Mode::RouteOnly` gradient accumulated across a wave.
+    pub fn apply_routes(
+        self,
+        state: &mut State,
+        store: &mut Store,
+        options: &Options,
+        rate: f64,
+    ) -> Result<()> {
+        for (tile, entry) in self.sums.into_iter().enumerate() {
+            let Some((mut mean, count)) = entry else {
+                continue;
+            };
+            let visits = count as f32;
+            for values in &mut mean.values {
+                values.iter_mut().for_each(|value| *value /= visits);
+            }
+            let revision = store.slots[tile].meta.revision;
+            let gain = state.gains[tile].value_at(state.epoch, revision, options);
+            let mut lease = store.checkout(tile)?;
+            let update = (|| {
+                let (tile_ref, latents) = lease.parts_mut()?;
+                connected_update::apply(
+                    tile_ref,
+                    latents,
+                    &mean,
+                    rate,
+                    gain,
+                    options,
+                    Mode::RouteOnly,
+                )
+            })();
+            match update {
+                Ok(u) => {
+                    store.commit(lease)?;
+                    state.counters.route_updates += 1;
+                    state.counters.tile_transitions += u.transitions as u64;
+                    state.counters.opposed_momentum += u.opposed_momentum as u64;
+                    track_rms(&mut state.counters, tile, u.max_rms);
+                }
+                Err(error) => {
+                    store.abort(tile);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Applies each tile's mean gradient; `use_trust = false` uses unit gain (`AnchorExact`),
@@ -67,10 +118,13 @@ impl Accumulator {
                 continue;
             }
             let visits = count as f32;
-            for values in &mut mean.values {
+            for (idx, values) in mean.values.iter_mut().enumerate() {
+                if super::gpu_live::skip_host_ffn_accum(idx) {
+                    continue;
+                }
                 values.iter_mut().for_each(|value| *value /= visits);
             }
-            let update = update_tile(store, tile, &mean, rate, gain, options)?;
+            let update = update_tile(store, tile, &mut mean, count, rate, gain, options)?;
             record(&mut state.counters, tile, &update);
         }
         Ok(())
@@ -81,13 +135,15 @@ impl Accumulator {
 fn update_tile(
     store: &mut Store,
     tile: usize,
-    mean: &TileGradients,
+    mean: &mut TileGradients,
+    count: u32,
     rate: f64,
     gain: f32,
     options: &Options,
 ) -> Result<UpdateMetrics> {
     let mut lease = store.checkout(tile)?;
     let update = (|| {
+        super::gpu_live::flush_wave_tile(lease.tile(), mean, count)?;
         let (tile, latents) = lease.parts_mut()?;
         connected_update::apply(tile, latents, mean, rate, gain, options, Mode::Local)
     })();

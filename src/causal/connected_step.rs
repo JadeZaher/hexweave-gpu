@@ -183,7 +183,7 @@ fn apply_tile_credit(
 }
 
 /// Mean fraction of FFN preactivations beyond the outer knots over the anchor's frames.
-fn knot_overflow(trace: &Trace) -> f64 {
+pub(super) fn knot_overflow(trace: &Trace) -> f64 {
     let total: f64 = trace
         .frames
         .iter()
@@ -193,7 +193,7 @@ fn knot_overflow(trace: &Trace) -> f64 {
 }
 
 /// Mean and maximum raw (pre-normalization) visit RMS over the anchor's frames.
-fn visit_rms(trace: &Trace) -> (f64, f64) {
+pub(super) fn visit_rms(trace: &Trace) -> (f64, f64) {
     let values = trace.frames.iter().map(|frame| f64::from(frame.raw_rms));
     let maximum = values.clone().fold(0.0, f64::max);
     let mean = values.sum::<f64>() / trace.frames.len().max(1) as f64;
@@ -255,7 +255,7 @@ fn update_routes(
 }
 
 /// Fits every frame's observed correction, conditioned on the anchor's label feature `target`.
-fn observe(
+pub(super) fn observe(
     state: &mut State,
     trace: &Trace,
     credit: &Credit,

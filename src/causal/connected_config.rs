@@ -71,6 +71,16 @@ pub(super) struct Options {
     pub credit_mode: CreditMode,
     #[serde(default, skip_serializing_if = "SliceMode::is_default")]
     pub slice_mode: SliceMode,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub anchor_batch: usize,
+}
+
+const fn one() -> usize {
+    1
+}
+
+const fn is_one(v: &usize) -> bool {
+    *v == 1
 }
 
 impl Default for Options {
@@ -91,6 +101,7 @@ impl Default for Options {
             local_decay: Decay::Constant,
             credit_mode: CreditMode::Lanes,
             slice_mode: SliceMode::Full,
+            anchor_batch: 1,
         }
     }
 }
@@ -101,8 +112,9 @@ impl Options {
             (1..=8).contains(&self.lanes)
                 && (1..=4).contains(&self.workers)
                 && (1..=4).contains(&self.visits)
-                && (8..=64).contains(&self.memory_capacity),
-            "connected lanes, workers, visits or memory capacity out of range"
+                && (8..=64).contains(&self.memory_capacity)
+                && (1..=64).contains(&self.anchor_batch),
+            "connected lanes, workers, visits, memory capacity or anchor_batch out of range"
         );
         ensure!(
             self.predictor_rate.is_finite()
@@ -228,6 +240,7 @@ mod tests {
             ("local_decay", json!({"kind":"inverse_sqrt","anchors":50})),
             ("credit_mode", json!("anchor_exact")),
             ("slice_mode", json!("windowed")),
+            ("anchor_batch", json!(16)),
         ] {
             let mut changed = base.clone();
             changed["connected"][key] = value;
@@ -254,29 +267,12 @@ mod tests {
             ("workers", json!(5)),
             ("gain_min", json!(0.0)),
             ("memory_capacity", json!(65)),
+            ("anchor_batch", json!(0)),
+            ("anchor_batch", json!(65)),
             ("weight_decay", json!(0.0)),
             ("weight_decay", json!(1.5)),
             ("master_rms_cap", json!(0.5)),
             ("master_rms_cap", json!(9.0)),
-        ] {
-            assert!(refused(key, value)?, "accepted {key}");
-        }
-        // Each value is in range, but a step realized at gain_max 4 would keep 1 - 1.0 * 0.5 * 4 < 0.
-        let mut decaying = base.clone();
-        decaying["rate"] = json!(0.5);
-        decaying["connected"]["weight_decay"] = json!(1.0);
-        assert!(serde_json::from_value::<Config>(decaying)?
-            .validate()
-            .is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn local_rate_and_schedule_admission_refuse_unusable_values() -> Result<()> {
-        // Out-of-range rates; the shared schedule rules (zero anchors; a cosine floor above 1,
-        // which only `Decay::validate` refuses); and a schedule reaching zero (floor 0, which
-        // only the positive-factor guard refuses).
-        for (key, value) in [
             ("local_rate", json!(0.0)),
             ("local_rate", json!(0.2)),
             ("local_decay", json!({"kind":"inverse_sqrt","anchors":0})),
@@ -289,9 +285,14 @@ mod tests {
                 json!({"kind":"cosine","anchors":9,"floor":0.0}),
             ),
         ] {
-            let shown = value.to_string();
-            assert!(refused(key, value)?, "accepted {key} {shown}");
+            assert!(refused(key, value.clone())?, "accepted {key} {value}");
         }
+        let mut decaying = base.clone();
+        decaying["rate"] = json!(0.5);
+        decaying["connected"]["weight_decay"] = json!(1.0);
+        assert!(serde_json::from_value::<Config>(decaying)?
+            .validate()
+            .is_err());
         Ok(())
     }
 }

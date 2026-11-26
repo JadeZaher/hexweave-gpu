@@ -106,7 +106,16 @@ fn drive(
             break "deadline";
         }
         let at = Instant::now();
-        super::connected_step::step(state, store, corpus, options, config.rate, true)?;
+        let wave_len = next_wave_len(config, state.anchors, options.anchor_batch);
+        super::connected_wave::step_wave(
+            state,
+            store,
+            corpus,
+            options,
+            config.rate,
+            true,
+            wave_len,
+        )?;
         *training_seconds += at.elapsed().as_secs_f64();
         if state.anchors.is_multiple_of(config.checkpoint_every) {
             checkpoint(config, state, store, identity)?;
@@ -231,4 +240,18 @@ fn evaluate(
     )?;
     log.assess(&mut evaluation, state.anchors);
     Ok(evaluation)
+}
+
+fn next_wave_len(config: &Config, anchors: u64, batch: usize) -> usize {
+    let rem_total = config.anchors.saturating_sub(anchors);
+    let rem_ckpt = config.checkpoint_every - (anchors % config.checkpoint_every);
+    let rem_eval = config.eval_every - (anchors % config.eval_every);
+    let rem_ret = if anchors < 500 && config.connected_eval.unwrap_or_default().retention_spans > 0
+    {
+        500 - anchors
+    } else {
+        u64::MAX
+    };
+    let cap = rem_total.min(rem_ckpt).min(rem_eval).min(rem_ret);
+    (batch as u64).min(cap).max(1) as usize
 }

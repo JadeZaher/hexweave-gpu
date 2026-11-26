@@ -43,6 +43,7 @@ mod connected_store_read;
 mod connected_train;
 mod connected_update;
 mod connected_update_scale;
+mod connected_wave;
 mod core_ahead;
 mod core_batch;
 mod core_best;
