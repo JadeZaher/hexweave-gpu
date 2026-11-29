@@ -135,16 +135,29 @@ pub(in crate::causal) fn estimate_bytes(
     wave + (overlay + cache + scratch_bytes(geometry)) as u64
 }
 
-/// Backward temporaries of one frame job plus the tile step's gradients: one tile-sized f32
-/// gradient each for the job, the running sum and the mean, the FFN adjoints (three FFN vectors
-/// and two width vectors) and the attention adjoints (per-head score vectors plus six width
-/// vectors). Counted by formula because those temporaries live inside `tile*`/`attention*`.
-pub(in crate::causal) fn scratch_bytes(geometry: Geometry) -> usize {
+/// Tile-sized f32 sets the estimate allows at once, an upper bound the dial tests check against the
+/// live counter (`live_bytes`). A wave's tile step holds three (the mean gradient, the proposed
+/// deltas, the rebuilt weight view) and the unbatched backward two (running sum, one visit's
+/// gradient). Single-position frozen scoring and generation are the larger case: `gather`
+/// (`connected_anchor.rs`) keeps one gradient per path frame, so a replay holds `TILES` sets at
+/// once. That is a model-sized allocation the dial does not bound; stage 4's recompute path
+/// should release each frame's gradient as it is consumed, and then this drops back to three.
+const TILE_SETS: usize = if TILES > 3 { TILES } else { 3 };
+
+/// Backward temporaries that stay formula on both sides: the FFN adjoints (three FFN vectors and
+/// two width vectors) and the attention adjoints (per-head score vectors plus six width vectors)
+/// live inside `tile*`/`attention*`, which never expose them.
+pub(in crate::causal) fn small_scratch_bytes(geometry: Geometry) -> usize {
     let (width, ffn, heads) = (geometry.width, geometry.ffn, geometry.heads);
+    4 * (3 * ffn + 2 * width + (heads + 6) * width)
+}
+
+/// The estimate's allowance for tile-sized gradient, delta and view sets plus the small scratch.
+fn scratch_bytes(geometry: Geometry) -> usize {
     let tile = geometry
         .tile_coefficients(START_TILE)
         .expect("run geometry is validated before admission");
-    4 * (3 * tile + 3 * ffn + 2 * width + (heads + 6) * width)
+    4 * TILE_SETS * tile + small_scratch_bytes(geometry)
 }
 
 /// Process-lifetime peak of measured wave activation bytes; telemetry only, never state.
@@ -193,8 +206,8 @@ fn prefix_bytes(prefix: &Prefix) -> usize {
 }
 
 /// Everything a tile-order wave holds when its backward starts, its peak: windows, frames with
-/// caches, window adjoints, readout gradients, the deep-row rolling cache and the backward
-/// temporaries (`scratch_bytes`).
+/// caches, window adjoints, readout gradients, the deep-row rolling cache and the small backward
+/// temporaries; the tile-sized allocations join through the live counter (`live_bytes`).
 pub(super) fn held_bytes(
     windows: &[super::Window],
     traces: &[super::Trace],
@@ -210,11 +223,11 @@ pub(super) fn held_bytes(
         .iter()
         .map(|t| t.embedding_gradient.len() * float)
         .sum();
-    windows + frames + adjoints + readout + deep_cache + scratch_bytes(geometry)
+    windows + frames + adjoints + readout + deep_cache + small_scratch_bytes(geometry)
 }
 
 /// Records what a frozen evaluation or generation pass holds: its prefixes and frames, the trace
-/// overlay when present, the replay's deep-row cache and the backward temporaries.
+/// overlay when present and the replay's deep-row cache (no backward, so no scratch).
 pub(in crate::causal) fn observe_frozen<'a>(
     (traces, prefixes): (&[super::Trace], impl IntoIterator<Item = &'a Prefix>),
     (overlay, deep_cache): (bool, usize),
@@ -227,7 +240,7 @@ pub(in crate::causal) fn observe_frozen<'a>(
     } else {
         0
     };
-    observe_activation(held + overlay + deep_cache + scratch_bytes(geometry));
+    observe_activation(held + overlay + deep_cache);
 }
 
 /// Test hook: clears this thread's measured peak so each phase of a flow is read on its own.

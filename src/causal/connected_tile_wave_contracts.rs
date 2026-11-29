@@ -16,7 +16,13 @@ use std::path::Path;
 /// FP32 sweep waves of 8 in tile order with K = 8 (shared steps deferred in either order),
 /// memory history off, conv rows with log spans, and a Lambert restart block.
 fn options() -> Result<Options> {
+    options_for(true, 0)
+}
+
+/// `options` with the batched-visit path on or off and `deep_rows` rows.
+fn options_for(batch_visits: bool, deep_rows: u32) -> Result<Options> {
     Ok(serde_json::from_value(json!({
+        "batch_visits":batch_visits,"deep_rows":deep_rows,
         "precision":"fp32","lanes":2,"workers":2,"credit_mode":"anchor_exact",
         "route_training":"sweep","wave_order":"tile","anchor_batch":8,"tail_queries":8,
         "memory_lag":8,"history":false,"prefix_conv":true,"rope":true,"log_spans":true,
@@ -39,7 +45,16 @@ fn arm(root: &Path, corpus: &Corpus) -> Result<(State, Store)> {
 
 /// `arm` at an explicit tile shape.
 fn arm_shape(root: &Path, corpus: &Corpus, geometry: Geometry) -> Result<(State, Store)> {
-    let options = options()?;
+    arm_with(root, corpus, geometry, options()?)
+}
+
+/// `arm_shape` under explicit options.
+fn arm_with(
+    root: &Path,
+    corpus: &Corpus,
+    geometry: Geometry,
+    options: Options,
+) -> Result<(State, Store)> {
     let state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
     let mut store = Store::new_precision(
         &root.join("tiles"),
@@ -271,9 +286,11 @@ fn phase(
     reset_peak_activation();
     run(store)?;
     let (held, estimate) = (peak_activation(), estimate_bytes(options, geometry, window));
+    let shape = (geometry.width, options.batch_visits, options.deep_rows);
+    println!("{name} {shape:?}: held {held} estimate {estimate}");
     assert!(
         held > 0 && held <= estimate,
-        "{name}: held {held} estimate {estimate}"
+        "{name} {shape:?}: held {held} estimate {estimate}"
     );
     let (resident, cap) = (store.stats().peak_resident, options.workers);
     assert!(resident <= cap, "{name}: resident {resident} cap {cap}");
@@ -289,7 +306,11 @@ fn non_candidate_shapes_flow_through_every_phase_inside_the_dials() -> Result<()
     use super::super::connected_eval_config::Options as EvalOptions;
     use super::super::core_corpus::window_before;
     let _guard = knobs();
-    for (width, ffn, heads) in [(18, 54, 3), (32, 96, 4), (64, 192, 4)] {
+    // (batched visits, deep rows): both backward paths, and the deep-row cache path.
+    for ((width, ffn, heads), (batch, deep)) in [(18, 54, 3), (32, 96, 4), (64, 192, 4)]
+        .into_iter()
+        .flat_map(|shape| [(true, 0), (false, 0), (true, 4)].map(|mode| (shape, mode)))
+    {
         let geometry = Geometry {
             width,
             ffn,
@@ -297,19 +318,19 @@ fn non_candidate_shapes_flow_through_every_phase_inside_the_dials() -> Result<()
             context: 16,
         };
         geometry.validate()?;
-        let out = fresh(&format!("tile-wave-shape-{width}"))?;
+        let out = fresh(&format!("tile-wave-shape-{width}-{batch}-{deep}"))?;
         let mut corpus = story_corpus(&out)?;
         corpus.window = geometry.context;
-        let wave_options = options()?;
+        let wave_options = options_for(batch, deep)?;
         let shape = (&wave_options, geometry, corpus.window);
         let (mut straight, mut straight_store) =
-            arm_shape(&out.join("straight"), &corpus, geometry)?;
+            arm_with(&out.join("straight"), &corpus, geometry, wave_options)?;
         phase("train", shape, &mut straight_store, |store| {
             train(&mut straight, store, &corpus, WaveOrder::Tile, 2).map(drop)
         })?;
 
         let run = out.join("run");
-        let (mut first, mut first_store) = arm_shape(&run, &corpus, geometry)?;
+        let (mut first, mut first_store) = arm_with(&run, &corpus, geometry, wave_options)?;
         let workers = first.options.workers;
         phase("checkpoint", shape, &mut first_store, |store| {
             train(&mut first, store, &corpus, WaveOrder::Tile, 1)?;
@@ -319,13 +340,23 @@ fn non_candidate_shapes_flow_through_every_phase_inside_the_dials() -> Result<()
         drop((first, first_store));
         let loaded = checkpoint::resume(&run, geometry, "identity", workers)?.unwrap();
         let mut resumed = State::restore(&loaded.payloads, geometry, 7)?;
+        // Paging and batching are not checkpointed state; the resuming options supply them.
+        resumed.options = resumed.options.with_paging(&wave_options);
         let mut store = loaded.store;
         store.set_paging(workers, 0)?;
         phase("resume", shape, &mut store, |store| {
             train(&mut resumed, store, &corpus, WaveOrder::Tile, 1).map(drop)
         })?;
-        assert_eq!(resumed.payloads()?, straight.payloads()?, "{width}");
-        assert_eq!(tiles(&mut store)?, tiles(&mut straight_store)?, "{width}");
+        assert_eq!(
+            resumed.payloads()?,
+            straight.payloads()?,
+            "{width} {batch} {deep}"
+        );
+        assert_eq!(
+            tiles(&mut store)?,
+            tiles(&mut straight_store)?,
+            "{width} {batch} {deep}"
+        );
 
         let text = b"a dog ran by the mat; the cat sat. a dog".to_vec();
         let items: Vec<(Vec<u8>, u8, u64)> = (1..9)
@@ -353,12 +384,12 @@ fn non_candidate_shapes_flow_through_every_phase_inside_the_dials() -> Result<()
                 report["dev_bits_per_byte"]
                     .as_f64()
                     .is_some_and(f64::is_finite),
-                "{width}"
+                "{width} {batch} {deep}"
             );
             assert_eq!(
                 report["samples"].as_array().map(Vec::len),
                 Some(1),
-                "{width}"
+                "{width} {batch} {deep}"
             );
             Ok(())
         })?;

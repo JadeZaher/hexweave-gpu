@@ -1749,6 +1749,26 @@ rolling cache, the trace overlay and the backward temporaries. The temporaries
 structural; everything else is measured from the held objects. Frozen scoring, evaluation and
 generation observe the same peak (`observe_frozen`).
 
+The identity pin test (`recorded_run_identity_is_unchanged`) exists only under `tiles19`, because
+the recorded run is a 19-tile run; the identity formula is tile-count independent apart from the
+`tiles` key that only non-seven counts add, so the sweep's tiles19 half covers it and the default
+half covers the seven-tile formula through the legacy-formula test.
+
+The peak counter (`live_bytes.rs`) counts the large wave allocations for real: every
+`TileGradients` (`tile_gradients.rs` `zeros`/`Drop`: the running sum, an unbatched visit's
+gradient and the step's mean) and, in `connected_update::apply`, the proposed deltas and the
+rebuilt weight view. `held_bytes` (windows, frames, adjoints, readout, deep cache) is the base
+and the peak is `base + live`. Small vectors stay formula on both sides (`small_scratch_bytes`:
+the FFN and attention adjoints inside `tile*`/`attention*`). Not counted: latent optimizer
+state created at a tile's first step (it belongs to the resident-tile dial) and the GPU queue
+(candidate shape only). The estimate allows three tile-sized sets (`TILE_SETS`); the dial test
+asserts it bounds the measured peak with `batch_visits` on and off and with deep rows. Known dial gap: `connected_anchor::gather`, used by single-position frozen scoring and generation,
+keeps one tile gradient per path frame, so a replay holds `TILES` gradient sets (1.4 MB at
+width 32, 19 tiles); the estimate allows for it (`TILE_SETS`) and stage 4 should release each
+frame's gradient as consumed. Non-candidate
+shapes take the batched host path when the weights are an explicit view (`Tile::batched`;
+`gpu_live::host_batch` is true off the candidate shape).
+
 Unverified-width audit (stage 1): the windowed FFN slice signature reads at most 32
 coordinates (`ffn.rs` `take(32)`, safe below 32); AVX2 ternary kernels handle column/row tails
 (`ternary/avx2.rs` scalar remainders, `packed_window` unaligned rows); `connected_simd.rs`

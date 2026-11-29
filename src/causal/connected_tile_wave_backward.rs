@@ -47,7 +47,8 @@ pub(super) fn backward(
         })
         .collect();
     let deep_cache = rows.map_or(0, |(_, cache)| cache.bytes());
-    admit::observe_activation(admit::held_bytes(
+    // From here the live counter adds the tile-sized gradient, delta and view allocations.
+    super::super::live_bytes::set_base(admit::held_bytes(
         windows,
         traces,
         &adjoints,
@@ -130,6 +131,7 @@ pub(super) fn backward(
         updates.push((tile_id, update));
         clock = lap(phase_clock::BOUNDARY, clock);
     }
+    super::super::live_bytes::set_base(0);
     Ok((adjoints, updates))
 }
 

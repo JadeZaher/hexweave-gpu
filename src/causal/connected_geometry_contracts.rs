@@ -50,6 +50,7 @@ fn absent_geometry_keeps_identity_and_serialization() -> Result<()> {
 #[test]
 fn run_admission_names_the_geometry_constraint_or_dial() -> Result<()> {
     let wide = json!({"width":512,"ffn":1536,"heads":4,"context":1024});
+    let middle = json!({"width":256,"ffn":768,"heads":4,"context":1024});
     // (geometry, connected overrides, window, refusal text or None when admitted)
     for (geometry, connected, window, refusal) in [
         (json!(null), json!({}), 32, None),
@@ -108,7 +109,7 @@ fn run_admission_names_the_geometry_constraint_or_dial() -> Result<()> {
             Some("corpus window must be in 32..=63"),
         ),
         (
-            wide.clone(),
+            middle,
             json!({"anchor_batch":2,"memory_lag":2}),
             1023,
             None,
@@ -196,10 +197,9 @@ fn recorded_run_identity_is_unchanged() -> Result<()> {
 #[test]
 #[ignore = "reads run configs named by HEXWEAVE_LIVE_CONFIGS"]
 fn live_config_estimates() -> Result<()> {
-    let Some(directory) = std::env::var_os("HEXWEAVE_LIVE_CONFIGS") else {
-        return Ok(());
-    };
-    let mut largest = 0;
+    let directory = std::env::var_os("HEXWEAVE_LIVE_CONFIGS")
+        .ok_or_else(|| anyhow::anyhow!("set HEXWEAVE_LIVE_CONFIGS to a run-config directory"))?;
+    let (mut largest, mut checked) = (0, 0);
     for entry in std::fs::read_dir(directory)? {
         let path = entry?.path();
         let Some(config) = std::fs::read(&path)
@@ -227,9 +227,11 @@ fn live_config_estimates() -> Result<()> {
         let bytes =
             super::connected_tile_wave::estimate_bytes(&options, config.geometry(), *window);
         largest = largest.max(bytes);
+        checked += 1;
         println!("{bytes:>12} {}", path.display());
         assert!(bytes <= 256 << 20, "{}", path.display());
     }
-    println!("largest {largest}");
+    anyhow::ensure!(checked > 0, "no tile-order config was checked");
+    println!("largest {largest} over {checked} configs");
     Ok(())
 }
