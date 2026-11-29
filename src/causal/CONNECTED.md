@@ -1029,6 +1029,19 @@ reads back from the OS cache, and resume reads only checkpoints, whose tile copi
 fsynced (`connected_checkpoint_io.rs` `copy`). A crash can leave unsynced working blobs, which
 `remove_obsolete` and the next restore replace.
 
+`connected.verify_tiles` (default true, never serialized) false skips the sha256 verify when
+reading a working blob this process wrote itself (`Store::written[id]` equals the slot hash;
+`connected_store_cache.rs` `load`). sha256 is still computed on every write (it names the
+blob and is the slot hash) and checked on every checkpoint copy and restore. Which files are
+which: working blobs are `<out>/connected-tiles/<sha256>.bin`, rewritten every wave; checkpoint
+copies are `<out>/checkpoints/aNNN/tiles/<id>.bin`. Resume (`connected_train.rs` `open` ->
+`connected_checkpoint::resume` -> `Store::restore`) re-copies checkpoint tiles into fresh
+working blobs and verifies them, so no post-crash path reads an unverified working blob.
+
+`attach` builds a tile's precision view on every load (`connected_precision::attach_tile`):
+under FP32 it copies each master matrix into the view. Removing the copy means the view
+borrowing the masters, a type change across every reader; not done.
+
 Tile order still refuses `write_behind_tiles > 0` (`connected_tile_wave_admit.rs` `validate`).
 The pass-4 double lease (read, then `step_tile` checkout) is a cache hit whatever
 `write_behind_tiles` is, since nothing touches the store between them. But write-behind would
@@ -1068,6 +1081,14 @@ A tile runs batched only with an explicit weight view (`precision` not ternary) 
 attention and FFN (`gpu_live::host_batch`: rope or no device, and inside a wave without
 `full_gpu_visits`), which applies those refusals' state change once. The windowed FFN slice
 still computes full products and masks after them (`ffn.rs`); unchanged in H1.
+
+### Predictor kernels
+`connected_predictor_kernels.rs`: `row_sums` interleaves eight rows' f64 sums (each row
+still adds in column order from the `f64: Sum` seed), and `adam` walks rows then columns
+(no per-element divide and modulo) compiled for AVX2 so it vectorizes; every element's
+operations are unchanged, so the predictor is bitwise equal. The fits themselves stay
+sequential: fit i reads the weights fit i-1 wrote (one Adam step over all weights per fit),
+so positions cannot be batched without changing results.
 
 ### Trace memory
 `connected.memory_kind: "trace"` (default `"records"`, then omitted from serialization so

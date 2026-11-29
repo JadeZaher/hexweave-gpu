@@ -172,6 +172,7 @@ impl Store {
             .join(format!("tile-{}-{}.partial", entry.id, entry.meta.revision));
         codec::write_bytes(&partial, &entry.bytes, self.sync)?;
         let path = self.place(&partial, entry.id, &entry.meta.hash)?;
+        self.written[entry.id] = Some(entry.meta.hash.clone());
         self.stats.writes += 1;
         self.stats.written_bytes += entry.bytes.len() as u64;
         self.stats.write_seconds += start.elapsed().as_secs_f64();

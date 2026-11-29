@@ -100,6 +100,10 @@ pub(super) struct Options {
     /// Fsync each working tile blob (false: only checkpoint copies are fsynced; never identity).
     #[serde(skip_serializing)]
     pub sync_tiles: bool,
+    /// Verify sha256 on every tile read (false: not for working blobs this process wrote;
+    /// checkpoint files always are; never identity).
+    #[serde(skip_serializing)]
+    pub verify_tiles: bool,
     #[serde(default, skip_serializing)]
     pub write_behind_tiles: usize,
     #[serde(default, skip_serializing)]
@@ -170,6 +174,7 @@ impl Default for Options {
             deep_rows_credit: true,
             batch_visits: true,
             sync_tiles: true,
+            verify_tiles: true,
             write_behind_tiles: 0,
             resident_tiles: None,
             history: true,
@@ -289,6 +294,7 @@ impl Options {
         Self {
             batch_visits: paging.batch_visits,
             sync_tiles: paging.sync_tiles,
+            verify_tiles: paging.verify_tiles,
             write_behind_tiles: paging.write_behind_tiles,
             resident_tiles: paging.resident_tiles,
             ..self

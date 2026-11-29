@@ -18,7 +18,8 @@ use std::time::Instant;
 
 struct Reader<R> {
     file: R,
-    hash: Sha256,
+    /// None when the caller vouches for the bytes (a working blob this process wrote).
+    hash: Option<Sha256>,
     remaining: u64,
 }
 
@@ -36,9 +37,11 @@ impl<R: Read> Reader<R> {
             "truncated connected tile"
         );
         self.file.read_exact(bytes)?;
-        let started = Instant::now();
-        self.hash.update(&*bytes);
-        wait::lap(wait::HASH, started);
+        if let Some(hash) = self.hash.as_mut() {
+            let started = Instant::now();
+            hash.update(&*bytes);
+            wait::lap(wait::HASH, started);
+        }
         self.remaining -= bytes.len() as u64;
         Ok(())
     }
@@ -72,7 +75,14 @@ impl<R: Read> Reader<R> {
     }
 }
 
-pub(super) fn load(path: &Path, geometry: Geometry, id: usize, meta: &TileMeta) -> Result<Bundle> {
+/// Reads and decodes a tile file; `verify` false skips the sha256 check (working blobs only).
+pub(super) fn load(
+    path: &Path,
+    geometry: Geometry,
+    id: usize,
+    meta: &TileMeta,
+    verify: bool,
+) -> Result<Bundle> {
     geometry.validate()?;
     let file = File::open(path)?;
     let length = file.metadata()?.len();
@@ -83,7 +93,7 @@ pub(super) fn load(path: &Path, geometry: Geometry, id: usize, meta: &TileMeta) 
     let mut bytes = Vec::with_capacity(usize::try_from(length)?);
     file.take(limit + 1).read_to_end(&mut bytes)?;
     let started = wait::lap(wait::READ_FILE, started);
-    let bundle = decode(bytes.as_slice(), length, geometry, id, meta);
+    let bundle = decode(bytes.as_slice(), length, (geometry, id), meta, verify);
     wait::lap(wait::DECODE, started);
     bundle
 }
@@ -100,19 +110,19 @@ pub(super) fn load_bytes(
         bytes.len() as u64 <= cap(geometry, id)?,
         "connected tile exceeds payload bound"
     );
-    decode(bytes, bytes.len() as u64, geometry, id, meta)
+    decode(bytes, bytes.len() as u64, (geometry, id), meta, true)
 }
 
 fn decode(
     file: impl Read,
     length: u64,
-    geometry: Geometry,
-    id: usize,
+    (geometry, id): (Geometry, usize),
     meta: &TileMeta,
+    verify: bool,
 ) -> Result<Bundle> {
     let mut reader = Reader {
         file,
-        hash: Sha256::new(),
+        hash: verify.then(Sha256::new),
         remaining: length,
     };
     let mut magic = [0; 8];
@@ -151,10 +161,12 @@ fn decode(
         reader.file.read(&mut trailing)? == 0,
         "connected tile grew during read"
     );
-    ensure!(
-        format!("{:x}", reader.hash.finalize()) == meta.hash,
-        "connected tile hash mismatch"
-    );
+    if let Some(hash) = reader.hash {
+        ensure!(
+            format!("{:x}", hash.finalize()) == meta.hash,
+            "connected tile hash mismatch"
+        );
+    }
     ensure!(
         values
             .iter()

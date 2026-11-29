@@ -174,6 +174,7 @@ impl Store {
         let (hash, bytes) = codec::write(&partial, tile, latents, last_direction, self.sync)?;
         let placed = Instant::now();
         let path = self.place(&partial, tile.id, &hash)?;
+        self.written[tile.id] = Some(hash.clone());
         super::super::connected_wait_clock::lap(super::super::connected_wait_clock::PLACE, placed);
         self.stats.writes += 1;
         self.stats.written_bytes += bytes;

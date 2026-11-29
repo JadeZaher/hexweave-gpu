@@ -41,6 +41,7 @@ pub(super) fn run(config: &Config) -> Result<Value> {
     let (mut state, mut store) = open(config, &corpus, options, &identity)?;
     store.set_paging(options.resident(), options.write_behind_tiles)?;
     store.sync = options.sync_tiles;
+    store.verify = options.verify_tiles;
     store.refuse_traces = options.memory_kind.is_records();
     store.refuse_deep = options.deep_rows == 0;
     corpus.validate(&state.cursor)?;

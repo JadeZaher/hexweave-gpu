@@ -78,6 +78,10 @@ pub(super) struct Store {
     write_behind: usize,
     /// Whether working tile blobs are fsynced (`connected.sync_tiles`; checkpoints always are).
     pub sync: bool,
+    /// Whether every tile read verifies sha256 (`connected.verify_tiles`).
+    pub verify: bool,
+    /// Hash of the working blob this process last wrote per tile (reads of it may skip sha256).
+    pub(super) written: [Option<String>; TILES],
     pending: Vec<paging::Pending>,
     heat: [f64; TILES],
     leased: [bool; TILES],
@@ -152,6 +156,8 @@ impl Store {
             resident: workers,
             write_behind: 0,
             sync: true,
+            verify: true,
+            written: Default::default(),
             pending: Vec::new(),
             heat: [0.0; TILES],
             leased: [false; TILES],

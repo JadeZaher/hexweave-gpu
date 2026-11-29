@@ -258,6 +258,7 @@ fn batched_tile_order_waves_equal_per_visit_waves_bitwise() -> Result<()> {
         (8, json!({"rope":false,"log_spans":false})),
         // Working blobs without fsync: identical to the first row (results never depend on it).
         (8, json!({"sync_tiles":false})),
+        (8, json!({"verify_tiles":false,"sync_tiles":false})),
         (32, json!({"history":false,"deep_rows":4})),
         (
             7,
@@ -280,6 +281,7 @@ fn batched_tile_order_waves_equal_per_visit_waves_bitwise() -> Result<()> {
             let mut store = Store::new_precision(&root, geometry, 7, 2, options.precision)?;
             store.set_paging(options.resident(), 0)?;
             store.sync = options.sync_tiles;
+            store.verify = options.verify_tiles;
             let losses = (0..2)
                 .map(|_| {
                     unit_in(
@@ -299,7 +301,7 @@ fn batched_tile_order_waves_equal_per_visit_waves_bitwise() -> Result<()> {
             arms.push((losses, tiles, state.payloads()?));
         }
         assert_eq!(arms[0], arms[1], "{shown}");
-        if changes.get("sync_tiles").is_some() {
+        if changes.get("sync_tiles").is_some() || changes.get("verify_tiles").is_some() {
             assert_eq!(Some(&arms[0]), first.as_ref(), "{shown}");
         }
         first.get_or_insert(arms.swap_remove(0));
