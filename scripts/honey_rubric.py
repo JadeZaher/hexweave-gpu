@@ -245,11 +245,16 @@ def run_score(run, checkpoint, binary, items, preamble=None):
     command = [str(binary), "score", "--config", f"work/core-runs/{run}.json", "--checkpoint", checkpoint,
                "--input", str(pairs)] + (["--preamble-file", str(preamble)] if preamble else [])
     try:
-        done = subprocess.run(command, cwd=DATA, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        for attempt in range(4):    # retries: process start can fail (0xC0000142) while trainers load the machine
+            done = subprocess.run(command, cwd=DATA, capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace")
+            if done.returncode == 0:
+                break
+            time.sleep(30 * (attempt + 1))
     finally:
         pairs.unlink(missing_ok=True)
     if done.returncode != 0:
-        raise SystemExit(f"score failed: {done.stderr[-400:]}")
+        raise SystemExit(f"score failed (exit {done.returncode}): {done.stderr[-400:]} {done.stdout[-200:]}")
     return json.loads(done.stdout)
 
 
