@@ -4,6 +4,7 @@ use super::core_config::{Config, Data};
 use super::core_corpus::Corpus;
 use super::data_contracts::Split;
 use super::decoding::{story_opening, Decoder};
+#[cfg(test)]
 use super::geometry::Geometry;
 use super::{core_checkpoint, generation, tuning};
 use anyhow::{ensure, Result};
@@ -48,17 +49,18 @@ pub(super) fn complete_options(
         !prompt.is_empty() && (1..=1023).contains(&limit),
         "prompt and byte limit must be nonempty and bounded"
     );
+    // The longest context any geometry admits bounds the prompt before the config is read; connected
+    // checkpoints take prompts up to the landmark window (a long prompt fills the window).
+    let fits = |context: usize| prompt.len().checked_add(1).is_some_and(|n| n <= context);
+    let widest = super::geometry::MAX_CONTEXT.max(super::connected_landmark::MAX_LANDMARK_BYTES);
+    ensure!(fits(widest), "prompt exceeds model context");
     let config: Config = serde_json::from_slice(&std::fs::read(config_path)?)?;
     config.validate()?;
-    // Connected checkpoints take prompts up to the landmark window (a long prompt fills the window).
     let cap = match config.connected {
-        Some(_) => Geometry::candidate().context.max(super::connected_landmark::MAX_LANDMARK_BYTES),
-        None => Geometry::candidate().context,
+        Some(_) => config.geometry().context.max(super::connected_landmark::MAX_LANDMARK_BYTES),
+        None => config.geometry().context,
     };
-    ensure!(
-        prompt.len().checked_add(1).is_some_and(|n| n <= cap),
-        "prompt exceeds model context"
-    );
+    ensure!(fits(cap), "prompt exceeds model context");
     if config.connected.is_some() {
         let decode = super::connected_decode::Options { decoder, ..decode };
         return super::connected_completion::complete(&config, checkpoint, prompt, limit, decode);
@@ -78,7 +80,7 @@ pub(super) fn complete_options(
     let identity = config.identity()?;
     tuning::install(config.knobs());
     let path = config.out.join("checkpoints").join(checkpoint);
-    let (state, mut store) = core_checkpoint::load(&path, Geometry::candidate(), &identity)?;
+    let (state, mut store) = core_checkpoint::load(&path, config.geometry(), &identity)?;
     ensure!(
         state.cursor.data.schema == "byte-corpus-v1"
             && &state.cursor.data.manifest_sha256 == manifest

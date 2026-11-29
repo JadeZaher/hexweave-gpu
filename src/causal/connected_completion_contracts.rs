@@ -25,6 +25,15 @@ fn fixture_precision(precision: super::super::connected_precision::Precision) ->
 
 /// One trained anchor checkpointed under `options`; the config carries its paging controls too.
 pub(super) fn fixture_with(options: connected_config::Options) -> Result<Fixture> {
+    fixture_shape(options, Geometry::fixture(), false)
+}
+
+/// `fixture_with` at `geometry`; `configured` records a non-fixture shape in the run config.
+fn fixture_shape(
+    options: connected_config::Options,
+    geometry: Geometry,
+    configured: bool,
+) -> Result<Fixture> {
     let root = io::Scratch::new()?;
     let corpus = root.path.join("corpus");
     std::fs::create_dir(&corpus)?;
@@ -44,12 +53,13 @@ pub(super) fn fixture_with(options: connected_config::Options) -> Result<Fixture
     let mut config = config;
     // Paging keys are never serialized, so they reach the config only directly.
     config.connected = Some(options);
+    config.geometry = configured.then_some(geometry);
     tuning::install(config.knobs());
     let source = fixture::Source::new();
-    let mut state = State::new(Geometry::fixture(), 7, source.cursor(), &options)?;
+    let mut state = State::new(geometry, 7, source.cursor(), &options)?;
     let mut store = Store::new_precision(
         &root.path.join("training-runtime"),
-        Geometry::fixture(),
+        geometry,
         7,
         2,
         options.precision,
@@ -295,6 +305,42 @@ fn reject_partial_masters(fixture: &Fixture, checkpoint: &Path) -> Result<()> {
         lease.parts_mut()?.1.truncate(retained);
         assert!(loaded.store.commit(lease).is_err());
         assert!(loaded.store.quiescent().is_err());
+    }
+    Ok(())
+}
+
+/// A checkpoint at a non-candidate shape completes on the host path inside the residency cap.
+#[test]
+fn connected_completion_generates_at_non_candidate_shapes() -> Result<()> {
+    let _guard = tuning::scoped(tuning::Knobs::core(0.003, 7));
+    for (width, ffn, heads) in [(32, 96, 4), (64, 192, 4)] {
+        let geometry = Geometry {
+            width,
+            ffn,
+            heads,
+            context: 16,
+        };
+        let options = connected_config::Options {
+            lanes: 2,
+            workers: 2,
+            visits: 2,
+            ..connected_config::Options::default()
+        };
+        let fixture = fixture_shape(options, geometry, true)?;
+        let result = complete_geometry(
+            &fixture.config,
+            &fixture.name,
+            "X",
+            3,
+            fixture.config.geometry(),
+        )?;
+        assert_eq!(result["anchors"], 1, "{width}");
+        assert_eq!(result["before_sha256"], result["after_sha256"], "{width}");
+        assert!(result["generated_bytes"].as_u64().unwrap() <= 3, "{width}");
+        assert!(
+            result["paging"]["peak_resident"].as_u64().unwrap() <= 2,
+            "{width}"
+        );
     }
     Ok(())
 }

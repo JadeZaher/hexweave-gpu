@@ -32,6 +32,8 @@ pub(in crate::causal) struct Replay<'a> {
     overlay: Option<Overlay>,
     /// This replay's own deep-row cache, empty at its start (never the training cache).
     deep: Option<super::super::connected_deep::Cache>,
+    /// Walk runs: this replay's own block window, empty at its start (never the training one).
+    walk: Option<super::super::connected_walk::Window>,
 }
 
 impl<'a> Replay<'a> {
@@ -45,6 +47,8 @@ impl<'a> Replay<'a> {
         super::super::tuning::set_connected(&state.options);
         let mut scratch = State::restore(&state.payloads()?, state.geometry, state.seed)?;
         scratch.attach_view(store.view)?;
+        // An execution control, not checkpointed state: the caller's choice holds.
+        scratch.options.batch_visits = state.options.batch_visits;
         // Same eviction policy as training (CONNECTED.md §Visit balance).
         scratch.memory = super::super::connected_balance::memory(state.geometry, &state.options)?;
         scratch.epoch = 0;
@@ -54,6 +58,7 @@ impl<'a> Replay<'a> {
         Ok(Self {
             overlay,
             deep: super::super::connected_deep::fresh(&state.options),
+            walk: state.options.walks().then(Default::default),
             context: connected_context::fresh(state.geometry, &state.options),
             state: scratch,
             store,
@@ -91,7 +96,7 @@ impl<'a> Replay<'a> {
         key: u64,
         raw_before: usize,
     ) -> Result<f32> {
-        if self.deep.is_some() {
+        if self.deep.is_some() || self.walk.is_some() {
             // Deep rows: one tile-major position, reading and filling the replay's cache.
             return Ok(self.score_batch(&[(bytes.to_vec(), target, key)])?[0]);
         }
@@ -277,11 +282,11 @@ impl<'a> Replay<'a> {
             }
             let key = text.len() as u64;
             let prefix = self.prefix(recent_window(&text, window), key, 0)?;
-            let trace = match self.deep {
-                Some(_) => self
+            let trace = match self.deep.is_some() || self.walk.is_some() {
+                true => self
                     .forward_batch(std::slice::from_ref(&prefix), &[key])?
                     .remove(0),
-                None => frozen_forward(
+                false => frozen_forward(
                     &self.state,
                     self.store,
                     self.read,
@@ -334,11 +339,12 @@ pub(in crate::causal) fn frozen_forward(
     prefix: &Prefix,
     overlay: Option<&Overlay>,
 ) -> Result<Trace> {
+    anyhow::ensure!(!state.options.walks(), "walk runs score through the block window");
     let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
     let shared_revision = state.shared_latent.as_ref().map_or(0, |value| value.step);
     let sections = state.sections.as_ref().filter(|_| read);
     let entry = super::super::connected_sections_read::entry(sections, state.geometry, prefix)?;
-    connected_anchor::forward_from(
+    let trace = connected_anchor::forward_from(
         store,
         state.geometry,
         prefix,
@@ -355,5 +361,11 @@ pub(in crate::causal) fn frozen_forward(
                     .query(input, tile, state.epoch, &revisions, shared_revision)?;
             Ok(state.options.history_input(retrieved))
         },
-    )
+    )?;
+    super::super::connected_tile_wave::observe_frozen(
+        (std::slice::from_ref(&trace), [prefix]),
+        (overlay.is_some(), 0),
+        state.geometry,
+    );
+    Ok(trace)
 }

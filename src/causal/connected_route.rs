@@ -24,6 +24,8 @@ pub(super) enum RouteTraining {
     Greedy,
     /// Every tile once per anchor along a fixed path; see CONNECTED.md §Sweep routes.
     Sweep,
+    /// One learned no-revisit walk per tile-order wave; see CONNECTED.md §Walk routes.
+    Walk,
 }
 
 impl RouteTraining {
@@ -39,6 +41,7 @@ pub(super) fn is_zero(value: &f64) -> bool {
 
 /// Admission: `route_explore` in [0, 1), and nonzero only with greedy training routes.
 pub(super) fn validate(options: &Options) -> Result<()> {
+    super::connected_walk::validate(options)?;
     let explore = options.route_explore;
     ensure!(
         explore.is_finite() && (0.0..1.0).contains(&explore),
@@ -140,6 +143,7 @@ impl Draw {
             ..Self::GREEDY
         }
     }
+
 
     /// Chooses an action, each neighbour's logit raised by its destination's bonus when present.
     pub fn route(

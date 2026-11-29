@@ -61,7 +61,10 @@ impl Store {
             None => {
                 let start = Instant::now();
                 let slot = &self.slots[id];
-                let result = connected_store_read::load(&slot.path, self.geometry, id, &slot.meta);
+                // A working blob this process wrote may skip the sha256 verify (`verify_tiles` false).
+                let trusted = !self.verify && self.written[id].as_deref() == Some(&slot.meta.hash);
+                let result =
+                    connected_store_read::load(&slot.path, self.geometry, id, &slot.meta, !trusted);
                 self.stats.read_seconds += start.elapsed().as_secs_f64();
                 match result {
                     Ok(value) => {
@@ -85,11 +88,17 @@ impl Store {
             anyhow::bail!("connected tile carries a deep-row gate without deep_rows");
         }
         if !self.precision.is_ternary() {
-            if let Err(error) = super::super::connected_precision::attach_tile(
+            let started = Instant::now();
+            let attached = super::super::connected_precision::attach_tile(
                 &mut bundle.tile,
                 &bundle.latents,
                 self.view,
-            ) {
+            );
+            super::super::connected_wait_clock::lap(
+                super::super::connected_wait_clock::ATTACH,
+                started,
+            );
+            if let Err(error) = attached {
                 self.poisoned = true;
                 return Err(error);
             }

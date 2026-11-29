@@ -1,5 +1,6 @@
 //! Tile-order anchor waves: every position forward and backward one tile at a time along the
-//! sweep path, each tile stepped while loaded; see CONNECTED.md §Tile-order waves.
+//! wave's route (sweep path or walk), each tile stepped while loaded; see CONNECTED.md
+//! §Tile-order waves and §Walk routes.
 
 use super::connected_anchor::{Credit, Trace};
 use super::connected_config::Options;
@@ -11,6 +12,7 @@ use super::connected_state::State;
 use super::connected_step::{self, Tally};
 use super::connected_store::Store;
 use super::connected_update::UpdateMetrics;
+use super::connected_walk as walk;
 use super::execution::TrainingSource;
 use super::geometry::TILES;
 use super::norm;
@@ -23,7 +25,11 @@ mod admit;
 #[cfg(test)]
 pub(super) use admit::estimate_bytes;
 use admit::rate_scale;
-pub(super) use admit::{max_batch, peak_activation, validate, validate_run, WaveOrder};
+pub(super) use admit::{
+    max_batch, observe_activation, observe_frozen, peak_activation, validate, validate_run, WaveOrder,
+};
+#[cfg(test)]
+pub(super) use admit::reset_peak_activation;
 
 #[path = "connected_tile_wave_forward.rs"]
 mod passes;
@@ -70,18 +76,30 @@ pub(super) fn wave<S: TrainingSource>(
         })
         .transpose()?;
     let rows = batch.as_ref().zip(held.as_ref());
-    let (mut traces, reads) = forward(state, store, &options, &revisions, (&windows, rows))?;
+    let (walker, mut window) = walker(state, &options);
+    let route = (&revisions, walker, window.as_mut());
+    let (mut traces, reads, route) = forward(state, store, &options, route, (&windows, rows))?;
+    walk::log_routes(state.anchors..state.anchors + length, &route.tiles);
+    if let (Some(charges), Some(window)) = (state.walk.as_mut(), window) {
+        charges.window = window;
+    }
     let clock = lap(phase_clock::ROUTE, clock);
+    let started = Instant::now();
     let tasks = traces
         .iter()
         .zip(&windows)
         .map(|(trace, window)| state.shared.task(&trace.output, window.target))
         .collect::<Result<Vec<_>>>()?;
+    phase_clock::tile_lap(phase_clock::TASK, started);
     let clock = lap(phase_clock::GATHER, clock);
     let mean = windows.iter().map(|window| window.scale).sum::<f64>() / windows.len() as f64;
     let scale = rate_scale(&options, mean);
     // The tile step's schedule anchor is the wave's last, as at the position-order boundary.
     let anchor = state.anchors + length - 1;
+    // Walk routes train on the wave's mean loss against the route baseline before this wave.
+    let losses = tasks.iter().map(|task| f64::from(task.loss)).sum::<f64>() / tasks.len() as f64;
+    let baseline = state.walk.as_ref().map_or(0.0, |charges| charges.baseline);
+    let advantage = (losses - baseline) as f32;
     let (adjoints, updates) = backward(
         state,
         store,
@@ -89,6 +107,7 @@ pub(super) fn wave<S: TrainingSource>(
         (windows.as_slice(), traces.as_mut_slice(), reads.as_slice()),
         (&tasks, rows),
         (anchor, scale),
+        (&route, rate, advantage),
         clock,
     )?;
     if let (Some(batch), Some(cache)) = (&batch, held.as_mut()) {
@@ -105,12 +124,14 @@ pub(super) fn wave<S: TrainingSource>(
     }
     state.deep = held;
     let clock = Instant::now();
+    let started = clock;
     let credits = windows
         .iter()
         .zip(tasks)
         .zip(adjoints)
         .map(|((window, task), adjoint)| credit(&state.shared, window, task, adjoint))
         .collect::<Result<Vec<_>>>()?;
+    phase_clock::tile_lap(phase_clock::CREDIT, started);
     let clock = lap(phase_clock::GATHER, clock);
     let (loss, visited) = positions(
         state,
@@ -122,10 +143,30 @@ pub(super) fn wave<S: TrainingSource>(
         updates,
     )?;
     store.quiescent()?;
+    if options.walks() {
+        walk::settle(state, &route, losses)?;
+    }
     let clock = lap(phase_clock::SHARED, clock);
     restart::settle(state, store, source, &start, visited, length)?;
     lap(phase_clock::SETTLE, clock);
     Ok((loss / length as f64) as f32)
+}
+
+/// The wave's route builder: the sweep path, or a walk deciding from the previous wave's
+/// inputs, with the block window taken out of the state to gather this wave's.
+fn walker(state: &mut State, options: &Options) -> (walk::Walker, Option<walk::Window>) {
+    let steering = walk::Steering::of(options, state.walk.as_ref());
+    let random = walk::random(state, state.anchors);
+    let block = state.anchors / u64::from(options.anchor_batch);
+    match (steering, state.walk.as_mut()) {
+        (Some(steering), Some(charges)) => {
+            let mut window = std::mem::take(&mut charges.window);
+            window.begin(block);
+            let walker = walk::Walker::deciding(steering, random, &window, state.geometry);
+            (walker, Some(window))
+        }
+        _ => (walk::Walker::new(None, None), None),
+    }
 }
 
 /// Pass 5a: a position's window adjoint into its E, conv and gate credit, as `gather` ends.
@@ -182,7 +223,9 @@ fn positions<S: TrainingSource>(
         if options.deep_rows > 0 {
             deep::observe_loss(index, traces.len(), tally.loss);
         }
+        let started = Instant::now();
         connected_step::observe(state, trace, credit, &target, revisions, *options)?;
+        let started = phase_clock::tile_lap(phase_clock::OBSERVE, started);
         for frame in &trace.frames {
             state.counters.local_visits[frame.tile] += 1;
         }
@@ -203,6 +246,7 @@ fn positions<S: TrainingSource>(
             state.counters.waves.completed += 1;
             state.counters.waves.tiles_stepped += updates.len() as u64;
         }
+        let started = phase_clock::tile_lap(phase_clock::SHARED_STEP, started);
         let seen = restart::visited(state, &mark);
         connected_step::advance(state, source, &tally)?;
         restart::observe_loss(state, &seen, tally.loss)?;
@@ -210,6 +254,7 @@ fn positions<S: TrainingSource>(
             *count += u64::from(flag);
         }
         loss += f64::from(tally.loss);
+        phase_clock::tile_lap(phase_clock::ADVANCE, started);
     }
     Ok((loss, visited))
 }
@@ -217,3 +262,7 @@ fn positions<S: TrainingSource>(
 #[cfg(test)]
 #[path = "connected_tile_wave_contracts.rs"]
 mod contracts;
+
+#[cfg(test)]
+#[path = "connected_batch_contracts.rs"]
+mod batch_contracts;

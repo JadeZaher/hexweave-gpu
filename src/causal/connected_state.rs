@@ -100,6 +100,8 @@ pub(super) struct State {
     pub prefix_conv: Option<Latent>,
     /// Deep-row rolling cache, present exactly when `options.deep_rows` is; checkpointed.
     pub deep: Option<super::connected_deep::Cache>,
+    /// Walk-route charges and turn, present exactly under `route_training: walk`.
+    pub walk: Option<super::connected_walk::Charges>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -141,6 +143,8 @@ struct Record {
     prefix_conv: Option<AdamRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deep: Option<super::connected_deep::Cache>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    walk: Option<super::connected_walk::Charges>,
 }
 
 impl AdamRecord {
@@ -190,6 +194,7 @@ impl State {
             gate: super::connected_context_gate::fresh(options),
             prefix_conv: super::connected_prefix_conv::fresh(geometry, options),
             deep: super::connected_deep::fresh(options),
+            walk: super::connected_walk::fresh(options),
         };
         if options.precision.uses_float_forward() {
             state.shared_latent = Some(super::connected_adam::fresh(
@@ -239,6 +244,7 @@ impl State {
             gate: self.gate.as_ref().map(AdamRecord::of),
             prefix_conv: self.prefix_conv.as_ref().map(AdamRecord::of),
             deep: self.deep.clone(),
+            walk: self.walk.clone(),
         };
         let mut payloads = BTreeMap::from([
             ("connected.json".into(), serde_json::to_vec(&record)?),
@@ -295,6 +301,7 @@ impl State {
             gate: record.gate.map(AdamRecord::latent),
             prefix_conv: record.prefix_conv.map(AdamRecord::latent),
             deep: record.deep,
+            walk: record.walk,
         };
         state.attach_view(state.options.precision.forward_view())?;
         state.validate()?;

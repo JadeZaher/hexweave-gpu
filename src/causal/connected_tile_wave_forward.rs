@@ -6,11 +6,12 @@ use super::super::connected_config::Options;
 use super::super::connected_deep::{self as deep, Batch, Gate};
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
-use super::super::connected_sweep::path;
 use super::super::connected_trace::Read;
+use super::super::connected_walk::{self as walk, Walker, WaveRoute};
 use super::super::execution::TrainingSource;
 use super::super::geometry::TILES;
 use super::super::shared::Prefix;
+use super::super::tile::{Cache, Forward, Tile, Visit};
 use anyhow::{ensure, Result};
 
 /// One wave position's window, target byte and curriculum scale (pass 1).
@@ -77,17 +78,18 @@ pub(in crate::causal) fn build<S: TrainingSource>(
     Ok(windows)
 }
 
-/// Pass 2: along the sweep path, each tile read once and run for every position; record reads
-/// all see the wave-start epoch and shared revision, trace reads the loaded tile's traces.
-/// Returns the traces and, under `memory_kind: trace`, every position's per-depth trace reads.
-/// Under `deep_rows`, tiles below the first also attend the batch's deep rows.
+/// Pass 2: along the route `walker` builds (the sweep path, or a walk decided from the previous
+/// wave's inputs in `window`, which gathers this wave's), each tile read once and run for every
+/// position; record reads all see the wave-start epoch and shared revision, trace reads the loaded tile's traces.
+/// Returns the traces, under `memory_kind: trace` every position's per-depth trace reads, and
+/// the route. Under `deep_rows`, tiles below the first also attend the batch's deep rows.
 pub(in crate::causal) fn forward(
     state: &mut State,
     store: &mut Store,
     options: &Options,
-    revisions: &[u64; TILES],
+    (revisions, mut walker, mut window): (&[u64; TILES], Walker, Option<&mut walk::Window>),
     (windows, rows): (&[Window], Option<(&Batch, &deep::Cache)>),
-) -> Result<(Vec<Trace>, Vec<Vec<Read>>)> {
+) -> Result<(Vec<Trace>, Vec<Vec<Read>>, WaveRoute)> {
     use super::super::store_api::TileStore;
     let versions = store.versions()?;
     let mut inputs: Vec<Vec<f32>> = windows
@@ -98,8 +100,9 @@ pub(in crate::causal) fn forward(
     let mut reads: Vec<Vec<Read>> = windows.iter().map(|_| Vec::new()).collect();
     let traced = !options.memory_kind.is_records();
     let width = state.geometry.width;
-    for (depth, step) in path().iter().enumerate() {
-        let tile_id = step.tile;
+    let geometry = state.geometry;
+    for depth in 0..TILES {
+        let tile_id = walker.current();
         let previous: Vec<&[f32]> = match (depth, rows) {
             (1.., Some(_)) => frames.iter().map(|f| &f[depth - 1].output[..]).collect(),
             _ => Vec::new(),
@@ -114,41 +117,56 @@ pub(in crate::causal) fn forward(
                 inputs.iter().map(read).collect::<Result<Vec<_>>>()
             })
             .transpose()?;
-        let visits = store.read(tile_id, |tile| {
+        let batch_visits = options.batch_visits;
+        let (visits, action) = store.read(tile_id, |tile| {
             ensure!(tile.version == versions[tile_id], "anchor tile changed");
-            let jobs = windows.iter().zip(&inputs).enumerate();
-            jobs.map(|(index, (window, input))| {
-                let (history, read) = match &records {
-                    Some(histories) => (histories[index].clone(), None),
-                    None => {
-                        let read = super::super::connected_trace::read_tile(tile, input)?;
-                        (read.history.clone(), Some(read))
-                    }
-                };
-                let memory = &window.prefix.memory;
-                let (visit, cache) = match rows.filter(|_| depth > 0) {
-                    Some((batch, held)) if !batch.sources[index].is_empty() => {
-                        let zero;
-                        let gate = match tile.deep.as_deref() {
-                            Some(gate) => gate,
-                            None => {
-                                zero = Gate::new(width);
-                                &zero
-                            }
-                        };
-                        let deep_rows = batch.rows(held, &previous, (index, depth), gate);
-                        let (visit, cache) =
-                            tile.forward_deep(input, memory, deep_rows, &history)?;
-                        let mass = tile.deep_mass(&cache, memory.len() / width);
-                        let attended = super::super::tile::Tile::deep_rows(&cache);
-                        deep::observe_rows(attended, memory, width, mass);
-                        (visit, cache)
-                    }
-                    _ => tile.forward_cached(input, memory, &history)?,
-                };
-                Ok((visit, cache, history, read))
-            })
-            .collect::<Result<Vec<_>>>()
+            let zero = Gate::new(width);
+            let gate = tile.deep.as_deref().unwrap_or(&zero);
+            let prepared = (inputs.iter().enumerate())
+                .map(|(index, input)| {
+                    let (history, read) = match &records {
+                        Some(histories) => (histories[index].clone(), None),
+                        None => {
+                            let read = super::super::connected_trace::read_tile(tile, input)?;
+                            (read.history.clone(), Some(read))
+                        }
+                    };
+                    let deep = match rows.filter(|_| depth > 0) {
+                        Some((batch, held)) if !batch.sources[index].is_empty() => {
+                            Some(batch.rows(held, &previous, (index, depth), gate))
+                        }
+                        _ => None,
+                    };
+                    Ok((history, read, deep))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let deep: Vec<bool> = prepared.iter().map(|(_, _, rows)| rows.is_some()).collect();
+            let (mut histories, mut reads, mut deeps) = (Vec::new(), Vec::new(), Vec::new());
+            for (history, read, rows) in prepared {
+                histories.push(history);
+                reads.push(read);
+                deeps.push(rows);
+            }
+            let forwards = run(tile, batch_visits, (windows, &inputs, &histories), deeps)?;
+            // Deep-row telemetry per position in cursor order, as the per-visit path fed it.
+            for ((window, (_, cache)), deep) in windows.iter().zip(&forwards).zip(deep) {
+                if deep {
+                    let memory = &window.prefix.memory;
+                    let mass = tile.deep_mass(cache, memory.len() / width);
+                    let attended = super::super::tile::Tile::deep_rows(cache);
+                    deep::observe_rows(attended, memory, width, mass);
+                }
+            }
+            // Walks: this block's router inputs decide the next block's route.
+            if let Some(window) = window.as_deref_mut() {
+                window.observe_visits(geometry, depth, (&forwards, &histories))?;
+            }
+            let action = walker.advance(tile)?;
+            let forwards = forwards.into_iter().zip(histories).zip(reads);
+            let visits = forwards
+                .map(|(((visit, cache), history), read)| (visit, cache, history, read))
+                .collect::<Vec<_>>();
+            Ok((visits, action))
         })?;
         let rows = frames
             .iter_mut()
@@ -169,12 +187,15 @@ pub(in crate::causal) fn forward(
                 history,
                 heads: visit.heads,
                 latent: visit.latent,
-                action: step.action,
+                action,
                 knot_overflow: visit.knot_overflow,
                 raw_rms: visit.raw_rms,
                 steer: None,
                 cache,
             });
+        }
+        if action.is_none() {
+            break;
         }
     }
     let traces = frames.into_iter().zip(inputs);
@@ -186,5 +207,39 @@ pub(in crate::causal) fn forward(
             read: None,
         })
         .collect();
-    Ok((traces, reads))
+    Ok((traces, reads, walker.finish()))
+}
+
+/// One tile's forwards for every position: one batch, or one visit each (`batch_visits`).
+fn run(
+    tile: &Tile,
+    batch_visits: bool,
+    (windows, inputs, histories): (&[Window], &[Vec<f32>], &[Vec<f32>]),
+    deeps: Vec<Option<(Vec<f32>, f32)>>,
+) -> Result<Vec<(Forward, Cache)>> {
+    let jobs = windows.iter().zip(inputs).zip(histories).zip(deeps);
+    let batched = tile.batched(batch_visits);
+    super::super::connected_phase_clock::count_pass(
+        super::super::connected_phase_clock::FORWARD,
+        batched,
+    );
+    if batched {
+        let visits = jobs
+            .map(|(((window, input), history), deep)| Visit {
+                input,
+                memory: &window.prefix.memory,
+                deep: deep.unwrap_or((Vec::new(), 0.0)),
+                history,
+            })
+            .collect();
+        return tile.forward_batch(visits);
+    }
+    jobs.map(|(((window, input), history), deep)| {
+        let memory = &window.prefix.memory;
+        match deep {
+            Some(rows) => tile.forward_deep(input, memory, rows, history),
+            None => tile.forward_cached(input, memory, history),
+        }
+    })
+    .collect()
 }

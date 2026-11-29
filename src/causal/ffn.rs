@@ -242,7 +242,7 @@ pub(super) fn curve(
 
 /// Segment, fraction and slope factor for knots at -2, 0 and 2. Connected curves saturate
 /// outside the knots (clamped point, slope 0); other paths extrapolate linearly (factor 1).
-fn interpolation(value: f32) -> (usize, f32, f32) {
+pub(super) fn interpolation(value: f32) -> (usize, f32, f32) {
     let (value, slope) = if super::tuning::current().connected && value.abs() > 2.0 {
         (value.clamp(-2.0, 2.0), 0.0)
     } else {

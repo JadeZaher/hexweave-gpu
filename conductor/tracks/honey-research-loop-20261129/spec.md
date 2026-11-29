@@ -16,7 +16,7 @@ who owns which files. Live state: [`../../RUNBOOK.md`](../../RUNBOOK.md).
 # Success criteria
 - Every arm reaches 98,304 anchors with full evaluations and has a rubric row.
 - Every experiment ends with a result row (pass or fail) in the ledger before merge or parking.
-- The best arm's language score rises above the current references (sweep 17.9, T1 14.3) by more
+- The best arm's language score rises above the current references (sweep 29.0, T1 18.8) by more
   than the seed band, with bits per byte not worse.
 - The memory rule holds in every merged arm (peak loaded tiles within the cap, logged).
 

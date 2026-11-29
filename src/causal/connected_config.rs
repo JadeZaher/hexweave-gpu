@@ -74,6 +74,20 @@ pub(super) struct Options {
     pub route_training: RouteTraining,
     #[serde(default, skip_serializing_if = "super::connected_route::is_zero")]
     pub route_explore: f64,
+    /// Walk routes (CONNECTED.md §Walk routes): tiles per walk, 0 without walks.
+    #[serde(skip_serializing_if = "super::connected_walk::is_zero")]
+    pub walk_visits: u32,
+    #[serde(skip_serializing_if = "super::connected_walk::is_off")]
+    pub route_inversion: bool,
+    /// Admit inversion that can never flip a preference (min reachable s(u) >= 0).
+    #[serde(skip_serializing_if = "super::connected_walk::is_off")]
+    pub route_inversion_soft: bool,
+    #[serde(skip_serializing_if = "super::connected_walk::is_off")]
+    pub route_turn: bool,
+    #[serde(skip_serializing_if = "super::connected_walk::is_default_horizon")]
+    pub route_horizon: u32,
+    #[serde(skip_serializing_if = "super::connected_walk::is_default_kappa")]
+    pub route_kappa: f64,
     #[serde(skip_serializing_if = "super::connected_wave::is_one")]
     pub anchor_batch: u32,
     #[serde(skip_serializing_if = "super::connected_wave::is_one")]
@@ -94,6 +108,16 @@ pub(super) struct Options {
     /// Deep-row adjoints reach earlier same-wave positions (false: detached rows).
     #[serde(skip_serializing_if = "is_true")]
     pub deep_rows_credit: bool,
+    /// Tile order runs a loaded tile's N visits batched (bitwise equal; never run identity).
+    #[serde(skip_serializing)]
+    pub batch_visits: bool,
+    /// Fsync each working tile blob (false: only checkpoint copies are fsynced; never identity).
+    #[serde(skip_serializing)]
+    pub sync_tiles: bool,
+    /// Verify sha256 on every tile read (false: not for working blobs this process wrote;
+    /// checkpoint files always are; never identity).
+    #[serde(skip_serializing)]
+    pub verify_tiles: bool,
     #[serde(default, skip_serializing)]
     pub write_behind_tiles: usize,
     #[serde(default, skip_serializing)]
@@ -154,6 +178,12 @@ impl Default for Options {
             slice_mode: SliceMode::Full,
             route_training: RouteTraining::Sampled,
             route_explore: 0.0,
+            walk_visits: 0,
+            route_inversion: false,
+            route_inversion_soft: false,
+            route_turn: false,
+            route_horizon: super::connected_walk::DEFAULT_HORIZON,
+            route_kappa: super::connected_walk::DEFAULT_KAPPA,
             anchor_batch: 1,
             tail_queries: 1,
             wave_order: super::connected_tile_wave::WaveOrder::Position,
@@ -162,6 +192,9 @@ impl Default for Options {
             wave_rate_scale: true,
             deep_rows: 0,
             deep_rows_credit: true,
+            batch_visits: true,
+            sync_tiles: true,
+            verify_tiles: true,
             write_behind_tiles: 0,
             resident_tiles: None,
             history: true,
@@ -276,9 +309,12 @@ impl Options {
         Ok(())
     }
 
-    /// These options with `paging`'s store-only controls, which a resume may change.
+    /// These options with `paging`'s store-only and execution controls, which a resume may change.
     pub fn with_paging(self, paging: &Self) -> Self {
         Self {
+            batch_visits: paging.batch_visits,
+            sync_tiles: paging.sync_tiles,
+            verify_tiles: paging.verify_tiles,
             write_behind_tiles: paging.write_behind_tiles,
             resident_tiles: paging.resident_tiles,
             ..self

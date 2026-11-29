@@ -35,7 +35,7 @@ pub(in super::super) fn rotation_path(
 ) -> Result<Value> {
     let config: Config = serde_json::from_slice(&std::fs::read(config)?)?;
     config.validate()?;
-    rotation(&config, checkpoint, positions, Geometry::candidate())
+    rotation(&config, checkpoint, positions, config.geometry())
 }
 
 /// `rotation_path` on a parsed config and explicit geometry; refuses any state change.
@@ -178,6 +178,7 @@ fn collect(
     skips: Option<&[Map]>,
 ) -> Result<Samples> {
     let options: Options = probe.options;
+    anyhow::ensure!(!options.walks(), "rotation probe follows the sweep path; walk runs refused");
     let mut samples = Samples {
         inputs: vec![Vec::new(); TILES],
         outputs: vec![Vec::new(); TILES],
@@ -189,7 +190,9 @@ fn collect(
         let size = BATCH.min(count - samples.count);
         let windows = build(probe, corpus, &options, size as u64)?;
         let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
-        let (traces, _) = forward(probe, store, &options, &revisions, (&windows, None))?;
+        // The probe measures the sweep path; walk runs are refused below.
+        let sweep = (&revisions, super::super::connected_walk::Walker::new(None, None), None);
+        let (traces, _, _) = forward(probe, store, &options, sweep, (&windows, None))?;
         for (trace, window) in traces.iter().zip(&windows) {
             samples.loss += f64::from(probe.shared.task(&trace.output, window.target)?.loss);
             // Depth curve: the readout of the state after j tiles (frame j's input; j = TILES

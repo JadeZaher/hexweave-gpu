@@ -44,6 +44,23 @@ impl Accumulator {
         self.add(tile, gradient)
     }
 
+    /// `tile`'s exact running sum for direct accumulation of `visits` more visits (zeros when
+    /// new); equal to `add_exact` of each visit while every element gets one term per visit.
+    pub fn exact_sum(
+        &mut self,
+        tile: usize,
+        geometry: super::geometry::Geometry,
+        visits: u32,
+    ) -> Result<&mut TileGradients> {
+        self.exact[tile] = true;
+        let (sum, count) = match &mut self.sums[tile] {
+            Some(slot) => slot,
+            empty => empty.insert((TileGradients::zeros(geometry, tile)?, 0)),
+        };
+        *count += visits;
+        Ok(sum)
+    }
+
     /// Number of tiles holding a gradient sum: the most mean steps one apply may take.
     pub fn tiles(&self) -> u64 {
         self.sums.iter().filter(|sum| sum.is_some()).count() as u64
@@ -220,8 +237,8 @@ pub(super) fn routed(options: &Options, trace: &Trace, tile: usize) -> bool {
     options.route_training != RouteTraining::Sweep
         && trace
             .frames
-        .iter()
-        .any(|frame| frame.tile == tile && frame.action.is_some())
+            .iter()
+            .any(|frame| frame.tile == tile && frame.action.is_some())
 }
 
 /// `tile`'s route gain now: its gain at the current epoch and store revision.
@@ -261,9 +278,14 @@ pub(super) fn route_step(
         }
     };
     store.commit(lease)?;
-    state.counters.route_updates += 1;
-    state.counters.tile_transitions += update.transitions as u64;
-    state.counters.opposed_momentum += update.opposed_momentum as u64;
-    track_rms(&mut state.counters, tile, update.max_rms);
+    count_route(&mut state.counters, tile, &update);
     Ok(())
+}
+
+/// Counts one applied route step.
+pub(super) fn count_route(counters: &mut Counters, tile: usize, update: &UpdateMetrics) {
+    counters.route_updates += 1;
+    counters.tile_transitions += update.transitions as u64;
+    counters.opposed_momentum += update.opposed_momentum as u64;
+    track_rms(counters, tile, update.max_rms);
 }

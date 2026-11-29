@@ -12,6 +12,18 @@ pub(super) fn probabilities(
     heads: &[f32],
     history: &[f32],
 ) -> Result<Vec<f32>> {
+    let mut values = logits(tile, output, heads, history)?;
+    norm::softmax(&mut values)?;
+    Ok(values)
+}
+
+/// The route logits whose softmax is `probabilities`.
+pub(super) fn logits(
+    tile: &Tile,
+    output: &[f32],
+    heads: &[f32],
+    history: &[f32],
+) -> Result<Vec<f32>> {
     let (d, r) = (tile.geometry.width, tile.geometry.routes(tile.id)?);
     norm::vector(output, d)?;
     norm::vector(history, d)?;
@@ -22,7 +34,6 @@ pub(super) fn probabilities(
     for (i, value) in values.iter_mut().enumerate() {
         *value += 0.25 * heads[2 * d + i];
     }
-    norm::softmax(&mut values)?;
     Ok(values)
 }
 
@@ -70,13 +81,28 @@ pub(super) fn policy(
     advantage: f32,
     gradient: &mut TileGradients,
 ) -> Result<()> {
+    let executed = probabilities(tile, output, heads, history)?;
+    let features = (output, latent, history);
+    policy_on(tile, features, &executed, selected, advantage, gradient)
+}
+
+/// `policy` with the score taken on an `executed` distribution over the tile's actions (masked
+/// or adjusted walk routes, CONNECTED.md §Walk routes); `policy` passes the learned one.
+pub(super) fn policy_on(
+    tile: &Tile,
+    (output, latent, history): (&[f32], &[f32], &[f32]),
+    executed: &[f32],
+    selected: usize,
+    advantage: f32,
+    gradient: &mut TileGradients,
+) -> Result<()> {
     let (d, r) = (tile.geometry.width, tile.geometry.routes(tile.id)?);
     ensure!(
-        selected < r && advantage.is_finite(),
+        selected < r && advantage.is_finite() && executed.len() == r,
         "invalid detached policy observation"
     );
     // Detached score-function credit: (loss - baseline) * grad(log p[selected]).
-    let mut score = probabilities(tile, output, heads, history)?;
+    let mut score = executed.to_vec();
     for (index, value) in score.iter_mut().enumerate() {
         *value = advantage
             * (if index == selected {

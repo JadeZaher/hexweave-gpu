@@ -16,7 +16,13 @@ use std::path::Path;
 /// FP32 sweep waves of 8 in tile order with K = 8 (shared steps deferred in either order),
 /// memory history off, conv rows with log spans, and a Lambert restart block.
 fn options() -> Result<Options> {
+    options_for(true, 0)
+}
+
+/// `options` with the batched-visit path on or off and `deep_rows` rows.
+fn options_for(batch_visits: bool, deep_rows: u32) -> Result<Options> {
     Ok(serde_json::from_value(json!({
+        "batch_visits":batch_visits,"deep_rows":deep_rows,
         "precision":"fp32","lanes":2,"workers":2,"credit_mode":"anchor_exact",
         "route_training":"sweep","wave_order":"tile","anchor_batch":8,"tail_queries":8,
         "memory_lag":8,"history":false,"prefix_conv":true,"rope":true,"log_spans":true,
@@ -34,11 +40,25 @@ fn knobs() -> tuning::Scoped {
 
 /// A fresh state and capped store (resident = workers = 2) over `corpus`.
 fn arm(root: &Path, corpus: &Corpus) -> Result<(State, Store)> {
-    let options = options()?;
-    let state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
+    arm_shape(root, corpus, Geometry::fixture())
+}
+
+/// `arm` at an explicit tile shape.
+fn arm_shape(root: &Path, corpus: &Corpus, geometry: Geometry) -> Result<(State, Store)> {
+    arm_with(root, corpus, geometry, options()?)
+}
+
+/// `arm_shape` under explicit options.
+fn arm_with(
+    root: &Path,
+    corpus: &Corpus,
+    geometry: Geometry,
+    options: Options,
+) -> Result<(State, Store)> {
+    let state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
     let mut store = Store::new_precision(
         &root.join("tiles"),
-        Geometry::fixture(),
+        geometry,
         7,
         options.workers,
         options.precision,
@@ -234,5 +254,145 @@ fn candidate_tile_wave_flushes_each_tile_queue_once() -> Result<()> {
     // `flush_wave_tile` also refuses a queue whose job count differs from the tile's N visits.
     train(&mut state, &mut store, &corpus, WaveOrder::Tile, 1)?;
     assert_eq!(flushes(), Some(before + TILES as u64));
+    Ok(())
+}
+
+/// `text_corpus` with held-out text of two stories (a boundary a full window deep), as
+/// evaluation and generation need.
+fn story_corpus(root: &Path) -> Result<Corpus> {
+    use super::super::storage_paths::digest;
+    let story = b"the cat sat on the mat while a dog ran by. ".repeat(6);
+    let heldout = [&story[..], &[0x03], &story[..]].concat();
+    let train = b"the cat sat on the mat. a dog ran by; ".repeat(14);
+    let entry = |bytes: &[u8]| json!({"bytes":bytes.len(),"sha256":digest(bytes)});
+    let manifest = serde_json::to_vec(&json!({"schema":1,"kind":"byte-corpus",
+        "files":{"train.txt":entry(&train),"heldout.txt":entry(&heldout)}}))?;
+    let root = root.join("story-corpus");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("train.txt"), &train)?;
+    std::fs::write(root.join("heldout.txt"), &heldout)?;
+    std::fs::write(root.join("manifest.json"), &manifest)?;
+    Corpus::open(&root, &digest(&manifest), 32)
+}
+
+/// Each phase of a flow on its own: the thread's peak is cleared, `run` executes, and the measured
+/// held bytes must be nonzero and within the shape's estimate, the store within its resident cap.
+fn phase(
+    name: &str,
+    (options, geometry, window): (&Options, Geometry, usize),
+    store: &mut Store,
+    run: impl FnOnce(&mut Store) -> Result<()>,
+) -> Result<()> {
+    reset_peak_activation();
+    run(store)?;
+    let (held, estimate) = (peak_activation(), estimate_bytes(options, geometry, window));
+    let shape = (geometry.width, options.batch_visits, options.deep_rows);
+    println!("{name} {shape:?}: held {held} estimate {estimate}");
+    assert!(
+        held > 0 && held <= estimate,
+        "{name} {shape:?}: held {held} estimate {estimate}"
+    );
+    let (resident, cap) = (store.stats().peak_resident, options.workers);
+    assert!(resident <= cap, "{name}: resident {resident} cap {cap}");
+    Ok(())
+}
+
+/// Non-candidate shapes on the host path in one flow: train, checkpoint, resume (bitwise), score,
+/// evaluate and generate, each phase inside the dials (CONNECTED.md §Geometry settings). Width 18
+/// is off the 8-lane SIMD width and under the 32 coordinates the FFN slice signature reads.
+#[test]
+fn non_candidate_shapes_flow_through_every_phase_inside_the_dials() -> Result<()> {
+    use super::super::connected_eval::{evaluate, replay::Replay};
+    use super::super::connected_eval_config::Options as EvalOptions;
+    use super::super::core_corpus::window_before;
+    let _guard = knobs();
+    // (batched visits, deep rows): both backward paths, and the deep-row cache path.
+    for ((width, ffn, heads), (batch, deep)) in [(18, 54, 3), (32, 96, 4), (64, 192, 4)]
+        .into_iter()
+        .flat_map(|shape| [(true, 0), (false, 0), (true, 4)].map(|mode| (shape, mode)))
+    {
+        let geometry = Geometry {
+            width,
+            ffn,
+            heads,
+            context: 16,
+        };
+        geometry.validate()?;
+        let out = fresh(&format!("tile-wave-shape-{width}-{batch}-{deep}"))?;
+        let mut corpus = story_corpus(&out)?;
+        corpus.window = geometry.context;
+        let wave_options = options_for(batch, deep)?;
+        let shape = (&wave_options, geometry, corpus.window);
+        let (mut straight, mut straight_store) =
+            arm_with(&out.join("straight"), &corpus, geometry, wave_options)?;
+        phase("train", shape, &mut straight_store, |store| {
+            train(&mut straight, store, &corpus, WaveOrder::Tile, 2).map(drop)
+        })?;
+
+        let run = out.join("run");
+        let (mut first, mut first_store) = arm_with(&run, &corpus, geometry, wave_options)?;
+        let workers = first.options.workers;
+        phase("checkpoint", shape, &mut first_store, |store| {
+            train(&mut first, store, &corpus, WaveOrder::Tile, 1)?;
+            checkpoint::save(&run, store, "identity", 8, &first.payloads()?)?;
+            Ok(())
+        })?;
+        drop((first, first_store));
+        let loaded = checkpoint::resume(&run, geometry, "identity", workers)?.unwrap();
+        let mut resumed = State::restore(&loaded.payloads, geometry, 7)?;
+        // Paging and batching are not checkpointed state; the resuming options supply them.
+        resumed.options = resumed.options.with_paging(&wave_options);
+        let mut store = loaded.store;
+        store.set_paging(workers, 0)?;
+        phase("resume", shape, &mut store, |store| {
+            train(&mut resumed, store, &corpus, WaveOrder::Tile, 1).map(drop)
+        })?;
+        assert_eq!(
+            resumed.payloads()?,
+            straight.payloads()?,
+            "{width} {batch} {deep}"
+        );
+        assert_eq!(
+            tiles(&mut store)?,
+            tiles(&mut straight_store)?,
+            "{width} {batch} {deep}"
+        );
+
+        let text = b"a dog ran by the mat; the cat sat. a dog".to_vec();
+        let items: Vec<(Vec<u8>, u8, u64)> = (1..9)
+            .map(|t| (window_before(&text, t, corpus.window), text[t], t as u64))
+            .collect();
+        phase("score", shape, &mut store, |store| {
+            let mut replay = Replay::new(&resumed, store)?;
+            for loss in replay.score_batch(&items)? {
+                assert!(loss.is_finite() && loss > 0.0, "{width} {loss}");
+            }
+            Ok(())
+        })?;
+        phase("evaluate and generate", shape, &mut store, |store| {
+            let report = evaluate(
+                &resumed,
+                store,
+                &corpus,
+                1,
+                &out,
+                1,
+                EvalOptions::default(),
+                false,
+            )?;
+            assert!(
+                report["dev_bits_per_byte"]
+                    .as_f64()
+                    .is_some_and(f64::is_finite),
+                "{width} {batch} {deep}"
+            );
+            assert_eq!(
+                report["samples"].as_array().map(Vec::len),
+                Some(1),
+                "{width} {batch} {deep}"
+            );
+            Ok(())
+        })?;
+    }
     Ok(())
 }

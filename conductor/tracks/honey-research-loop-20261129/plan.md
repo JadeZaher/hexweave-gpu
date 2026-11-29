@@ -13,7 +13,7 @@ test sweep -> arms to the bench line -> rubric row -> ledger row.
 
 ## Phase 1: tile order and its references
 - [x] Tile-order waves and tile-major evaluation (13.9), reviewed
-- [x] T1 to the bench line: 3.572 bits per byte, language 14.3
+- [x] T1 to the bench line: 3.572 bits per byte, language 18.8
 - [ ] T1n (seed 8): noise band for bits per byte and for the language score
 - [ ] T1s (rate scaling off): is the early lag the curriculum scaling (ledger F6)
 - [ ] T2 (N = 128, K = 8): supervision per second; if worse, rate arms (ledger F3)
@@ -44,7 +44,10 @@ test sweep -> arms to the bench line -> rubric row -> ledger row.
       probabilities, and a judged sentence score on samples
 - [ ] Rubric row for every finished arm; raise the line when arms stop separating
 
-## Phase 7: after a confirmed winner
+## Phase 7: candidate gate, then quantization (spec 22.1)
 - [ ] Second seed and a longer run for the best arm of each family
-- [ ] MXFP4 twin of the best overall
-- [ ] `wide256` geometry (13.6)
+- [ ] Candidate gate: sentence-level reasoning score at a competitive anchor count (thresholds set
+      from the first reasoning-score rows, confirmed by the owner)
+- [ ] Per-tile capacity setting; post-training quantization of the candidate guided by per-tile
+      measurements (skip cost, depth-curve share, mixability)
+- [ ] Shape and tile count as run settings (21.1): stage 1 built, stages 2-4 to do

@@ -78,6 +78,9 @@ stored as `HWCONN03` bundles; see [trace memory](CONNECTED.md#trace-memory). `co
 (tile order only; identity when set) lets path tile k also attend tile k-1's outputs at the R
 previous positions, mass-gated from 0, with same-wave credit and a checkpointed rolling cache; see
 [deep rows](CONNECTED.md#deep-rows). `hexweave probe-rotation` is a read-only checkpoint probe; see [rotation probe](CONNECTED.md#rotation-probe).
+`connected.route_training: "walk"` (tile order only; identity when set) replaces the sweep path by
+one learned no-revisit walk of `walk_visits` tiles per wave, with optional Lambert inversion
+(`route_inversion`) and rotation step (`route_turn`); see [walk routes](CONNECTED.md#walk-routes).
 Optional `connected.balance` (absent by default, identity when present; experimental) scales
 tile rates, biases training routes and reshapes memory eviction by a per-tile visit-share
 estimate kept in training state; see [visit balance](CONNECTED.md#visit-balance).

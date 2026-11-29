@@ -48,7 +48,7 @@ pub(super) fn complete(
         checkpoint,
         prompt,
         limit,
-        Geometry::candidate(),
+        config.geometry(),
         decode,
     )
 }

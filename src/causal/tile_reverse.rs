@@ -1,7 +1,9 @@
 //! A visit's two-phase adjoint with window-row and deep-row sinks; see STUDY.md.
 
+use super::super::connected_phase_clock::{self as clock, tile_lap};
 use super::{attention, ffn, norm, pulse, routing, Cache, Tile, TileGradients};
 use anyhow::{ensure, Result};
+use std::time::Instant;
 
 impl Tile {
     /// `backward_with_cache` with window-row and deep-row adjoint sinks.
@@ -19,6 +21,7 @@ impl Tile {
         mut gradients: Option<&mut TileGradients>,
         policy: Option<(usize, f32)>,
     ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let started = Instant::now();
         norm::vector(upstream, self.geometry.width)?;
         if let Some(prefix) = prefix_adjoint.as_deref() {
             norm::vector(prefix, memory.len())?;
@@ -26,6 +29,7 @@ impl Tile {
         if let Some(gradient) = gradients.as_deref() {
             gradient.validate(self.geometry, self.id)?;
         }
+        let started = tile_lap(clock::GRAD_OBJECT, started);
         ensure!(
             policy.is_none() || gradients.is_some(),
             "policy needs a parameter sink"
@@ -38,6 +42,7 @@ impl Tile {
             .enumerate()
             .map(|(j, b)| 0.25 * cache.pulse.gain(j) * b)
             .collect();
+        let started = tile_lap(clock::NORM_ROUTE, started);
         let (mut normalized_adjoint, curve_adjoint) = ffn::backward(
             self,
             &cache.normalized.values,
@@ -45,6 +50,7 @@ impl Tile {
             &ffn_adjoint,
             gradients.as_deref_mut(),
         )?;
+        let started = tile_lap(clock::FFN_BWD, started);
         let mut pulse_adjoint = pulse::backward(
             self,
             &cache.pulse,
@@ -53,6 +59,7 @@ impl Tile {
             &curve_adjoint,
             gradients.as_deref_mut(),
         )?;
+        let started = tile_lap(clock::PULSE_BWD, started);
         let history_adjoint = pulse_adjoint.split_off(self.geometry.width);
         norm::add(&mut normalized_adjoint, &pulse_adjoint)?;
         let mut attention_adjoint = norm::backward(
@@ -82,9 +89,11 @@ impl Tile {
                 gradient,
             )?;
         }
+        let started = tile_lap(clock::ATTN_BWD, started);
         if let Some(gradient) = gradients {
             gradient.validate(self.geometry, self.id)?;
         }
+        tile_lap(clock::GRAD_OBJECT, started);
         Ok((result, history_adjoint))
     }
 }

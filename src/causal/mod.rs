@@ -10,6 +10,7 @@ mod assay_state;
 mod assay_update;
 mod attention;
 mod attention_reverse;
+mod attention_batch;
 mod checkpoint_state;
 mod child_io;
 mod config;
@@ -32,6 +33,7 @@ mod connected_landmark;
 mod connected_lane_apply;
 mod connected_lanes;
 mod connected_phase_clock;
+mod connected_wait_clock;
 mod connected_plasticity;
 mod connected_precision;
 #[cfg(test)]
@@ -70,6 +72,7 @@ mod connected_update;
 mod connected_update_scale;
 mod connected_wave;
 mod connected_tile_wave;
+mod connected_walk;
 mod connected_trace;
 mod core_ahead;
 mod core_batch;
@@ -105,6 +108,7 @@ mod execution_legacy;
 mod ffn;
 mod generation;
 mod geometry;
+mod live_bytes;
 mod gpu_attention;
 mod gpu_cuda;
 mod gpu_live;
@@ -114,6 +118,7 @@ mod history;
 mod immutable;
 mod mxfp4;
 mod norm;
+mod position_lanes;
 mod positions;
 mod predictor;
 #[cfg(test)]
@@ -151,6 +156,8 @@ mod connected_contracts;
 mod connected_curve_contracts;
 #[cfg(test)]
 mod connected_forward_contracts;
+#[cfg(test)]
+mod connected_geometry_contracts;
 #[cfg(test)]
 mod connected_golden_contracts;
 #[cfg(test)]

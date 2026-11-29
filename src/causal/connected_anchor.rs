@@ -5,6 +5,7 @@ use super::geometry::{Geometry, TILES};
 use super::shared::{Prefix, Shared};
 use super::store_api::TileStore;
 use super::tile_gradients::TileGradients;
+use super::connected_walk::Walker;
 use super::{norm, routing};
 use anyhow::{ensure, Result};
 
@@ -95,13 +96,14 @@ pub(super) fn forward_from<S: TileStore>(
     mut draw: super::connected_route::Draw,
     mut memory: impl FnMut(usize, &[f32]) -> Result<Vec<f32>>,
 ) -> Result<Trace> {
-    // A sweep ignores `visits` and walks every tile (CONNECTED.md §Sweep routes).
-    let sweep = draw.sweep;
+    // A sweep ignores `visits` and walks every tile (CONNECTED.md §Sweep routes); walk runs
+    // route through the replay's block window instead (CONNECTED.md §Walk routes).
+    let mut walker = draw.sweep.then(|| Walker::new(None, None));
     ensure!(
-        sweep || (1..=4).contains(&visits),
+        walker.is_some() || (1..=4).contains(&visits),
         "invalid connected visit bound"
     );
-    let visits = if sweep { TILES } else { visits };
+    let visits = if walker.is_some() { TILES } else { visits };
     let mesh = super::geometry::mesh();
     let versions = store.versions()?;
     let (input, read) = entry;
@@ -113,10 +115,10 @@ pub(super) fn forward_from<S: TileStore>(
         let (forward, cache, choice) = store.read(tile_id, |tile| {
             ensure!(tile.version == versions[tile_id], "anchor tile changed");
             let (forward, cache) = tile.forward_cached(&input, &prefix.memory, &history)?;
-            let choice = if depth + 1 == visits {
+            let choice = if let Some(walker) = walker.as_mut() {
+                walker.advance(tile)?.map(|action| (action, None))
+            } else if depth + 1 == visits {
                 None
-            } else if sweep {
-                super::connected_sweep::path()[depth].action.map(|action| (action, None))
             } else {
                 Some(draw.route(tile, &forward, &history)?)
             };
@@ -139,7 +141,12 @@ pub(super) fn forward_from<S: TileStore>(
             cache,
         });
         input = next_input;
-        match destination(mesh, tile_id, action)? {
+        // A walk's next tile may be turned away from the action's own neighbour.
+        let next = match &walker {
+            Some(walker) => action.map(|_| walker.current()),
+            None => destination(mesh, tile_id, action)?,
+        };
+        match next {
             Some(next) => tile_id = next,
             None => break,
         }

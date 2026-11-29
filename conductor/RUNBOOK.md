@@ -20,6 +20,13 @@ through the hex geometry into local-first training. Better language is the targe
 alone is not.
 
 ## How the owner wants this run
+- **The memory bound is a goal, not a trade-off (owner, 2026-11-29).** Every performance gain is
+  made inside it: at most `resident_tiles == workers` tiles decoded at once, one tile's weights on
+  the device, the held-activation bound. Never propose, measure or build a relaxation of it;
+  doing so is misaligned with the project's objective. Speed ideas that need more are listed as
+  "outside the bound" and dropped.
+- **The dial is what is fixed, not the model.** Tile shape and tile count may change, provided a
+  memory dial always exists and holds for any shape and count (spec section 21).
 - **Autonomous loop.** Propose -> independent critique -> build -> independent code review ->
   one test sweep -> arms to the bench line -> record -> next. No check-ins between items.
 - **Go to the owner for:** changes to goal, memory rule, data, installs, pushes, dropping an idea.
@@ -27,6 +34,13 @@ alone is not.
   what could change it, tuning arms (`docs/HONEY-GROUPS.md` 16.5, ids F1..). Only the owner
   drops an idea.
 - **No parked "deferred" items** in reports; do the work or queue it with an owner and next action.
+- **FP32 first, quantize after.** The candidate search runs in FP32; quantization is post-training,
+  on the first candidate that passes the sentence-level reasoning gate, guided by a per-tile
+  capacity setting (spec 22.1). No training-time MXFP4 twins until then.
+- **Stories only for the candidate search (owner, 2026-11-29).** Arms train on
+  `work/corpora/tinystories` until an arm passes the sentence-level reasoning gate; encyclopedia
+  text returns afterwards as its own experiment (spec 20.4, 20.5). Run names start `honey-st-`.
+  Reference: `honey-i1-stories-only-fp32-s7-20261129` (2.516 bits per byte, language 71.8).
 - **No conventional-transformer ceiling baseline** (declined: different class of model).
 - Never use the Workflow tool. Subagent tiers: haiku / sonnet / opus; executor-high only for
   architecture-level slices. Author and reviewer are always separate agents.
@@ -70,8 +84,8 @@ Stop a run gracefully: create `work/core-runs/<run>/STOP`. A queue arm may be
 - Four CPU threads per run; residency cap; nothing pushed.
 
 ## State at 2026-11-29 10:30 MST
-- **Results (held-out bits per byte, 98,304 anchors):** stage-A sweep 3.515, language 17.9;
-  T1 tile order 3.572, language 14.3 (repeat measure being regraded). Control (learned routes)
+- **Results (held-out bits per byte, 98,304 anchors):** stage-A sweep 3.515, language 29.0;
+  T1 tile order 3.572, language 18.8 (graded repeat measure; ten samples per run, noise band pending T1n). Control (learned routes)
   4.472 at 16,384 against the sweep's 4.039.
 - **Probes:** consecutive tiles related by near-rotation (rotation + scale explains 99.4% of the
   next tile's output, linear 99.6%, identity 98.2%); depth curve shows the tiles carry nearly the
@@ -90,7 +104,10 @@ Stop a run gracefully: create `work/core-runs/<run>/STOP`. A queue arm may be
 1. Read this file, then `docs/HONEY-GROUPS.md` sections 16.5, 17, 18, and the track plan.
 2. `git worktree list`; `tasklist | grep -i hexweave`; `tail work/pilot-queue/queue.log`;
    `python -B scripts/honey_exp.py board --since 2026112`.
-3. Background agents do not survive a session. For each open worktree read its `EXPERIMENT.md`,
+3. Before putting an author in a worktree, check it is idle: `git -C <worktree> status --short`
+   and file modification times. A stale "nothing new" notification does not mean an agent
+   ignored a follow-up message; two authors in one worktree overwrite each other.
+   Background agents do not survive a session. For each open worktree read its `EXPERIMENT.md`,
    `git -C <worktree> log --oneline -5` and `git -C <worktree> status --short`, then brief a new
    author from the spec section named in the track plan. Uncommitted work in a worktree is the
    previous author's in-flight edit: review before building on it.

@@ -27,3 +27,48 @@ Both bench-line models sit at or near the bigram floor on every family (about 50
 If the floor is above chance on a family, rewrite that family's pairs so the differing words match in letters and frequency and re-run the check. If models sit at chance, keep the set for later bench lines (196,608 and up) and rely on the judged score meanwhile. If scores depend on the window padding, add a second fixed padding passage and report both.
 
 ## Result (written when the experiment ends, before merge or parking)
+
+## Baseline experiment (merged): geometry-dial
+
+Fill every heading before code is written (docs/HONEY-GROUPS.md 18.4).
+
+## Question
+Can the tile shape (width, ffn, heads, context) be a run-config setting, with tile count still
+compiled in (stage 1 of 21.1), so a non-candidate shape trains, evaluates and generates on the
+host inside the same dials (resident tiles, held activations) as the candidate?
+
+## Reference arm (same bench line: 98,304 anchors)
+Existing 7- and 19-tile configs bitwise identical: same serialized config, run identity,
+fingerprint and checkpoint bytes with no `geometry` block. No bench line is run; stage 1 is a
+refactor and the identity is proven by the existing golden/identity tests plus a legacy-formula
+identity test.
+
+## Ledger rows this responds to (F-ids from 16.5), or "new idea"
+New idea (dial principle, spec 21).
+
+## What this changes that those rows said could change the outcome
+Arms: n/a for stage 1 (no training arm). It removes the "fixture or candidate" gate and the
+silent MXFP4 no-rotation fallback; it changes no numerics at the candidate or fixture shapes.
+
+## Arms
+n/a for stage 1.
+
+## Signals to read first
+Existing golden/identity tests unchanged; new shape tests (width 32/64, tile order, resume
+bitwise, peak resident <= workers, held bytes <= estimate); admission table messages.
+
+## Pre-registered failure hypothesis
+Some code path outside the files scoped assumes width 16/128 (rope tables, MXFP4 rotation,
+GPU kernels) and either panics or silently changes numerics at another width; or the held-bytes
+estimate undercounts at a non-candidate shape.
+
+## Tuning arms if it fails
+Make the offending site parametric or refuse the shape explicitly; widen the estimate to the
+measured held bytes; narrow the admissible-shape predicate.
+
+## Result (written when the experiment ends, before merge or parking)
+Stage 1 built and tested (tiles19 and default: 206 lib tests each, 0 failed). Hypothesis half-confirmed: rope tables (16/128 only), the silent MXFP4 fallback and the wave admission estimate (undercounted by ~6% under records memory, measured at width 32) all assumed a shape; each is now parametric or refuses. No bench line run; no numerics change at fixture or candidate shapes.
+
+Re-admission (review item 4): `estimate_bytes` with the corrected frame term and the new scratch term, over every tile-order config in work/core-runs (ignored test `live_config_estimates`, `HEXWEAVE_LIVE_CONFIGS=<dir>`): N=32 4,095-window configs 25,631,488 bytes; deep_rows 32 46,160,640; memory_kind trace 35,312,824; N=128 (honey-t2) 92,328,448 bytes (88.05 MiB), the largest. Bound 256 MiB: none exceeds it, so no live or recent config is newly refused.
+
+Re-admission after the live counter (batched baseline merged): the estimate now allows `TILES` tile-sized sets, because single-position frozen scoring and generation hold one gradient per path frame (`connected_anchor::gather`), a model-sized allocation the dial test exposed. Same 11 tile-order configs: N=32 43,703,040; deep_rows 32 64,232,192; trace memory 53,384,376; N=128 (honey-t2) 110,400,000 bytes (105.3 MiB), the largest. None exceeds 256 MiB.

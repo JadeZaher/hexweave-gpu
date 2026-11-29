@@ -993,15 +993,210 @@ read only records of earlier batches, so the report labels it `memory_policy:
 "isolated-observe-then-frozen-local-lanes-tile-batch-v1"`. With history off the two are
 bitwise equal. Completion and samples stay position-major (single-stream generation).
 
-Admission: `route_training: sweep`, `write_behind_tiles: 0`, `anchor_batch` 2..=512 (position order keeps 128),
+Admission: `route_training: sweep` or `walk` ([walk routes](#walk-routes)), `write_behind_tiles: 0`, `anchor_batch` 2..=512 (position order keeps 128),
 `resident_tiles == workers`, no `context_rows`, `context_gate` or `shared`, and K above 1
 is admitted with sweep only here. Run admission refuses an estimated wave activation above
-256 MiB: N x 4 bytes x (2 x rows x width + TILES x ((16 + heads) width + 6 ffn + heads x
-rows)) at the candidate geometry, rows = `log_spans(window)` rows or else the window (an
+256 MiB: N x 4 bytes x (2 x rows x width + TILES x ((19 + 2 heads) width + 5 ffn + 14 + heads x
+rows)) at the run's geometry (`config.geometry()`), rows = `log_spans(window)` rows or else the window (an
 upper bound under landmark spans). Logs and the report add `wave_order` and
 `wave_activation_bytes`, the measured peak bytes of windows, frames and window adjoints
 (process lifetime); `paging.peak_resident` is the store's loaded-tile peak. Untested: the
 GPU wave queue under tile order (19 flushes per wave) and any quality effect.
+
+### Walk routes
+EXPERIMENT (docs/HONEY-GROUPS.md §15.6 design v2 and §15.7). `connected.route_training: "walk"`
+with `connected.walk_visits: V` (2..=`TILES`) replaces the sweep path of a tile-order wave by one
+learned walk per wave. `route_inversion` and `route_turn` (default false), `route_horizon` tau
+(waves, default 64) and `route_kappa` (default 1) are omitted from identity at their defaults
+and refused without walk. Implementation: `connected_walk.rs` (charges, factor, settle),
+`connected_walk_route.rs` (decisions, `Walker`, `WaveRoute`), `connected_walk_window.rs`
+(block window, evaluation `block_walker`), `connected_walk_step.rs` (pass-4 route step),
+`connected_walk_admit.rs`, `connected_walk_telemetry.rs`; `rot` and wedges in `geometry_turn.rs`.
+
+- **Route, one per block.** Positions fall in blocks of N = `anchor_batch` by stream position
+  (training: anchor index div N, so a block is a wave; evaluation and completion: the position
+  key div N). A block's route is decided once, before any of its positions is needed, from the
+  previous observed block's router inputs: per depth d, the element-wise mean (f64 sums,
+  `connected_walk_window.rs`) of the outputs, heads, latents and histories of that block's
+  positions at depth d, fed to the depth-d tile's own `routing::logits`. Heads are stored
+  padded to the centre's 7 route slots and sliced to the deciding tile's; a depth the previous
+  block did not reach (or the first block) reads zeros. The window lives in `State.walk` for
+  training (checkpointed) and in each `Replay`'s scratch for evaluation and completion (empty at
+  its start, never the training one). `Replay::score_batch` splits a batch at block boundaries
+  and later batches of a block reuse its decided route; `score_at` and generation take the same
+  tile-major path one position at a time, so routes do not depend on chunking.
+  What still differs: training's window was gathered under the previous wave's pre-step tiles,
+  evaluation's under the frozen checkpoint, and a partly observed evaluation block contributes
+  only its observed positions. `Walker` with no steering replays `connected_sweep::path()`
+  exactly (the sweep identity tests are unchanged); pass 4 and tile-major evaluation iterate
+  the built route; `forward_from` refuses walk runs.
+- **Batched visits.** A walk runs on §Batched visits unchanged: pass 2 runs the current tile
+  for every position (one `forward_batch`, or one visit each), adds the positions' router
+  inputs to the block window in cursor order, then asks the `Walker` for the next move, which
+  reads only the previous block's means, so batching cannot change a decision. Pass 4 walks the
+  route reversed with `backward_batch` and direct accumulation; the route step stays inside
+  the tile's lease after the queue drain, before the local step. Walk + batched equals walk +
+  per-visit bitwise (`connected_walk_batch_contracts.rs`: losses, routes, tile hashes and
+  versions, state payloads with charges, turn, baseline and window, evaluation scores and
+  published memory). `tile_passes` counts one forward and one backward pass per route tile (V
+  per wave). The activation estimate assumes `TILES` frames, an upper bound for V <= `TILES`;
+  the same test asserts `0 < measured peak <= estimate` for training and evaluation.
+- **No revisits.** Visited tiles are masked (probability 0, softmax over legal slots only); halt
+  is always masked, so a walk has exactly V tiles unless every neighbour is visited, when it
+  ends early. A sampled draw that rounds past the legal mass takes the last legal slot.
+- **Selection.** Training samples with SplitMix64 seeded by `hash(seed, [wave start anchor,
+  WALK])`, so a wave's walk is a function of its index; evaluation and completion take the
+  argmax under the checkpoint's charges and turn (`Steering::of`) and never update them (a
+  `Replay` works on a restored copy of the state anyway).
+- **Inversion.** Per decision the legal logits are centred; a move with centred logit l > 0 to
+  tile t uses `l s(u_t)`, l <= 0 is left as is, then softmax. `s(u) = 2 u e^(1-u) - kappa` for
+  u >= 1, 1 below; u = the tile's charge divided by fair share (V-1)/(TILES-1); the centre is
+  exempt (factor 1, and it is always visited first). The factors are frozen for the wave. A tile
+  on every walk has u = (TILES-1)/(V-1), so the smallest reachable s is s((TILES-1)/(V-1));
+  admission refuses `route_inversion` when that is >= 0 (nothing can flip: V >= 8 at kappa 1 on
+  19 tiles) unless `route_inversion_soft: true`.
+- **Turn.** `rot` is (q, r) -> (-r, q + r) on axial coordinates, a 60° turn about the centre;
+  `geometry_turn::check` verifies, for the 7- and 19-tile meshes, that it is a permutation fixing
+  only the centre, of order 6, mapping neighbours to neighbours, and the wedge test that it
+  cycles the six wedges of HONEY-GROUPS §2.1 (wedge w = tiles carried by rot^-w into sector
+  {q > 0, r >= 0}: an inner tile, its corner and the next edge tile in the turn direction). Under
+  turn k the executed tile t is treated as the router's frame tile c = rot^-k(t): action slot j
+  means "go to rot^k(neighbours(c)[j])", a neighbour of t because rot is an automorphism. At
+  k = 0 that is today's `neighbours(t)[j]`. A tile and its turned image have the same degree, so
+  every slot exists. Masks and inversion apply to the executed tiles. `Mesh::neighbors`
+  (`topology.rs`) lists neighbours in tile-id order, not a direction order, so the turn is a
+  coordinate map of each neighbour, not a shift of slot indices by k.
+- **Gradient.** One policy-gradient step per decided tile per wave, at the shared `rate` and the
+  tile's route gain, with advantage = the wave's mean loss minus the route baseline as it stood
+  before the wave (`Charges.baseline`, an exponential mean of wave losses over tau waves from
+  ln 256, not the per-position `state.baseline`), scored on the block's decision inputs, applied
+  in pass 4 inside the tile's lease after the GPU queue drain and before its local step (so it is
+  scored on the tile version that decided). `routing::policy_on` takes the executed
+  distribution: the masked softmax (exact for a masked softmax), or under inversion the adjusted
+  softmax, used as `onehot - p` on the raw logits. That is not the chain rule through the
+  centring and `s`; it is the "gradient on the executed distribution" of §15.6 item 5, which
+  keeps inversion visible to the router without flipping the sign of its credit for an overused
+  tile. Under a turn the slot is already the router's frame (the executed tile mapped back by
+  rot^-k), so the gradient is the learned-frame gradient exactly. With both switches off and no
+  mask the executed distribution is `routing::probabilities` bit for bit, and `policy` is
+  `policy_on` of it.
+- **Charges** (`State.walk`, `connected.json`, present exactly under walk). At each training wave
+  end, after pass 5's bookkeeping: tile charge = exponential share (weight 1/tau) of walks
+  containing the tile, started at fair share (u = 1; the centre at 1) so early waves do not
+  invert; wedge charge = exponential share of the walk's non-centre tiles in each wedge, started
+  at 1/6. The turn
+  advances by one when the receiving wedge (most tiles of the walk; ties to the wedge reached
+  first) has charge x 6 above the dwell level, the u >= 1 where s(u) = 1/2. Its closed form is
+  -W_{-1}(-c/e), c = (kappa + 1/2)/2, on the lower Lambert branch that `connected_gain::lambert_w`
+  does not implement, so `dwell` bisects; for kappa >= 1.5 it is 1. `last` keeps each tile's
+  last visiting wave. Resume at a wave end is bitwise. Charges and turn are kept apart from
+  plasticity and from visit balance.
+- **Admission.** Tile order, `anchor_exact` and `visit_norm`; refuses `route_explore`,
+  `balance`, `shared`, `replay`, `restart.replay`, `deep_rows` and `memory_kind: trace` (both
+  index tile k-1 or a read by sweep-path depth). `tail_queries` above 1 is admitted: a tail
+  group shares only its pass-1 window build, which no route reads. The rotation probe refuses
+  walk runs (it measures the sweep path).
+- **Logs** (`walk` per row, interval sums from training waves only): `tile_share` and
+  `wedge_share` of traffic, `raw_first_share` (argmax of the unmasked raw logits at the centre,
+  the collapse indicator inversion cannot mask) and `raw_first_halt_share`,
+  `mean_inversion_factor` (mean s over legal moves per decision), `inversion_changed` (decisions
+  whose adjusted argmax differs from the masked raw argmax; in sampled training a proxy),
+  `turn_changed` (decisions whose executed tile differs from the unturned slot's), `turn`,
+  `dwell`, `turn_advances`, `raw_logit_max` (largest |raw logit - legal mean| of any decision,
+  which shows a growing raw preference for an avoided tile), `min_reachable_factor`,
+  `factor_crossing` (u where s = 0), `baseline`, `mean_length`, `tile_charge` (u),
+  `wedge_charge` and `waves_since_visit_max`.
+- Adam: route steps update only the ROUTER and P route-row regions, each with its own `Latent`
+  step counter (`connected_adam.rs:50`); local steps never touch those regions, so a route step
+  and a local step in one wave do not share bias correction (as in the position-order path).
+- Untested: any quality effect, the candidate geometry and the GPU queue under walks.
+
+### Tile clock
+Under `anchor_batch > 1` the run log carries `tile_seconds` beside `phase_seconds`
+(`connected_phase_clock.rs`, docs/HONEY-GROUPS.md §19 H0): cumulative process-lifetime
+seconds of `attn_fwd`, `pulse_fwd`, `ffn_fwd`, `norm_route` (visit validation, the residual
+RMS norms and the output assembly, forward and backward), `ffn_bwd`, `pulse_bwd`, `attn_bwd`
+(including routing policy credit when present), `grad_object` (per-visit `TileGradients`
+allocation, its two validations and the accumulator add; under batched visits the final
+check of the tile sum), `task` and `credit` (tile-order readout and credit passes), and
+`flush` and `apply` inside the tile step. The parts nest inside the phases; they are
+relaxed atomic counters and never state. Evaluation and completion visits also count.
+`observe`, `shared_step` and `advance` split the tile-order bookkeeping pass (`shared`).
+`tile_passes` counts batched and per-visit tile passes (forward, backward, evaluation forward,
+evaluation backward) so an arm that silently did not batch shows. `wait_seconds`
+(`connected_wait_clock.rs`) laps work that can block: `read_file` (whole tile file read),
+`decode` (parse, finite checks and the sha256 verify), `hash` (sha256 alone, reads and
+writes), `attach` (precision view), `encode` (serialize, hash and file writes), `fsync`,
+`place` (rename or verified duplicate), `checkpoint` and `log`, plus process `cpu_seconds`
+(user + kernel, `GetProcessTimes`) and `wall_seconds`; `paging` already carries bytes and
+counts read and written.
+
+`connected.sync_tiles` (default true, never serialized; a resume may change it) skips the
+fsync of working tile blobs. Results cannot depend on it: within the process a written file
+reads back from the OS cache, and resume reads only checkpoints, whose tile copies are always
+fsynced (`connected_checkpoint_io.rs` `copy`). A crash can leave unsynced working blobs, which
+`remove_obsolete` and the next restore replace.
+
+`connected.verify_tiles` (default true, never serialized) false skips the sha256 verify when
+reading a working blob this process wrote itself (`Store::written[id]` equals the slot hash;
+`connected_store_cache.rs` `load`). sha256 is still computed on every write (it names the
+blob and is the slot hash) and checked on every checkpoint copy and restore. Which files are
+which: working blobs are `<out>/connected-tiles/<sha256>.bin`, rewritten every wave; checkpoint
+copies are `<out>/checkpoints/aNNN/tiles/<id>.bin`. Resume (`connected_train.rs` `open` ->
+`connected_checkpoint::resume` -> `Store::restore`) re-copies checkpoint tiles into fresh
+working blobs and verifies them, so no post-crash path reads an unverified working blob.
+
+`attach` builds a tile's precision view on every load (`connected_precision::attach_tile`):
+under FP32 it copies each master matrix into the view. Removing the copy means the view
+borrowing the masters, a type change across every reader; not done.
+
+Tile order still refuses `write_behind_tiles > 0` (`connected_tile_wave_admit.rs` `validate`).
+The pass-4 double lease (read, then `step_tile` checkout) is a cache hit whatever
+`write_behind_tiles` is, since nothing touches the store between them. But write-behind would
+cost here: a tile taken from the pending buffer stays dirty (`take_pending` removes its
+bytes), so its clean eviction in pass 2 encodes and hashes it again. Admitting it needs
+pending bytes kept for unchanged tiles and proof that a publish cannot race a live lease.
+
+### Batched visits
+`connected.batch_visits` (default true; never serialized, so never run identity, and a resume
+may change it through `Options::with_paging`) runs a loaded tile's N tile-order visits as one
+batch: `Tile::forward_batch` / `backward_batch` (`tile_batch.rs`, `tile_batch_reverse.rs`,
+`attention_batch.rs`), called from pass 2, pass 4 and tile-major evaluation. Results are
+bitwise equal to one visit at a time (docs/HONEY-GROUPS.md §19 H1;
+`connected_batch_contracts.rs`), for three reasons:
+
+- Position lanes (`position_lanes.rs`): a product runs one AVX2 lane per position over a
+  transposed input; each lane computes `acc = acc + w * x` per column in column order from
+  the seed `f32: Sum` itself uses (taken from `std::iter::empty::<f32>().sum()`), mul and add
+  separately rounded, so it is `rows_product`'s iterator sum exactly. Transposes keep each
+  output element's row order and run lanes across columns, reusing each weight row for all
+  positions in 64-column blocks. Tails pad lanes (discarded); no AVX2 means scalar loops.
+- Direct accumulation: each position's weight terms add `(l * scale) * r` straight into the
+  tile's exact sum (`Accumulator::exact_sum`), in cursor order. This equals building a zeroed
+  `TileGradients` per visit and adding it because every sum element receives at most one term
+  per visit (heads own disjoint K/V rows, CURVE entries are per channel and segment, policy
+  credit never runs in a wave) and the sum is never -0.0 (it starts at +0.0, and a rounded
+  sum is -0.0 only when both addends are), so `s + (0 + t) == s + t`. The per-call
+  whole-matrix finite scans are replaced by one `validate` of the sum per tile.
+- Deep rows use the mass gate exactly as `attention::forward_rows` (shared `mass_weights`,
+  `gated_softmax`, `gate_gradient`): closed (g = 0) rows are left out of the probabilities and
+  only feed the gate gradient.
+- Everything else per position (rope dots, softmax, curve, slice seed, deep-row credit, trace
+  gate gradients, the GPU FFN-backward queue) runs the per-visit code in cursor order, and
+  per-visit telemetry (`deep::observe_rows`, trace reads) is fed the same values in order.
+
+A tile runs batched only with an explicit weight view (`precision` not ternary) and host
+attention and FFN (`gpu_live::host_batch`: rope or no device, and inside a wave without
+`full_gpu_visits`), which applies those refusals' state change once. The windowed FFN slice
+still computes full products and masks after them (`ffn.rs`); unchanged in H1.
+
+### Predictor kernels
+`connected_predictor_kernels.rs`: `row_sums` interleaves eight rows' f64 sums (each row
+still adds in column order from the `f64: Sum` seed), and `adam` walks rows then columns
+(no per-element divide and modulo) compiled for AVX2 so it vectorizes; every element's
+operations are unchanged, so the predictor is bitwise equal. The fits themselves stay
+sequential: fit i reads the weights fit i-1 wrote (one Adam step over all weights per fit),
+so positions cannot be batched without changing results.
 
 ### Trace memory
 `connected.memory_kind: "trace"` (default `"records"`, then omitted from serialization so
@@ -1657,6 +1852,87 @@ then fallback to an older checkpoint). Changing the feature changes the binary,
 so resumes run under the pinned build that started the run (`scripts/AGENTS.md`). `resident_tiles` admits `workers..=TILES`, and
 `restart.plasticity` takes exactly `TILES` values. The core v2 path also builds at
 19 tiles but has no 19-tile goldens; only the connected path is a Phase 1 target.
+
+## Geometry settings
+
+A core run config may carry `"geometry": {"width", "ffn", "heads", "context"}` (stage 1
+of docs/HONEY-GROUPS.md 21.1; radius and tile count stay compiled in). Absent means the
+candidate shape (128 / 384 / 4 / 1024). The block is never serialized when it equals
+the candidate, and the run identity hashes `config.geometry()`, so every existing
+config, identity, fingerprint and checkpoint keeps its bytes; any other shape is a
+different identity. `Config::geometry()` is the one reader: `core_train`,
+`connected_train`, `core_completion`, `connected_completion` (+ reach, rotation) and
+tile-order admission all take the shape from it.
+
+`Geometry::validate` is a predicate over admissible shapes (`geometry.rs`
+`check_dials`): width 16..=1024 (16 is the smallest shape ever run; 1024 keeps
+`width x width` within the 2^20-entry ternary bound, which every tile matrix must also
+meet); heads divide width; head width `width / heads` even (rotary pairs); ffn at least
+width; context 1..=1024 (the candidate's ceiling, inside the 4096-entry rope table). A
+corpus window is at most `context - 1`, except 16383 under landmark/log-spans with rope.
+
+MXFP4 rotates 128-value blocks (`mxfp4::hadamard_128`). It used to fall back silently to
+no rotation when a matrix length was not a multiple of 128; it now refuses. A config
+with `precision: fp4` is refused unless width and ffn are multiples of 128 (the FFN
+matrices are `3 x ffn`). `positions.rs` builds its rope/sinusoid tables per width
+(any even width), where it used to accept only 16 and 128.
+
+Rope and sinusoid tables (`positions.rs`) are process memory outside the dial: one table per
+distinct width, built on first use, `4096 x width / 2` pairs of f32 (16 MiB at width 1024,
+2 MiB at 128), never freed. A process that initialises many widths pays for all of them;
+a run uses one, so the bound is the number of distinct widths a single process touches.
+
+A non-candidate `geometry` is refused without `connected` training: the core v2 path
+evaluates through `evaluation::evaluate`, which requires the candidate shape.
+
+The measured peak (`wave_activation_bytes`, `peak_activation`) and the estimate now cover the
+same terms: windows, frames with caches, window adjoints, readout gradients, the deep-row
+rolling cache, the trace overlay and the backward temporaries. The temporaries
+(`scratch_bytes`: three tile-sized gradients plus the FFN and attention adjoints) live inside
+`tile*`/`attention*` and are counted by formula in both, so that part of the check is
+structural; everything else is measured from the held objects. Frozen scoring, evaluation and
+generation observe the same peak (`observe_frozen`).
+
+The identity pin test (`recorded_run_identity_is_unchanged`) exists only under `tiles19`, because
+the recorded run is a 19-tile run; the identity formula is tile-count independent apart from the
+`tiles` key that only non-seven counts add, so the sweep's tiles19 half covers it and the default
+half covers the seven-tile formula through the legacy-formula test.
+
+The peak counter (`live_bytes.rs`) counts the large wave allocations for real: every
+`TileGradients` (`tile_gradients.rs` `zeros`/`Drop`: the running sum, an unbatched visit's
+gradient and the step's mean) and, in `connected_update::apply`, the proposed deltas and the
+rebuilt weight view. `held_bytes` (windows, frames, adjoints, readout, deep cache) is the base
+and the peak is `base + live`. Small vectors stay formula on both sides (`small_scratch_bytes`:
+the FFN and attention adjoints inside `tile*`/`attention*`). Not counted: latent optimizer
+state created at a tile's first step (it belongs to the resident-tile dial) and the GPU queue
+(candidate shape only). The estimate allows three tile-sized sets (`TILE_SETS`); the dial test
+asserts it bounds the measured peak with `batch_visits` on and off and with deep rows. Known dial gap: `connected_anchor::gather`, used by single-position frozen scoring and generation,
+keeps one tile gradient per path frame, so a replay holds `TILES` gradient sets (1.4 MB at
+width 32, 19 tiles); the estimate allows for it (`TILE_SETS`) and stage 4 should release each
+frame's gradient as consumed. Non-candidate
+shapes take the batched host path when the weights are an explicit view (`Tile::batched`;
+`gpu_live::host_batch` is true off the candidate shape).
+
+Unverified-width audit (stage 1): the windowed FFN slice signature reads at most 32
+coordinates (`ffn.rs` `take(32)`, safe below 32); AVX2 ternary kernels handle column/row tails
+(`ternary/avx2.rs` scalar remainders, `packed_window` unaligned rows); `connected_simd.rs`
+`dot_fma` and `add_prefix_avx2` have scalar remainders; trace, predictor and prefix-conv sizes
+derive from `geometry.width`. A width-18 shape (off the 8-lane width, under 32) runs the
+dial flow test.
+
+Tile-order admission estimates held activations from the run's shape and names the
+dials in its refusal (`anchor_batch`, `deep_rows`, corpus window, geometry). The per-frame
+term was corrected here: the old `(16 + heads) width + 6 ffn` undercounted the measured
+bytes by about 4 width + 14 floats per frame under records memory (the cache holds two
+vectors per head and five FFN vectors); the dial test measured 1,142,388 held against
+1,073,152 estimated at width 32. Every live 4,095-window tile config stays below 84 MiB. The width term counts 18 vectors
+plus one of slack for per-frame scalars and the window's inverse row, so the estimate stays
+an upper bound at small widths.
+
+GPU: unchanged. The device path still engages only for exactly the candidate shape
+(`connected_wave`, `gpu_live`, `gpu_queue`), so any other shape runs on the host. Log rows
+and the report carry `geometry` and `compute_path` (`gpu_eligible` or `host`).
+Science QA evaluation (`evaluation.rs`) still refuses non-candidate shapes explicitly.
 
 ## Read-only checkpoint completion
 
