@@ -70,10 +70,13 @@ impl<'a> Replay<'a> {
     }
 
     /// First position to observe for a first observed position `start` whose prefix has `length`
-    /// bytes: a full window earlier under contextual rows (the warm-up), else `start`.
+    /// bytes: a full window earlier under contextual rows (the warm-up); under deep rows early
+    /// enough that the first scored position (`start + 2`) sees R cached rows; else `start`.
     pub fn observed_from(&self, start: usize, length: usize) -> usize {
         if self.context.is_some() && self.warm {
             connected_context::warm_start(start as u64, length) as usize
+        } else if let Some(cache) = self.deep.as_ref().filter(|_| self.warm) {
+            start.saturating_sub(cache.rows().saturating_sub(2))
         } else {
             start
         }
@@ -148,6 +151,12 @@ impl<'a> Replay<'a> {
         )?
         .frames;
         Ok(frames.into_iter().map(|frame| frame.history).collect())
+    }
+
+    /// Test view: the replay's own deep-row cache, if any.
+    #[cfg(test)]
+    pub fn deep(&self) -> Option<&super::super::connected_deep::Cache> {
+        self.deep.as_ref()
     }
 
     /// Test view: the trace overlay, if any.
@@ -247,7 +256,9 @@ impl<'a> Replay<'a> {
         let mut text = [lead, prompt.as_bytes()].concat();
         // Position t is the prefix `text[..t]`; contextual rows observe the true opening first.
         let start = text.len().saturating_sub(2).max(1);
-        let first = self.observed_from(start, recent_window(&text[..start], window).len());
+        let first = self
+            .observed_from(start, recent_window(&text[..start], window).len())
+            .max(1);
         let mut prompt_observations = 0;
         for t in first..text.len() {
             if budget.interrupted() {

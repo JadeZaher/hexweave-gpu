@@ -15,9 +15,10 @@ pub(super) const MAGIC: &[u8; 8] = b"HWCONN02";
 /// A bundle that also carries trace memory after its direction history (CONNECTED.md §Trace memory).
 pub(super) const TRACE_MAGIC: &[u8; 8] = b"HWCONN03";
 
-/// A bundle with a deep-row gate: a flags word (1 traces, 2 deep rows) after the direction
-/// history, then the traces if flagged, then the gate (CONNECTED.md §Deep rows).
-pub(super) const DEEP_MAGIC: &[u8; 8] = b"HWCONN04";
+/// A bundle with a deep-row mass gate: a flags word (1 traces, 2 deep rows) after the direction
+/// history, then the traces if flagged, then the gate (CONNECTED.md §Deep rows). `HWCONN04`
+/// (the earlier row-scaling gate) is refused as an unknown magic.
+pub(super) const DEEP_MAGIC: &[u8; 8] = b"HWCONN05";
 
 struct Hashed<W> {
     inner: W,

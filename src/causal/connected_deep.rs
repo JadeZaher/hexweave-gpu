@@ -22,7 +22,8 @@ pub(super) use wave::{train, Batch, Credit};
 /// Largest admitted `deep_rows`: the newest 32 log-span rows are single bytes.
 pub(super) const MAX_ROWS: u32 = 32;
 
-/// Bound on |gate| after each Adam step (deep rows at most window-row scale before the type).
+/// Upper bound of the mass gate, clamped to [0, GATE_LIMIT] after each Adam step: at 1 a deep
+/// row weighs like a window row with the same score.
 pub(super) const GATE_LIMIT: f32 = 1.0;
 
 /// A tile's deep-row gate and type vector (FP32) with their Adam moments, stored in its bundle.
@@ -50,7 +51,7 @@ impl Gate {
         ensure!(
             self.kind.len() == width
                 && self.moments.len() == 2 * (width + 1)
-                && self.gate.abs() <= GATE_LIMIT
+                && (0.0..=GATE_LIMIT).contains(&self.gate)
                 && self.kind.iter().chain(&self.moments).all(|v| v.is_finite())
                 && self.moments[width + 1..].iter().all(|v| *v >= 0.0),
             "invalid deep-row gate"
@@ -58,16 +59,13 @@ impl Gate {
         Ok(())
     }
 
-    /// The deep row of one earlier output: `gate x (output + type)`.
+    /// The deep row of one earlier output: `output + type` (the gate scales its softmax weight).
     pub fn row<'a>(&'a self, output: &'a [f32]) -> impl Iterator<Item = f32> + 'a {
-        let gate = self.gate;
-        output
-            .iter()
-            .zip(&self.kind)
-            .map(move |(o, t)| gate * (o + t))
+        output.iter().zip(&self.kind).map(|(o, t)| o + t)
     }
 
-    /// One Adam step (Kingma & Ba 2014, arXiv:1412.6980) of gate and type; the gate is clamped.
+    /// One Adam step (Kingma & Ba 2014, arXiv:1412.6980) of gate and type; the gate is clamped
+    /// to [0, GATE_LIMIT], so a step against it at 0 leaves the forward exactly off.
     pub fn step(&mut self, gradient: &[f64], rate: f64) {
         const BETAS: (f64, f64) = (0.9, 0.999);
         self.step += 1;
@@ -83,7 +81,7 @@ impl Gate {
             if index == 0 {
                 let gate = f64::from(self.gate) - rate * corrected;
                 let limit = f64::from(GATE_LIMIT);
-                self.gate = gate.clamp(-limit, limit) as f32;
+                self.gate = gate.clamp(0.0, limit) as f32;
             } else {
                 self.kind[index - 1] = (f64::from(self.kind[index - 1]) - rate * corrected) as f32;
             }
@@ -123,6 +121,11 @@ impl Cache {
                 .map(|_| VecDeque::with_capacity(rows))
                 .collect(),
         }
+    }
+
+    /// Rows per position (R).
+    pub fn rows(&self) -> usize {
+        self.rows
     }
 
     /// Positions held.
@@ -212,3 +215,7 @@ pub(super) fn fresh(options: &Options) -> Option<Cache> {
 #[cfg(test)]
 #[path = "connected_deep_contracts.rs"]
 mod contracts;
+
+#[cfg(test)]
+#[path = "connected_deep_math_contracts.rs"]
+mod math_contracts;

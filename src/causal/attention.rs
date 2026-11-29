@@ -11,11 +11,28 @@ pub(super) struct Cache {
     pub query: Vec<f32>,
     pub score_vectors: Vec<f32>,
     pub summaries: Vec<f32>,
+    /// Per head the window rows' probabilities, then the deep rows' only while the gate is open.
     pub probabilities: Vec<f32>,
     pub attended: Vec<f32>,
     pub output: Vec<f32>,
-    /// Deep rows attended after the window, newest first (CONNECTED.md §Deep rows).
+    /// Deep rows after the window, newest first (CONNECTED.md §Deep rows).
     pub deep: Vec<f32>,
+    /// The mass gate g: a deep row's softmax weight is `g exp(s)`.
+    pub gate: f32,
+    /// Per head and deep row `exp(s) / Z`, so its probability is g times this; kept at g = 0
+    /// for the gate's gradient.
+    pub deep_weights: Vec<f32>,
+}
+
+impl Cache {
+    /// Deep rows inside `probabilities`: all of them while the gate is open, none at g = 0.
+    pub fn open_rows(&self, width: usize) -> usize {
+        if self.gate == 0.0 {
+            0
+        } else {
+            self.deep.len() / width
+        }
+    }
 }
 
 /// Rope distance of row `pos` of `shallow` window rows followed by deep rows: window rows count
@@ -30,15 +47,17 @@ pub(super) fn distance(shallow: usize, pos: usize) -> usize {
 
 /// Attend from one evolving state to the shared byte-plus-position prefix.
 pub(super) fn forward(tile: &Tile, input: &[f32], memory: &[f32]) -> Result<Cache> {
-    forward_rows(tile, input, memory, Vec::new())
+    forward_rows(tile, input, memory, (Vec::new(), 0.0))
 }
 
-/// `forward` over the window rows then `deep` rows (newest first), each at its own distance.
+/// `forward` over the window rows then `deep` rows (newest first), each at its own distance,
+/// the deep rows' softmax weights scaled by the mass gate. At g = 0 the window probabilities
+/// and the output are exactly those without deep rows.
 pub(super) fn forward_rows(
     tile: &Tile,
     input: &[f32],
     memory: &[f32],
-    deep: Vec<f32>,
+    (deep, gate): (Vec<f32>, f32),
 ) -> Result<Cache> {
     if deep.is_empty() {
         if let Some(res) = super::gpu_attention::try_attention_forward(tile, input, memory) {
@@ -46,35 +65,53 @@ pub(super) fn forward_rows(
         }
     }
     let (d, h) = (tile.geometry.width, tile.geometry.heads);
-    let shallow = memory.len() / d;
-    let (length, k, scale) = (shallow + deep.len() / d, d / h, (d as f32).sqrt().recip());
+    let (shallow, rows) = (memory.len() / d, deep.len() / d);
+    let open = if gate == 0.0 { 0 } else { rows };
+    let (length, k, scale) = (shallow + open, d / h, (d as f32).sqrt().recip());
     let score_scale = scale / (k as f32).sqrt() * super::tuning::current().attention_scale;
     let normalized = norm::rms(input)?;
     let query = tile.project(Q, &normalized.values, scale)?;
     let mut score_vectors = Vec::with_capacity(h * d);
     let mut summaries = vec![0.0; h * d];
     let mut probabilities = vec![0.0; h * length];
+    let mut deep_weights = vec![0.0; h * rows];
     let mut attended = vec![0.0; d];
+    let rope = super::tuning::current().rope;
     for head in 0..h {
         let start = head * k;
         // Factor q_h dot (K_h row) into row dot (K_h^T q_h), then scan the prefix.
         let mut score_vector = tile.transpose_rows(K, start, k, &query[start..start + k])?;
         norm::scale_in_place(&mut score_vector, score_scale)?;
-        let scores = &mut probabilities[head * length..(head + 1) * length];
-        let rope = super::tuning::current().rope;
-        let rows = memory.chunks_exact(d).chain(deep.chunks_exact(d));
-        for (pos, (score, row)) in scores.iter_mut().zip(rows).enumerate() {
-            *score = if rope {
+        let score = |pos: usize, row: &[f32]| {
+            if rope {
                 super::positions::rope_dot(row, &score_vector, distance(shallow, pos))
             } else {
                 dot(row, &score_vector)
-            };
+            }
+        };
+        let scores = &mut probabilities[head * length..(head + 1) * length];
+        for (pos, (value, row)) in scores.iter_mut().zip(memory.chunks_exact(d)).enumerate() {
+            *value = score(pos, row);
         }
-        norm::softmax(scores)?;
+        let deep_scores: Vec<f32> = deep
+            .chunks_exact(d)
+            .enumerate()
+            .map(|(i, row)| score(shallow + i, row))
+            .collect();
+        let weights = &mut deep_weights[head * rows..(head + 1) * rows];
+        if open == 0 {
+            mass_weights(&scores[..shallow], &deep_scores, 0.0, weights);
+            norm::softmax(scores)?;
+        } else {
+            scores[shallow..].copy_from_slice(&deep_scores);
+            gated_softmax(scores, shallow, gate, weights)?;
+        }
         let summary = &mut summaries[head * d..(head + 1) * d];
         // Linearity lets V_h project one weighted summary instead of every prefix row.
         weighted_sum(summary, memory, &scores[..shallow]);
-        weighted_sum(summary, &deep, &scores[shallow..]);
+        if open > 0 {
+            weighted_sum(summary, &deep, &scores[shallow..]);
+        }
         norm::finite(summary)?;
         let mut value = tile.project_rows(V, start, k, summary)?;
         norm::scale_in_place(&mut value, scale)?;
@@ -91,7 +128,42 @@ pub(super) fn forward_rows(
         attended,
         output,
         deep,
+        gate,
+        deep_weights,
     })
+}
+
+/// `exp(s_j) / Z` for each deep score, Z the window mass plus `gate` times the deep mass, taken
+/// from the overall maximum so no exponent overflows.
+fn mass_weights(window: &[f32], deep: &[f32], gate: f32, out: &mut [f32]) {
+    let top = window
+        .iter()
+        .chain(deep)
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max);
+    let window_mass: f32 = window.iter().map(|s| (s - top).exp()).sum();
+    let deep_mass: f32 = deep.iter().map(|s| (s - top).exp()).sum();
+    let total = window_mass + gate * deep_mass;
+    for (weight, s) in out.iter_mut().zip(deep) {
+        *weight = (s - top).exp() / total;
+    }
+}
+
+/// Softmax with rows from `shallow` on weighted by `gate` (`w = g exp(s)`), in place; `weights`
+/// receives the deep rows' ungated `exp(s) / Z`.
+fn gated_softmax(values: &mut [f32], shallow: usize, gate: f32, weights: &mut [f32]) -> Result<()> {
+    norm::finite(values)?;
+    let (window, deep) = values.split_at(shallow);
+    mass_weights(window, deep, gate, weights);
+    let top = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    for (pos, value) in values.iter_mut().enumerate() {
+        let weight = (*value - top).exp();
+        *value = if pos < shallow { weight } else { gate * weight };
+    }
+    let sum: f32 = values.iter().sum();
+    anyhow::ensure!(sum.is_finite() && sum > 0.0, "invalid gated softmax mass");
+    values.iter_mut().for_each(|value| *value /= sum);
+    Ok(())
 }
 
 /// Propagate conditional adjoints, optionally accumulating prefix or parameter credit.
@@ -113,7 +185,10 @@ pub(super) fn backward_rows(
     memory: &[f32],
     cache: &Cache,
     upstream: &[f32],
-    sinks: (Option<&mut [f32]>, Option<&mut [f32]>),
+    sinks: (
+        Option<&mut [f32]>,
+        Option<super::attention_reverse::DeepSink<'_>>,
+    ),
     gradients: Option<&mut TileGradients>,
 ) -> Result<Vec<f32>> {
     super::attention_reverse::backward(tile, memory, cache, upstream, sinks, gradients)

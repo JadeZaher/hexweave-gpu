@@ -222,9 +222,10 @@ fn collect(
 }
 
 /// For every interior step j and both replacements (identity, `skips[j]`), runs path steps
-/// j+1.. tile-major from the replaced output with the unskipped histories; adds final losses.
+/// j+1.. tile-major from the replaced output, each step re-reading memory at the replaced state
+/// (the frozen records or the tile's traces, as the unskipped pass read them); adds final losses.
 fn continue_skips(
-    probe: &State,
+    probe: &mut State,
     store: &mut Store,
     (windows, traces): (
         &[super::super::connected_tile_wave::Window],
@@ -240,13 +241,20 @@ fn continue_skips(
         let inputs = traces.iter().map(|trace| trace.frames[j].input.clone());
         states[j - 1][0] = inputs.clone().collect();
         states[j - 1][1] = inputs.map(|input| skips[j - 1].apply(&input)).collect();
+        let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+        let options = probe.options;
         store.read(path()[step].tile, |tile| {
             for variants in &mut states[..j] {
                 for variant in variants.iter_mut() {
                     for (index, state) in variant.iter_mut().enumerate() {
                         let memory = &windows[index].prefix.memory;
-                        let history = &traces[index].frames[step].history;
-                        *state = tile.forward(state, memory, history)?.output;
+                        let history = if options.memory_kind.is_records() {
+                            let read = super::super::connected_reach::anchor_read;
+                            read(probe, state, tile.id, &revisions, &options)?
+                        } else {
+                            super::super::connected_trace::read_tile(tile, state)?.history
+                        };
+                        *state = tile.forward(state, memory, &history)?.output;
                     }
                 }
             }

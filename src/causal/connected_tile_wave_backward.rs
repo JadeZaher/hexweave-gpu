@@ -54,14 +54,6 @@ pub(super) fn backward(
         let mut credit = rows
             .filter(|_| depth > 0)
             .map(|_| deep::Credit::new(geometry.width));
-        let previous: Vec<Vec<f32>> = match &credit {
-            Some(_) => traces
-                .iter()
-                .map(|t| t.frames[depth - 1].output.clone())
-                .collect(),
-            None => Vec::new(),
-        };
-        let previous: Vec<&[f32]> = previous.iter().map(Vec::as_slice).collect();
         store.read(tile_id, |tile| {
             let zero = deep::Gate::new(geometry.width);
             let gate = tile.deep.as_deref().unwrap_or(&zero);
@@ -80,12 +72,10 @@ pub(super) fn backward(
                     .push(super::super::connected_signal::length(&adjoint.upstream));
                 let mut gradient = TileGradients::zeros(geometry, tile_id)?;
                 let deep = match (&mut credit, rows) {
-                    (Some(credit), Some((batch, held))) => {
-                        Some((credit, (batch, held, previous.as_slice()), gate))
-                    }
+                    (Some(credit), Some((batch, _))) => Some((credit, batch, gate)),
                     _ => None,
                 };
-                let at = (index, depth, options.deep_rows_credit);
+                let at = (index, options.deep_rows_credit);
                 let (upstream, history_adjoint) = frame_backward(
                     tile,
                     (frame, window, &mut *adjoint),
@@ -120,13 +110,8 @@ pub(super) fn backward(
     Ok((adjoints, updates))
 }
 
-/// The deep-row context of one tile's backward: its credit, the batch, cache and previous
-/// outputs the rows were built from, and the tile's gate.
-type Deep<'a, 'b> = (
-    &'a mut deep::Credit,
-    (&'a Batch, &'a deep::Cache, &'a [&'b [f32]]),
-    &'a deep::Gate,
-);
+/// The deep-row context of one tile's backward: its credit, the batch and the tile's gate.
+type Deep<'a> = (&'a mut deep::Credit, &'a Batch, &'a deep::Gate);
 
 /// One position's backward through one tile; a frame that attended deep rows also hands their
 /// adjoints to the tile's deep-row credit.
@@ -134,25 +119,24 @@ fn frame_backward(
     tile: &Tile,
     (frame, window, adjoint): (&Frame, &Window, &mut Adjoint),
     gradient: &mut TileGradients,
-    deep: Option<Deep<'_, '_>>,
-    (index, depth, upstream): (usize, usize, bool),
+    deep: Option<Deep<'_>>,
+    (index, upstream): (usize, bool),
 ) -> Result<(Vec<f32>, Vec<f32>)> {
     let attended = Tile::deep_rows(&frame.cache);
     let memory = &window.prefix.memory;
     match deep {
-        Some((credit, (batch, held, previous), gate)) if !attended.is_empty() => {
-            let mut rows_adjoint = vec![0.0; attended.len()];
+        Some((credit, batch, gate)) if !attended.is_empty() => {
+            let (mut rows_adjoint, mut gate_gradient) = (vec![0.0; attended.len()], 0.0);
             let result = tile.backward_deep(
                 &frame.cache,
                 memory,
                 &frame.history,
                 &adjoint.upstream,
                 Some(&mut adjoint.prefix),
-                &mut rows_adjoint,
+                (&mut rows_adjoint, &mut gate_gradient),
                 Some(gradient),
             )?;
-            let at = (index, depth);
-            credit.add(batch, held, previous, at, gate, &rows_adjoint, upstream);
+            credit.add(batch, (index, gate), &rows_adjoint, gate_gradient, upstream);
             Ok(result)
         }
         _ => tile.backward_with_cache(
