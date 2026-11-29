@@ -112,6 +112,11 @@ impl Config {
             anyhow::bail!("run config needs {mismatch}");
         }
         self.geometry().validate()?;
+        // Science QA evaluation (`evaluation::evaluate`) and the v2 core path require the candidate.
+        ensure!(
+            self.connected.is_some() || self.geometry() == Geometry::candidate(),
+            "a non-candidate geometry needs connected training; the core v2 path evaluates only the candidate shape"
+        );
         super::core_schedule::validate(self)?;
         if let Some(options) = self.connected {
             if options.precision == super::connected_precision::Precision::Fp4 {

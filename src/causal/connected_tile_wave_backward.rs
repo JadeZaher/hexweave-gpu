@@ -45,7 +45,14 @@ pub(super) fn backward(
             prefix: vec![0.0; window.prefix.memory.len()],
         })
         .collect();
-    admit::observe_activation(admit::held_bytes(windows, traces, &adjoints, tasks));
+    let deep_cache = rows.map_or(0, |(_, cache)| cache.bytes());
+    admit::observe_activation(admit::held_bytes(
+        windows,
+        traces,
+        &adjoints,
+        tasks,
+        (deep_cache, geometry),
+    ));
     let mut updates = Vec::with_capacity(TILES);
     for depth in (0..TILES).rev() {
         let tile_id = path()[depth].tile;

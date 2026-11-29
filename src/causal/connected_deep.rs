@@ -113,6 +113,12 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    /// Heap bytes of the cached rows.
+    pub fn bytes(&self) -> usize {
+        let floats: usize = self.depths.iter().flatten().map(Vec::len).sum();
+        floats * std::mem::size_of::<f32>()
+    }
+
     pub fn new(rows: usize) -> Self {
         Self {
             rows,

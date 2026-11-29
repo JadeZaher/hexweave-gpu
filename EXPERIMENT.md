@@ -38,3 +38,5 @@ measured held bytes; narrow the admissible-shape predicate.
 
 ## Result (written when the experiment ends, before merge or parking)
 Stage 1 built and tested (tiles19 and default: 206 lib tests each, 0 failed). Hypothesis half-confirmed: rope tables (16/128 only), the silent MXFP4 fallback and the wave admission estimate (undercounted by ~6% under records memory, measured at width 32) all assumed a shape; each is now parametric or refuses. No bench line run; no numerics change at fixture or candidate shapes.
+
+Re-admission (review item 4): `estimate_bytes` with the corrected frame term and the new scratch term, over every tile-order config in work/core-runs (ignored test `live_config_estimates`, `HEXWEAVE_LIVE_CONFIGS=<dir>`): N=32 4,095-window configs 25,631,488 bytes; deep_rows 32 46,160,640; memory_kind trace 35,312,824; N=128 (honey-t2) 92,328,448 bytes (88.05 MiB), the largest. Bound 256 MiB: none exceeds it, so no live or recent config is newly refused.

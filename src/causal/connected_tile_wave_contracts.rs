@@ -242,14 +242,54 @@ fn candidate_tile_wave_flushes_each_tile_queue_once() -> Result<()> {
     Ok(())
 }
 
-/// Non-candidate shapes on the host path: the dials hold (resident tiles, held activations),
-/// evaluation scores, and a resume at a wave end is bitwise (CONNECTED.md §Geometry settings).
+/// `text_corpus` with held-out text of two stories (a boundary a full window deep), as
+/// evaluation and generation need.
+fn story_corpus(root: &Path) -> Result<Corpus> {
+    use super::super::storage_paths::digest;
+    let story = b"the cat sat on the mat while a dog ran by. ".repeat(6);
+    let heldout = [&story[..], &[0x03], &story[..]].concat();
+    let train = b"the cat sat on the mat. a dog ran by; ".repeat(14);
+    let entry = |bytes: &[u8]| json!({"bytes":bytes.len(),"sha256":digest(bytes)});
+    let manifest = serde_json::to_vec(&json!({"schema":1,"kind":"byte-corpus",
+        "files":{"train.txt":entry(&train),"heldout.txt":entry(&heldout)}}))?;
+    let root = root.join("story-corpus");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("train.txt"), &train)?;
+    std::fs::write(root.join("heldout.txt"), &heldout)?;
+    std::fs::write(root.join("manifest.json"), &manifest)?;
+    Corpus::open(&root, &digest(&manifest), 32)
+}
+
+/// Each phase of a flow on its own: the thread's peak is cleared, `run` executes, and the measured
+/// held bytes must be nonzero and within the shape's estimate, the store within its resident cap.
+fn phase(
+    name: &str,
+    (options, geometry, window): (&Options, Geometry, usize),
+    store: &mut Store,
+    run: impl FnOnce(&mut Store) -> Result<()>,
+) -> Result<()> {
+    reset_peak_activation();
+    run(store)?;
+    let (held, estimate) = (peak_activation(), estimate_bytes(options, geometry, window));
+    assert!(
+        held > 0 && held <= estimate,
+        "{name}: held {held} estimate {estimate}"
+    );
+    let (resident, cap) = (store.stats().peak_resident, options.workers);
+    assert!(resident <= cap, "{name}: resident {resident} cap {cap}");
+    Ok(())
+}
+
+/// Non-candidate shapes on the host path in one flow: train, checkpoint, resume (bitwise), score,
+/// evaluate and generate, each phase inside the dials (CONNECTED.md §Geometry settings). Width 18
+/// is off the 8-lane SIMD width and under the 32 coordinates the FFN slice signature reads.
 #[test]
-fn non_candidate_shapes_hold_the_dials_evaluate_and_resume_bitwise() -> Result<()> {
-    use super::super::connected_eval::replay::Replay;
+fn non_candidate_shapes_flow_through_every_phase_inside_the_dials() -> Result<()> {
+    use super::super::connected_eval::{evaluate, replay::Replay};
+    use super::super::connected_eval_config::Options as EvalOptions;
     use super::super::core_corpus::window_before;
     let _guard = knobs();
-    for (width, ffn, heads) in [(32, 96, 4), (64, 192, 4)] {
+    for (width, ffn, heads) in [(18, 54, 3), (32, 96, 4), (64, 192, 4)] {
         let geometry = Geometry {
             width,
             ffn,
@@ -258,46 +298,70 @@ fn non_candidate_shapes_hold_the_dials_evaluate_and_resume_bitwise() -> Result<(
         };
         geometry.validate()?;
         let out = fresh(&format!("tile-wave-shape-{width}"))?;
-        let mut corpus = text_corpus(&out)?;
+        let mut corpus = story_corpus(&out)?;
         corpus.window = geometry.context;
+        let wave_options = options()?;
+        let shape = (&wave_options, geometry, corpus.window);
         let (mut straight, mut straight_store) =
             arm_shape(&out.join("straight"), &corpus, geometry)?;
-        train(
-            &mut straight,
-            &mut straight_store,
-            &corpus,
-            WaveOrder::Tile,
-            2,
-        )?;
-        let workers = straight.options.workers;
-        assert!(straight_store.stats().peak_resident <= workers, "{width}");
-        let estimate = estimate_bytes(&straight.options, geometry, corpus.window);
-        let held = peak_activation();
-        assert!(held > 0 && held <= estimate, "{width}: held {held} estimate {estimate}");
+        phase("train", shape, &mut straight_store, |store| {
+            train(&mut straight, store, &corpus, WaveOrder::Tile, 2).map(drop)
+        })?;
 
         let run = out.join("run");
         let (mut first, mut first_store) = arm_shape(&run, &corpus, geometry)?;
-        train(&mut first, &mut first_store, &corpus, WaveOrder::Tile, 1)?;
-        checkpoint::save(&run, &mut first_store, "identity", 8, &first.payloads()?)?;
+        let workers = first.options.workers;
+        phase("checkpoint", shape, &mut first_store, |store| {
+            train(&mut first, store, &corpus, WaveOrder::Tile, 1)?;
+            checkpoint::save(&run, store, "identity", 8, &first.payloads()?)?;
+            Ok(())
+        })?;
         drop((first, first_store));
         let loaded = checkpoint::resume(&run, geometry, "identity", workers)?.unwrap();
         let mut resumed = State::restore(&loaded.payloads, geometry, 7)?;
         let mut store = loaded.store;
         store.set_paging(workers, 0)?;
-        train(&mut resumed, &mut store, &corpus, WaveOrder::Tile, 1)?;
+        phase("resume", shape, &mut store, |store| {
+            train(&mut resumed, store, &corpus, WaveOrder::Tile, 1).map(drop)
+        })?;
         assert_eq!(resumed.payloads()?, straight.payloads()?, "{width}");
         assert_eq!(tiles(&mut store)?, tiles(&mut straight_store)?, "{width}");
 
         let text = b"a dog ran by the mat; the cat sat. a dog".to_vec();
-        {
-            let mut replay = Replay::new(&resumed, &mut store)?;
-            for t in 1..5 {
-                let bytes = window_before(&text, t, corpus.window);
-                let loss = replay.score_at(&bytes, text[t], t as u64, 0)?;
+        let items: Vec<(Vec<u8>, u8, u64)> = (1..9)
+            .map(|t| (window_before(&text, t, corpus.window), text[t], t as u64))
+            .collect();
+        phase("score", shape, &mut store, |store| {
+            let mut replay = Replay::new(&resumed, store)?;
+            for loss in replay.score_batch(&items)? {
                 assert!(loss.is_finite() && loss > 0.0, "{width} {loss}");
             }
-        }
-        assert!(store.stats().peak_resident <= workers, "{width}");
+            Ok(())
+        })?;
+        phase("evaluate and generate", shape, &mut store, |store| {
+            let report = evaluate(
+                &resumed,
+                store,
+                &corpus,
+                1,
+                &out,
+                1,
+                EvalOptions::default(),
+                false,
+            )?;
+            assert!(
+                report["dev_bits_per_byte"]
+                    .as_f64()
+                    .is_some_and(f64::is_finite),
+                "{width}"
+            );
+            assert_eq!(
+                report["samples"].as_array().map(Vec::len),
+                Some(1),
+                "{width}"
+            );
+            Ok(())
+        })?;
     }
     Ok(())
 }

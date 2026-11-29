@@ -3,7 +3,8 @@
 
 use super::super::connected_config::{Options, RouteTraining};
 use super::super::core_config::{Config, Data};
-use super::super::geometry::{Geometry, TILES, VOCAB};
+use super::super::shared::Prefix;
+use super::super::geometry::{Geometry, START_TILE, TILES, VOCAB};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 #[cfg(not(test))]
@@ -130,7 +131,20 @@ pub(in crate::causal) fn estimate_bytes(
     };
     // The rolling deep-row cache (CONNECTED.md §Deep rows).
     let cache = (TILES - 1) * deep * width * 4;
-    (u64::from(options.anchor_batch) * position as u64) * 4 + (overlay + cache) as u64
+    let wave = u64::from(options.anchor_batch) * position as u64 * 4;
+    wave + (overlay + cache + scratch_bytes(geometry)) as u64
+}
+
+/// Backward temporaries of one frame job plus the tile step's gradients: one tile-sized f32
+/// gradient each for the job, the running sum and the mean, the FFN adjoints (three FFN vectors
+/// and two width vectors) and the attention adjoints (per-head score vectors plus six width
+/// vectors). Counted by formula because those temporaries live inside `tile*`/`attention*`.
+pub(in crate::causal) fn scratch_bytes(geometry: Geometry) -> usize {
+    let (width, ffn, heads) = (geometry.width, geometry.ffn, geometry.heads);
+    let tile = geometry
+        .tile_coefficients(START_TILE)
+        .expect("run geometry is validated before admission");
+    4 * (3 * tile + 3 * ffn + 2 * width + (heads + 6) * width)
 }
 
 /// Process-lifetime peak of measured wave activation bytes; telemetry only, never state.
@@ -159,32 +173,67 @@ pub(in crate::causal) fn peak_activation() -> u64 {
     PEAK_ACTIVATION.with(std::cell::Cell::get)
 }
 
-/// Bytes held in windows, frames (with caches) and window adjoints: the wave's peak.
-pub(super) fn held_bytes(
-    windows: &[super::Window],
-    traces: &[super::Trace],
-    adjoints: &[super::Adjoint],
-    tasks: &[super::Task],
-) -> usize {
+/// Bytes one trace's frames hold: visit vectors, route heads and the saved activation caches.
+fn trace_bytes(trace: &super::Trace) -> usize {
     let float = std::mem::size_of::<f32>();
-    let windows: usize = windows
+    let frames: usize = trace
+        .frames
         .iter()
-        .map(|w| (w.prefix.memory.len() + w.prefix.inverse.len()) * float + w.prefix.bytes.len())
-        .sum();
-    let frames: usize = traces
-        .iter()
-        .flat_map(|trace| &trace.frames)
         .map(|f| {
             let vectors = f.input.len() + f.output.len() + f.history.len();
             (vectors + f.heads.len() + f.latent.len()) * float + f.cache.bytes()
         })
         .sum();
+    frames + trace.output.len() * float
+}
+
+/// Bytes a prefix window holds (rows, inverse norms and its byte text).
+fn prefix_bytes(prefix: &Prefix) -> usize {
+    (prefix.memory.len() + prefix.inverse.len()) * std::mem::size_of::<f32>() + prefix.bytes.len()
+}
+
+/// Everything a tile-order wave holds when its backward starts, its peak: windows, frames with
+/// caches, window adjoints, readout gradients, the deep-row rolling cache and the backward
+/// temporaries (`scratch_bytes`).
+pub(super) fn held_bytes(
+    windows: &[super::Window],
+    traces: &[super::Trace],
+    adjoints: &[super::Adjoint],
+    tasks: &[super::Task],
+    (deep_cache, geometry): (usize, Geometry),
+) -> usize {
+    let float = std::mem::size_of::<f32>();
+    let windows: usize = windows.iter().map(|w| prefix_bytes(&w.prefix)).sum();
+    let frames: usize = traces.iter().map(trace_bytes).sum();
     let adjoints: usize = adjoints.iter().map(|a| a.prefix.len() * float).sum();
     let readout: usize = tasks
         .iter()
         .map(|t| t.embedding_gradient.len() * float)
         .sum();
-    windows + frames + adjoints + readout
+    windows + frames + adjoints + readout + deep_cache + scratch_bytes(geometry)
+}
+
+/// Records what a frozen evaluation or generation pass holds: its prefixes and frames, the trace
+/// overlay when present, the replay's deep-row cache and the backward temporaries.
+pub(in crate::causal) fn observe_frozen<'a>(
+    (traces, prefixes): (&[super::Trace], impl IntoIterator<Item = &'a Prefix>),
+    (overlay, deep_cache): (bool, usize),
+    geometry: Geometry,
+) {
+    let held: usize = traces.iter().map(trace_bytes).sum::<usize>()
+        + prefixes.into_iter().map(prefix_bytes).sum::<usize>();
+    let overlay = if overlay {
+        TILES * super::super::connected_trace::bytes(geometry.width)
+    } else {
+        0
+    };
+    observe_activation(held + overlay + deep_cache + scratch_bytes(geometry));
+}
+
+/// Test hook: clears this thread's measured peak so each phase of a flow is read on its own.
+#[cfg(test)]
+pub(in crate::causal) fn reset_peak_activation() {
+    PEAK_ACTIVATION.with(|peak| peak.set(0));
 }
 
 /// The curriculum rate scale, or 1 when `wave_rate_scale` is off.

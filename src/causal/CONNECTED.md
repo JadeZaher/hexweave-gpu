@@ -1646,6 +1646,29 @@ with `precision: fp4` is refused unless width and ffn are multiples of 128 (the 
 matrices are `3 x ffn`). `positions.rs` builds its rope/sinusoid tables per width
 (any even width), where it used to accept only 16 and 128.
 
+Rope and sinusoid tables (`positions.rs`) are process memory outside the dial: one table per
+distinct width, built on first use, `4096 x width / 2` pairs of f32 (16 MiB at width 1024,
+2 MiB at 128), never freed. A process that initialises many widths pays for all of them;
+a run uses one, so the bound is the number of distinct widths a single process touches.
+
+A non-candidate `geometry` is refused without `connected` training: the core v2 path
+evaluates through `evaluation::evaluate`, which requires the candidate shape.
+
+The measured peak (`wave_activation_bytes`, `peak_activation`) and the estimate now cover the
+same terms: windows, frames with caches, window adjoints, readout gradients, the deep-row
+rolling cache, the trace overlay and the backward temporaries. The temporaries
+(`scratch_bytes`: three tile-sized gradients plus the FFN and attention adjoints) live inside
+`tile*`/`attention*` and are counted by formula in both, so that part of the check is
+structural; everything else is measured from the held objects. Frozen scoring, evaluation and
+generation observe the same peak (`observe_frozen`).
+
+Unverified-width audit (stage 1): the windowed FFN slice signature reads at most 32
+coordinates (`ffn.rs` `take(32)`, safe below 32); AVX2 ternary kernels handle column/row tails
+(`ternary/avx2.rs` scalar remainders, `packed_window` unaligned rows); `connected_simd.rs`
+`dot_fma` and `add_prefix_avx2` have scalar remainders; trace, predictor and prefix-conv sizes
+derive from `geometry.width`. A width-18 shape (off the 8-lane width, under 32) runs the
+dial flow test.
+
 Tile-order admission estimates held activations from the run's shape and names the
 dials in its refusal (`anchor_batch`, `deep_rows`, corpus window, geometry). The per-frame
 term was corrected here: the old `(16 + heads) width + 6 ffn` undercounted the measured

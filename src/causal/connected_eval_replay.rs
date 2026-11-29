@@ -338,7 +338,7 @@ pub(in crate::causal) fn frozen_forward(
     let shared_revision = state.shared_latent.as_ref().map_or(0, |value| value.step);
     let sections = state.sections.as_ref().filter(|_| read);
     let entry = super::super::connected_sections_read::entry(sections, state.geometry, prefix)?;
-    connected_anchor::forward_from(
+    let trace = connected_anchor::forward_from(
         store,
         state.geometry,
         prefix,
@@ -355,5 +355,11 @@ pub(in crate::causal) fn frozen_forward(
                     .query(input, tile, state.epoch, &revisions, shared_revision)?;
             Ok(state.options.history_input(retrieved))
         },
-    )
+    )?;
+    super::super::connected_tile_wave::observe_frozen(
+        (std::slice::from_ref(&trace), [prefix]),
+        (overlay.is_some(), 0),
+        state.geometry,
+    );
+    Ok(trace)
 }

@@ -35,6 +35,14 @@ impl Replay<'_> {
             .collect::<Result<Vec<_>>>()?;
         let keys: Vec<u64> = items.iter().map(|(_, _, key)| *key).collect();
         let mut traces = self.forward_batch(&prefixes, &keys)?;
+        super::super::super::connected_tile_wave::observe_frozen(
+            (&traces, &prefixes),
+            (
+                self.overlay.is_some(),
+                self.deep.as_ref().map_or(0, |cache| cache.bytes()),
+            ),
+            self.state.geometry,
+        );
         let shared = &self.state.shared;
         let tasks = traces
             .iter()

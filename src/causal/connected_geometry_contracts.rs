@@ -140,3 +140,96 @@ fn run_admission_names_the_geometry_constraint_or_dial() -> Result<()> {
     }
     Ok(())
 }
+
+/// A non-candidate shape is refused without connected training: the core v2 path trains it and
+/// then fails at its first science QA evaluation.
+#[test]
+fn non_candidate_geometry_needs_connected_training() -> Result<()> {
+    let mut document = base();
+    document.as_object_mut().unwrap().remove("connected");
+    assert!(serde_json::from_value::<Config>(document.clone())?
+        .validate()
+        .is_ok());
+    document["geometry"] = json!({"width":32,"ffn":96,"heads":4,"context":64});
+    let message = format!(
+        "{:#}",
+        serde_json::from_value::<Config>(document)?
+            .validate()
+            .unwrap_err()
+    );
+    assert!(message.contains("needs connected training"), "{message}");
+    Ok(())
+}
+
+/// The recorded identity of the 2 h N = 32 tile-order run (tiles19 build) is what this code
+/// computes from that run's config, so existing runs keep their identity.
+#[cfg(feature = "tiles19")]
+#[test]
+fn recorded_run_identity_is_unchanged() -> Result<()> {
+    let config: Config = serde_json::from_value(json!({"schema":1,
+        "out":"work/core-runs/honey-t1-tile-n32-fp32-s7-2h-20261129",
+        "data":{"kind":"corpus","root":"work/corpora/mixed-tiny-wiki","window":4095,
+            "manifest_sha256":"714c3a1e5df598f258f75c10b0f88ec79cd0056e060efec84834e982ac959e96"},
+        "seed":7,"rate":0.0015,"anchors":1048576,"wall_seconds":9000,"checkpoint_every":16384,
+        "eval_every":16384,"eval_cases":4,"eval_spans":32,"resume":false,
+        "connected":{"lanes":8,"workers":4,"visits":4,"memory_capacity":32,"predictor_rate":0.0015,
+            "gain_min":0.25,"gain_max":4.0,"max_update_norm":1.0,"weight_decay":0.001,
+            "master_rms_cap":3.0,"precision":"fp32","local_rate":0.0008,
+            "local_decay":{"kind":"constant"},"credit_mode":"anchor_exact","slice_mode":"windowed",
+            "anchor_batch":32,"resident_tiles":4,"write_behind_tiles":0,
+            "restart":{"floor":0.25,"threshold":0.02,"signal":"tile","law":"lambert"},
+            "prefix_conv":true,"rope":true,"log_spans":true,"window_curriculum":true,
+            "route_training":"sweep","wave_order":"tile","memory_lag":32},
+        "connected_eval":{"budget_seconds":600,"retention_spans":6,"sample_bytes":128},
+        "tiles":19}))?;
+    config.validate()?;
+    // `run_identity` in that run's report.json.
+    assert_eq!(
+        config.identity()?,
+        "226ed6856546f1830fcd587855c5d60c19dfb41e0701493e98e65c9f3df2f7a3"
+    );
+    Ok(())
+}
+
+/// Diagnostic, not a regression test: the estimate of every tile-order config in the directory
+/// named by `HEXWEAVE_LIVE_CONFIGS` against the 256 MiB bound. Run with `-- --ignored --nocapture`.
+#[test]
+#[ignore = "reads run configs named by HEXWEAVE_LIVE_CONFIGS"]
+fn live_config_estimates() -> Result<()> {
+    let Some(directory) = std::env::var_os("HEXWEAVE_LIVE_CONFIGS") else {
+        return Ok(());
+    };
+    let mut largest = 0;
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        let Some(config) = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .map(|mut value| {
+                // Keys other branches added (`sync_tiles`) are not this build's.
+                if let Some(connected) = value.get_mut("connected").and_then(Value::as_object_mut) {
+                    connected.remove("sync_tiles");
+                }
+                value
+            })
+            .and_then(|value| serde_json::from_value::<Config>(value).ok())
+        else {
+            continue;
+        };
+        let (Some(options), super::core_config::Data::Corpus { window, .. }) =
+            (config.connected, &config.data)
+        else {
+            continue;
+        };
+        if options.wave_order != super::connected_tile_wave::WaveOrder::Tile {
+            continue;
+        }
+        let bytes =
+            super::connected_tile_wave::estimate_bytes(&options, config.geometry(), *window);
+        largest = largest.max(bytes);
+        println!("{bytes:>12} {}", path.display());
+        assert!(bytes <= 256 << 20, "{}", path.display());
+    }
+    println!("largest {largest}");
+    Ok(())
+}
