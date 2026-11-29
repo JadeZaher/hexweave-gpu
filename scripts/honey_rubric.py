@@ -12,8 +12,11 @@ passage, and rows say which was used. --cross-register also runs each register a
 Reads only the public training text. See docs/HONEY-GROUPS.md section 18 and docs/rubric-judge.md.
 Runs, corpora and binaries are found in the main checkout when this is a worktree (HEXWEAVE_DATA_ROOT
 overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides);
-Pair sets (docs/pairs-v2-20261129.md): a stories-only corpus scores `story-360-v2` by default, any other
-corpus `mixed-240-v1`; --pair-set picks one, and each row records its `pair_set` (never compare across).
+Pair sets (docs/pairs-v3-20261129.md): a stories-only corpus scores `story-360-v3` by default, any other
+corpus `mixed-240-v1`; --pair-set picks one (`story-360-v2` stays loadable), and each row records its `pair_set`
+(never compare across). Per family a row carries the item accuracy with its 95% Wilson interval, the tie count
+(ties count as wrong) and, for mirrored sets, the both-correct / one-correct / both-wrong rates of the pairs.
+v3 family `pronoun_agreement` is the one the gate's "agreement" threshold applies to.
 HEXWEAVE_PAIRS names another pair file (a subset for a quick check); the row's pair_set then says so.
 The vocabulary, floor, ceiling and preambles of a run come from its own training corpus (data.root of
 its config), cached under work/rubric/<corpus-name>-<path hash>/ with the corpus path, train.txt size and
@@ -42,7 +45,9 @@ def data_root():
 DATA = data_root()
 OUT = pathlib.Path(os.environ.get("HEXWEAVE_RUBRIC_OUT") or DATA / "work/rubric")
 PAIR_SETS = {"mixed-240-v1": ROOT / "datasets/rubric/minimal_pairs.jsonl",
-             "story-360-v2": ROOT / "datasets/rubric/story_pairs_v2.jsonl"}
+             "story-360-v2": ROOT / "datasets/rubric/story_pairs_v2.jsonl",
+             "story-360-v3": ROOT / "datasets/rubric/story_pairs_v3.jsonl"}
+GATE_FAMILY = {"pronoun_agreement": "agreement"}   # gate thresholds named "agreement" apply to pronoun_agreement
 PAIRS = pathlib.Path(os.environ.get("HEXWEAVE_PAIRS") or PAIR_SETS["mixed-240-v1"])
 DEFAULT_CORPUS_NAME = "mixed-tiny-wiki"
 FIT_BYTES = 10_000_000          # vocabulary, word pairs and the bigram floor are fitted on this prefix
@@ -220,8 +225,8 @@ def reference(fitted, corpus=None, registers=honey_preamble.REGISTERS):
 
 
 def pair_set_for(registers, chosen=None):
-    """The pair-set version: `chosen`, else story-360-v2 for a stories-only corpus, else mixed-240-v1."""
-    return chosen or ("story-360-v2" if list(registers) == ["story"] else "mixed-240-v1")
+    """The pair-set version: `chosen`, else story-360-v3 for a stories-only corpus, else mixed-240-v1."""
+    return chosen or ("story-360-v3" if list(registers) == ["story"] else "mixed-240-v1")
 
 
 def pair_set_label(name):
@@ -286,14 +291,38 @@ def accuracy(counts):
     return counts["correct"] / counts["n"] if counts["n"] else 0.0
 
 
+def wilson(correct, n, z=1.959964):
+    """95% Wilson score interval of a proportion (Wilson 1927, doi:10.1080/01621459.1927.10502953)."""
+    if not n:
+        return [0.0, 1.0]
+    share, spread = correct / n, z * z / n
+    centre = (share + spread / 2) / (1 + spread)
+    half = z * math.sqrt(share * (1 - share) / n + spread / (4 * n)) / (1 + spread)
+    return [max(0.0, centre - half), min(1.0, centre + half)]
+
+
+def pair_rates(items, mirrors, family=None):
+    """Ties and, over mirrored pairs whose items were both scored, both-correct / one-correct / both-wrong
+    counts and rates (a context-blind model scores all one-correct)."""
+    rows = {row["id"]: row for row in items if "id" in row and (family is None or row["family"] == family)}
+    pairs = {tuple(sorted((name, mirrors[name]))) for name in rows if mirrors.get(name) in rows}
+    counts = collections.Counter(sum(bool(rows[name]["correct"]) for name in pair) for pair in pairs)
+    result = {"ties": sum(row["bits_good"] == row["bits_bad"] for row in rows.values()), "pairs": len(pairs)}
+    for label, hits in (("both_correct", 2), ("one_correct", 1), ("both_wrong", 0)):
+        result[label] = counts[hits]
+        result[label + "_rate"] = counts[hits] / len(pairs) if pairs else None
+    return result
+
+
 def placed_reasoning(value, floor):
     """Accuracy placed from the floor (0) to all correct (100), clipped; a floor below chance counts as chance."""
     floor = max(floor, 0.5)
     return 100.0 * min(1.0, max(0.0, (value - floor) / (1.0 - floor))) if floor < 1.0 else 0.0
 
 
-def sentence_row(report, floor_tally):
-    """Per-family and overall accuracy, bigram floor and placed reasoning score from a `hexweave score` report."""
+def sentence_row(report, floor_tally, mirrors=None):
+    """Per-family and overall accuracy (with Wilson interval, ties and mirrored-pair rates), bigram floor and
+    placed reasoning score from a `hexweave score` report; `mirrors` maps item id to partner id."""
     empty = {"n": 0, "correct": 0}
     model, floor_reading = length_tallies(report.get("items", [])), length_tallies(floor_tally.get("items", []))
 
@@ -306,6 +335,8 @@ def sentence_row(report, floor_tally):
             there, base = pick(model, name, family), pick(floor_reading, name, family)
             value[name] = {"n": there["n"], "correct": there["correct"], "accuracy": accuracy(there),
                            "floor_correct": base["correct"], "floor": accuracy(base)}
+        value.update(wilson=wilson(counts["correct"], counts["n"]),
+                     **pair_rates(report.get("items", []), mirrors or {}, family))
         return {**value, "reason": placed_reasoning(value["accuracy"], value["floor"])}
     return {"overall": entry(report["overall"], floor_tally["overall"]),
             "families": {name: entry(report["families"][name], floor_tally["families"].get(name, empty), name)
@@ -368,16 +399,17 @@ def sentence_scores(run, checkpoint, binary, fitted, padding, preambles, cross=F
     registers = list(preambles)
     pair_set = pair_set_for(registers, pair_set)
     items = load_pairs(pair_set)
+    mirrors = {item["id"]: item["mirror"] for item in items if item.get("mirror")}
     scored = [item for item in items if item["register"] in registers]
     floor = bigram_tally(scored, fitted["bigram"])
     by_register = {register: [item for item in scored if item["register"] == register] for register in registers}
     if padding == "fixed-passage":
         reports, facts = timed_scores(run, checkpoint, binary, [(scored, None)])
-        row = sentence_row(reports[0], floor)
+        row = sentence_row(reports[0], floor, mirrors)
     else:
         jobs = [(by_register[register], preambles[register]["path"]) for register in registers]
         reports, facts = timed_scores(run, checkpoint, binary, jobs)
-        row = sentence_row(merge_tallies(reports), floor)
+        row = sentence_row(merge_tallies(reports), floor, mirrors)
         if cross and len(registers) == 2:
             others = [(by_register[register], preambles[honey_preamble.opposite(register)]["path"])
                       for register in registers]
@@ -594,7 +626,7 @@ def main():
     scoring.add_argument("--all-registers", action="store_true",
                          help="also score the items of registers the corpus lacks, apart (fixed passage)")
     scoring.add_argument("--pair-set", choices=sorted(PAIR_SETS),
-                         help="pair set (default: story-360-v2 for a stories-only corpus, else mixed-240-v1)")
+                         help="pair set (default: story-360-v3 for a stories-only corpus, else mixed-240-v1)")
     scoring.add_argument("--score-binary", help="binary with `score` (default: newest work/bins/sentence-score-*.exe)")
     commands.add_parser("table")
     exporting = commands.add_parser("judge-export")

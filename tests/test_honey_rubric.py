@@ -100,7 +100,7 @@ class CorpusScopeTest(unittest.TestCase):
                 self.assertEqual(calls, [(["s1", "s2"], Path("preamble-story.bin"))])
                 self.assertEqual((row["items"], row["registers"], row["overall"]["n"]), (2, ["story"], 2))
                 self.assertEqual(row["continuations"], 4)
-                self.assertEqual(row["pair_set"], "story-360-v2")
+                self.assertEqual(row["pair_set"], "story-360-v3")
                 self.assertNotIn("other_registers", row)
                 calls.clear()
                 row = honey_rubric.sentence_scores("r", "a1", Path("score.exe"), fitted, "in-register", preambles,
@@ -150,6 +150,17 @@ class ReferenceCacheTest(unittest.TestCase):
         self.assertEqual(readings["per_byte"]["overall"], {"n": 2, "correct": 1})
         self.assertEqual(readings["equal_length"]["overall"], {"n": 1, "correct": 1})
 
+    def test_mirrored_pairs_report_both_one_and_none_correct_with_ties_as_wrong(self):
+        """Pair rates come from partner ids; a tie is wrong and counted; the Wilson interval brackets the rate."""
+        rows = [{"id": name, "family": "a", "bits_good": good, "bits_bad": bad, "correct": good < bad}
+                for name, good, bad in (("p1", 1, 2), ("p2", 1, 2), ("q1", 1, 2), ("q2", 3, 3), ("r1", 4, 2), ("r2", 5, 2))]
+        mirrors = {"p1": "p2", "p2": "p1", "q1": "q2", "q2": "q1", "r1": "r2", "r2": "r1"}
+        rates = honey_rubric.pair_rates(rows, mirrors)
+        self.assertEqual((rates["pairs"], rates["both_correct"], rates["one_correct"], rates["both_wrong"], rates["ties"]),
+                         (3, 1, 1, 1, 1))
+        low, high = honey_rubric.wilson(3, 6)
+        self.assertTrue(0.18 < low < 0.5 < high < 0.82, (low, high))
+
 
 class JudgeRoundTripTest(unittest.TestCase):
     def test_export_is_blind_and_import_returns_means_per_source(self):
@@ -185,56 +196,72 @@ class PairsCheckTest(unittest.TestCase):
     words = "the cat sat on mat and then dog ran fox hid in box rat"
     vocabulary = set(words.split())
     counts = {"the": 100, "cat": 50, "sat": 40, "dog": 60, "ran": 45, "rat": 1}
-    rules = {**honey_pairs_check.RULES["story-360-v2"], "per_family": 2, "template_limit": 1}
+    rules = {**honey_pairs_check.RULES["story-360-v3"], "per_family": 2, "template_limit": 1, "repetition_limit": 0,
+             "function_limit": 0, "gender_band": {}, "recent_band": {}, "cue_median": {"a": 20}, "far_items": {"a": 2}}
 
     @staticmethod
     def bits(context, text):
-        """A stand-in bigram: each d costs a bit, and so does starting with ' sat'."""
-        return text.count("d") + text.startswith(" sat")
+        """A stand-in bigram: each d costs a bit, and so does starting with ' sat' or ending in 'cat.'."""
+        return text.count("d") + text.startswith(" sat") + text.endswith("cat.")
 
-    def run_check(self, items):
-        return honey_pairs_check.check(items, self.vocabulary, self.counts, self.rules, self.bits, self.families)[0]
+    def run_check(self, items, rules=None):
+        return honey_pairs_check.check(items, self.vocabulary, self.counts, {**self.rules, **(rules or {})}, self.bits,
+                                       self.families)[0]
 
     def test_a_balanced_set_passes_and_each_rule_refuses_a_broken_set(self):
-        """Count, register, equal length, vocabulary (context too), frequency ratio, word_order permutation,
-        duplicate id, shared frame, bigram-floor band and unigram band each refuse a set breaking only them."""
+        """Each v2 rule and each v3 rule (mirroring, word_order form, one-sided words, context repetition, heuristic
+        bands, cue distance) refuses a set breaking it; a case may tighten a rule of the v3 set to show its band."""
         first, second = "the cat sat on the mat and then the dog ran", "the fox hid in the box and then the rat ran"
-        ok = [pair("a1", "a", first, good=" the cat ran", bad=" the dog ran"),
-              pair("a2", "a", second, good=" the dog ran", bad=" the cat ran"),
-              pair("w1", "word_order", first, good=" the cat sat", bad=" sat the cat"),
-              pair("w2", "word_order", second, good=" the cat sat", bad=" cat the sat")]
+        ok = [dict(pair("a1", "a", first, good=" the cat ran", bad=" the dog ran"), mirror="a2", cue="sat"),
+              dict(pair("a2", "a", second, good=" the dog ran", bad=" the cat ran"), mirror="a1", cue="fox"),
+              pair("w1", "word_order", first, good=" the cat sat.", bad=" the sat cat."),
+              pair("w2", "word_order", second, good=" the dog ran.", bad=" the ran dog.")]
         self.assertEqual(self.run_check(ok), [])
         cases = [("item count", 0, None, "expected 4 items"), ("register", 1, dict(register="wiki"), "register"),
                  ("length", 1, dict(bad=" the cat ran!"), "bytes differ"),
                  ("context vocabulary", 0, dict(context=first.replace("mat", "owl")), "vocabulary"),
                  ("frequency ratio", 0, dict(good=" the rat ran"), "ratio"),
-                 ("word_order permutation", 2, dict(bad=" the dog sat"), "reorder"),
+                 ("word_order permutation", 2, dict(bad=" the dog sat."), "reorder"),
                  ("duplicate id", 1, dict(id="a1"), "duplicate id"),
                  ("shared frame", 1, dict(context=first), "frame"),
                  ("bigram floor band", 1, dict(good=" the cat sat", bad=" the dog sat"), "bigram floor"),
-                 ("unigram band", 1, dict(good=" the dog sat", bad=" the dog ran"), "unigram share")]
-        for label, index, change, expected in cases:
+                 ("unigram band", 1, dict(good=" the dog sat", bad=" the dog ran"), "unigram share"),
+                 ("unpaired", 1, dict(mirror="zz"), "unpaired"),
+                 ("mirror swap", 1, dict(bad=" the rat ran"), "swapped"),
+                 ("shared ending", 1, dict(context=second.replace("rat ran", "rat hid")), "shared context ending"),
+                 ("first word kept", 2, dict(bad=" sat the cat."), "first word"),
+                 ("same punctuation", 2, dict(bad=" the sat cat!"), "punctuation"),
+                 ("function-word ending", 3, dict(good=" the dog ran in.", bad=" the ran dog in."), "function word"),
+                 ("added word", 0, dict(good=" cat ran on", bad=" cat ran..."), "ratio inf"),
+                 ("unigram skipped", 0, dict(good=" the cat ran", bad=" ran the cat"), "skips"),
+                 ("context repetition", 1, dict(context=second.replace("fox", "dog")), "context repetition"),
+                 ("nearest-gender band", 0, {}, "nearest-gender", {"gender_band": {"a": (0.35, 0.65)}}),
+                 ("most-recent band", 0, dict(candidates=["cat", "dog"]), "most-recent", {"recent_band": {"a": (0.4, 0.6)}}),
+                 ("cue absent", 0, dict(cue="owl"), "cue 'owl' missing"),
+                 ("cue median", 1, dict(cue="rat"), "median cue distance"),
+                 ("cue words before answer", 1, dict(cue="rat"), "words before the answer")]
+        for label, index, change, expected, *rules in cases:
             broken = [dict(item) for item in ok]
             if change is None:
                 del broken[index]
             else:
                 broken[index].update(change)
-            problems = self.run_check(broken)
+            problems = self.run_check(broken, *rules)
             self.assertTrue(any(expected in problem for problem in problems), (label, problems))
 
     def test_the_shipped_pair_sets_have_the_required_shape(self):
-        """mixed-240-v1: 240 items, 40 per family; story-360-v2: 360 story items, 60 per family."""
-        for name, total, per_family in (("mixed-240-v1", 240, 40), ("story-360-v2", 360, 60)):
+        """mixed-240-v1: 240 items, 40 per family; story-360-v2/v3: 360 story items, 60 per family (v3 families)."""
+        for name, total, per_family in (("mixed-240-v1", 240, 40), ("story-360-v2", 360, 60), ("story-360-v3", 360, 60)):
             lines = honey_rubric.PAIR_SETS[name].read_text(encoding="utf-8").splitlines()
             items = [json.loads(line) for line in lines]
             self.assertEqual(len(items), total, name)
-            for family in honey_pairs_check.FAMILIES:
+            for family in honey_pairs_check.RULES.get(name, {}).get("families", honey_pairs_check.FAMILIES):
                 self.assertEqual(sum(item["family"] == family for item in items), per_family, (name, family))
         self.assertEqual({item["register"] for item in items}, {"story"})
 
     def test_a_stories_only_corpus_defaults_to_the_story_set(self):
         """The pair set follows the registers unless chosen; the row label marks a file override."""
-        self.assertEqual(honey_rubric.pair_set_for(["story"]), "story-360-v2")
+        self.assertEqual(honey_rubric.pair_set_for(["story"]), "story-360-v3")
         self.assertEqual(honey_rubric.pair_set_for(["story", "wiki"]), "mixed-240-v1")
         self.assertEqual(honey_rubric.pair_set_for(["story"], "mixed-240-v1"), "mixed-240-v1")
         with mock.patch.dict("os.environ", {"HEXWEAVE_PAIRS": "subset.jsonl"}):
