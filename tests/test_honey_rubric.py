@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts import honey_judge, honey_pairs_check, honey_preamble, honey_rubric
 
@@ -53,6 +54,12 @@ class PreambleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             honey_preamble.build(b"a\x03" + story + b"\x03b", minimum=300)
 
+    def test_a_stories_only_corpus_yields_only_a_story_preamble(self):
+        """Registers the text lacks are left out rather than failing the build."""
+        story = b"Once upon a time there was a cat. " * 3
+        built = honey_preamble.build((story + b"") * 12, minimum=300, largest=400)
+        self.assertEqual(set(built), {"story"})
+
     def test_cross_register_tally_sums_reports_across_registers(self):
         """Merged accuracy counts every item of both registers once."""
         reports = [{"families": {"a": {"n": 3, "correct": 2}}},
@@ -60,6 +67,44 @@ class PreambleTest(unittest.TestCase):
         merged = honey_rubric.merge_tallies(reports)
         self.assertEqual(merged["overall"], {"n": 6, "correct": 4})
         self.assertEqual(merged["families"]["a"], {"n": 5, "correct": 3})
+
+
+class CorpusScopeTest(unittest.TestCase):
+    def test_references_and_scope_follow_the_runs_own_corpus(self):
+        """data.root names the corpus and its cache dir; a stories-only corpus scores story items only,
+        against the bigram floor of those same items, with wiki items apart on request."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "work/core-runs").mkdir(parents=True)
+            (root / "work/core-runs/r.json").write_text(json.dumps({"data": {"root": "work/corpora/tales"}}))
+            (root / "work/corpora/tales").mkdir(parents=True)
+            with mock.patch.object(honey_rubric, "DATA", root), mock.patch.object(honey_rubric, "OUT", root / "out"):
+                corpus = honey_rubric.corpus_of("r")
+                self.assertEqual((corpus.name, corpus.train, corpus.out),
+                                 ("tales", root / "work/corpora/tales/train.txt", root / "out/tales"))
+            items = [dict(pair("s1", "a"), register="story"), dict(pair("s2", "a"), register="story"),
+                     dict(pair("w1", "a"), register="wiki")]
+            calls = []
+
+            def fake_score(run, checkpoint, binary, scored, preamble=None):
+                calls.append(([item["id"] for item in scored], preamble))
+                return {"families": {"a": {"n": len(scored), "correct": 1}},
+                        "overall": {"n": len(scored), "correct": 1}, "batching": {"mode": "fleet"}}
+
+            fitted = {"bigram": {}}
+            preambles = {"story": {"path": Path("preamble-story.bin")}}
+            with mock.patch.object(honey_rubric, "load_pairs", return_value=items),                     mock.patch.object(honey_rubric, "run_score", fake_score):
+                row = honey_rubric.sentence_scores("r", "a1", Path("score.exe"), fitted, "in-register", preambles)
+                self.assertEqual(calls, [(["s1", "s2"], Path("preamble-story.bin"))])
+                self.assertEqual((row["items"], row["registers"], row["overall"]["n"]), (2, ["story"], 2))
+                self.assertEqual(row["continuations"], 4)
+                self.assertNotIn("other_registers", row)
+                calls.clear()
+                row = honey_rubric.sentence_scores("r", "a1", Path("score.exe"), fitted, "in-register", preambles,
+                                                   all_registers=True)
+                self.assertEqual(calls[-1], (["w1"], None), "the other register has no preamble to use")
+                self.assertEqual(row["other_registers"]["registers"], ["wiki"])
+                self.assertEqual(row["overall"]["n"], 2, "the primary tally stays story-only")
 
 
 class JudgeRoundTripTest(unittest.TestCase):

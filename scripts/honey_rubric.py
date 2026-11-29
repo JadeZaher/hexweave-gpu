@@ -13,6 +13,10 @@ Reads only the public training text. See docs/HONEY-GROUPS.md section 18 and doc
 Runs, corpora and binaries are found in the main checkout when this is a worktree (HEXWEAVE_DATA_ROOT
 overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides);
 HEXWEAVE_PAIRS names another pair file (a subset for a quick check).
+The vocabulary, floor, ceiling and preambles of a run come from its own training corpus (data.root of
+its config), cached under work/rubric/<corpus-name>/; a row names that corpus, and rows with different
+reference corpora are not comparable. A corpus with no encyclopedia text (stories only) scores only the
+`story` items unless --all-registers adds the rest, reported apart.
 """
 import argparse, collections, hashlib, json, math, os, pathlib, random, re, subprocess, sys, time
 
@@ -33,9 +37,9 @@ def data_root():
 
 
 DATA = data_root()
-TRAIN = DATA / "work/corpora/mixed-tiny-wiki/train.txt"
 OUT = pathlib.Path(os.environ.get("HEXWEAVE_RUBRIC_OUT") or DATA / "work/rubric")
 PAIRS = pathlib.Path(os.environ.get("HEXWEAVE_PAIRS") or ROOT / "datasets/rubric/minimal_pairs.jsonl")
+DEFAULT_CORPUS_NAME = "mixed-tiny-wiki"
 FIT_BYTES = 10_000_000          # vocabulary, word pairs and the bigram floor are fitted on this prefix
 CEILING_FROM = 11_000_000       # real-text samples are drawn after this offset, unseen by the fit
 BENCH_ANCHORS = 98_304
@@ -50,19 +54,33 @@ PROMPTS = {
             "century . During the war the town was heavily damaged , and most of the old buildings "
             "were rebuilt in the following years . The population of the city in 2010 was ",
 }
+Corpus = collections.namedtuple("Corpus", "name train out")
 REPEAT_ZERO = 0.10              # share of bytes inside runs of 3+ identical characters that scores 0
 MEASURES = ("real_words", "long_real_words", "word_pairs", "no_repeats", "register")
 
 
-def fit():
+def corpus_named(name):
+    """A corpus under work/corpora; its references and preambles are cached in work/rubric/<name>/."""
+    return Corpus(name, DATA / "work/corpora" / name / "train.txt", OUT / name)
+
+
+def corpus_of(run):
+    """The corpus a run trains on (data.root of its config): its train.txt is the reference text."""
+    config = json.loads((DATA / "work/core-runs" / f"{run}.json").read_text(encoding="utf-8"))
+    root = pathlib.Path(config["data"]["root"])
+    return Corpus(root.name, DATA / root / "train.txt", OUT / root.name)
+
+
+def fit(corpus=None):
     """Vocabulary, adjacent word pairs and byte-bigram counts from the training prefix (cached)."""
-    cache = OUT / "fit.json"
+    corpus = corpus or corpus_named(DEFAULT_CORPUS_NAME)
+    cache = corpus.out / "fit.json"
     if cache.exists():
         stored = json.loads(cache.read_text(encoding="utf-8"))
         return {"vocabulary": set(stored["vocabulary"]),
                 "pairs": {tuple(pair.split(" ")) for pair in stored["pairs"]},
                 "bigram": {int(left): row for left, row in stored["bigram"].items()}}
-    raw = TRAIN.open("rb").read(FIT_BYTES)
+    raw = corpus.train.open("rb").read(FIT_BYTES)
     words = re.findall(r"[a-z]+", raw.decode("utf-8", errors="replace").lower())
     counts = collections.Counter(words)
     vocabulary = {word for word, count in counts.items() if count >= 3}
@@ -73,21 +91,22 @@ def fit():
         bigram[left][right] += 1
     fitted = {"vocabulary": vocabulary, "pairs": seen_pairs,
               "bigram": {left: (list(row), list(row.values())) for left, row in bigram.items()}}
-    OUT.mkdir(parents=True, exist_ok=True)
+    corpus.out.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps({"vocabulary": sorted(vocabulary),
                                  "pairs": sorted(" ".join(pair) for pair in seen_pairs),
                                  "bigram": fitted["bigram"]}), encoding="utf-8")
     return fitted
 
 
-def word_counts():
+def word_counts(corpus=None):
     """Training-prefix word counts (cached), the frequencies the minimal pairs are matched on."""
-    cache = OUT / "word-counts.json"
+    corpus = corpus or corpus_named(DEFAULT_CORPUS_NAME)
+    cache = corpus.out / "word-counts.json"
     if cache.exists():
         return collections.Counter(json.loads(cache.read_text(encoding="utf-8")))
-    raw = TRAIN.open("rb").read(FIT_BYTES)
+    raw = corpus.train.open("rb").read(FIT_BYTES)
     counts = collections.Counter(re.findall(r"[a-z]+", raw.decode("utf-8", errors="replace").lower()))
-    OUT.mkdir(parents=True, exist_ok=True)
+    corpus.out.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(counts), encoding="utf-8")
     return counts
 
@@ -120,11 +139,12 @@ def measure(samples, fitted):
     }
 
 
-def build_reference(fitted):
-    """Floor: byte-bigram samples after each prompt. Ceiling: real training text after the fit prefix."""
+def build_reference(fitted, corpus, registers):
+    """Floor: byte-bigram samples after each prompt of `registers`. Ceiling: real training text of
+    `corpus` after the fit prefix."""
     generator = random.Random(7)
     floor = []
-    for register, prompt in PROMPTS.items():
+    for register, prompt in ((register, PROMPTS[register]) for register in registers):
         for _ in range(len(SEEDS) * 4):
             byte, produced = prompt.encode()[-1], bytearray()
             for _ in range(SAMPLE_BYTES):
@@ -133,7 +153,7 @@ def build_reference(fitted):
                 produced.append(byte)
             floor.append((register, produced.decode("utf-8", errors="replace")))
     ceiling, ceiling_prompts = [], []
-    with TRAIN.open("rb") as handle:
+    with corpus.train.open("rb") as handle:
         handle.seek(0, 2)
         end = handle.tell()
         for _ in range(len(SEEDS) * 8):
@@ -153,20 +173,14 @@ def build_reference(fitted):
     return result
 
 
-def reference(fitted):
-    """Cached floor and ceiling, their sample texts, and the bigram accuracy on the current minimal pairs."""
-    cache = OUT / "reference.json"
+def reference(fitted, corpus=None, registers=honey_preamble.REGISTERS):
+    """Cached floor and ceiling of `corpus` over `registers`, and their sample texts."""
+    corpus = corpus or corpus_named(DEFAULT_CORPUS_NAME)
+    cache = corpus.out / "reference.json"
     stored = json.loads(cache.read_text()) if cache.exists() else {}
-    changed = "floor_samples" not in stored
-    if changed:
-        stored = build_reference(fitted)
-    if PAIRS.exists():
-        digest = hashlib.sha256(PAIRS.read_bytes()).hexdigest()
-        if stored.get("pairs_sha256") != digest:
-            stored["sentence_floor"] = bigram_tally(load_pairs(), fitted["bigram"])
-            stored["pairs_sha256"], changed = digest, True
-    if changed:
-        OUT.mkdir(parents=True, exist_ok=True)
+    if "floor_samples" not in stored or stored.get("registers") != list(registers):
+        stored = {**build_reference(fitted, corpus, registers), "registers": list(registers)}
+        corpus.out.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(stored, indent=1))
     return stored
 
@@ -266,27 +280,49 @@ def merge_tallies(reports):
     return tally(rows)
 
 
-def sentence_scores(run, checkpoint, binary, floor_tally, padding, preambles=None, cross=False):
-    """Runs `hexweave score` on the pair set and places it; in-register uses each register's own
-    preamble, and `cross` repeats it with the other register's preamble."""
-    items = load_pairs()
+def timed_scores(run, checkpoint, binary, jobs):
+    """Runs each (items, preamble) job; (reports, facts): seconds, continuations and the batching of each call."""
+    started, reports = time.time(), []
+    for items, preamble in jobs:
+        reports.append(run_score(run, checkpoint, binary, items, preamble))
+    facts = {"score_seconds": round(time.time() - started, 1),
+             "continuations": 2 * sum(len(items) for items, _ in jobs),
+             "batching": [report.get("batching") for report in reports]}
+    return reports, facts
+
+
+def sentence_scores(run, checkpoint, binary, fitted, padding, preambles, cross=False, all_registers=False):
+    """Runs `hexweave score` on the pair items of the corpus's registers and places them against the
+    bigram floor of the same items; in-register uses each register's own preamble, `cross` repeats it with
+    the other register's, and `all_registers` adds the other items apart (the binary's fixed passage)."""
+    items, registers = load_pairs(), list(preambles)
+    scored = [item for item in items if item["register"] in registers]
+    floor = bigram_tally(scored, fitted["bigram"])
+    by_register = {register: [item for item in scored if item["register"] == register] for register in registers}
     if padding == "fixed-passage":
-        return {**sentence_row(run_score(run, checkpoint, binary, items), floor_tally), "binary": binary.name}
-    by_register = {register: [item for item in items if item["register"] == register]
-                   for register in honey_preamble.REGISTERS}
-    inside = {register: run_score(run, checkpoint, binary, by_register[register], preambles[register]["path"])
-              for register in by_register}
-    row = {**sentence_row(merge_tallies(inside.values()), floor_tally), "binary": binary.name}
-    if cross:
-        across = {register: run_score(run, checkpoint, binary, by_register[register],
-                                      preambles[honey_preamble.opposite(register)]["path"])
-                  for register in by_register}
-        crossed = merge_tallies(across.values())
-        row["cross"] = {"overall": {**crossed["overall"], "accuracy": accuracy(crossed["overall"])},
-                        "accuracy_difference": row["overall"]["accuracy"] - accuracy(crossed["overall"]),
-                        "by_register": {register: {"in": accuracy(tally_of(inside[register])),
-                                                   "cross": accuracy(tally_of(across[register]))}
-                                        for register in by_register}}
+        reports, facts = timed_scores(run, checkpoint, binary, [(scored, None)])
+        row = sentence_row(reports[0], floor)
+    else:
+        jobs = [(by_register[register], preambles[register]["path"]) for register in registers]
+        reports, facts = timed_scores(run, checkpoint, binary, jobs)
+        row = sentence_row(merge_tallies(reports), floor)
+        if cross and len(registers) == 2:
+            others = [(by_register[register], preambles[honey_preamble.opposite(register)]["path"])
+                      for register in registers]
+            across, _ = timed_scores(run, checkpoint, binary, others)
+            crossed = merge_tallies(across)
+            row["cross"] = {"overall": {**crossed["overall"], "accuracy": accuracy(crossed["overall"])},
+                            "accuracy_difference": row["overall"]["accuracy"] - accuracy(crossed["overall"]),
+                            "by_register": {register: {"in": accuracy(tally_of(inside)),
+                                                       "cross": accuracy(tally_of(outside))}
+                                            for register, inside, outside in zip(registers, reports, across)}}
+    row.update(binary=binary.name, registers=registers, items=len(scored), **facts)
+    rest = [item for item in items if item["register"] not in registers]
+    if all_registers and rest:
+        report = run_score(run, checkpoint, binary, rest)
+        row["other_registers"] = {**sentence_row(report, bigram_tally(rest, fitted["bigram"])),
+                                  "registers": sorted({item["register"] for item in rest}),
+                                  "padding": "fixed-passage", "items": len(rest)}
     return row
 
 
@@ -316,7 +352,7 @@ def sample_text(binary, run, checkpoint, prompt, seed, prompt_file=None):
 
 def prompt_file(register, preamble):
     """Preamble bytes of `preamble` followed by the register's prompt text, written for --prompt-file."""
-    path = OUT / f"prompt-{register}-{preamble['sha256']}.bin"
+    path = preamble["path"].with_name(f"prompt-{register}-{preamble['sha256']}.bin")
     path.write_bytes(preamble["bytes"] + PROMPTS[register].encode())
     return path
 
@@ -361,23 +397,29 @@ def log_facts(run, anchors):
     return facts
 
 
-def score(run, checkpoint, binary=None, padding="in-register", cross=False):
+def score(run, checkpoint, binary=None, padding="in-register", cross=False, all_registers=False):
     """Samples the checkpoint (the run's pinned binary when it accepts --prompt-file) and writes the row."""
-    fitted = fit()
-    bounds = reference(fitted)
+    corpus = corpus_of(run)
+    preambles = honey_preamble.load(corpus.train, CEILING_FROM, corpus.out)
+    registers = tuple(preambles)
+    fitted = fit(corpus)
+    bounds = reference(fitted, corpus, registers)
     pinned = DATA / "work/core-runs" / run / "bin/hexweave.exe"
     tool = score_binary(binary)
     in_register = padding == "in-register"
-    preambles = honey_preamble.load(TRAIN, CEILING_FROM, OUT) if in_register else None
     sampler = pinned if not in_register or supports_prompt_file(pinned) else tool
     anchors = int(checkpoint[1:])
     samples, started = [], time.time()
-    for register, prompt in PROMPTS.items():
+    for register in registers:
         file = prompt_file(register, preambles[register]) if in_register else None
-        samples += [(register, sample_text(sampler, run, checkpoint, prompt, seed, file)) for seed in SEEDS]
+        samples += [(register, sample_text(sampler, run, checkpoint, PROMPTS[register], seed, file))
+                    for seed in SEEDS]
     raw = measure(samples, fitted)
-    sentence = sentence_scores(run, checkpoint, tool, bounds["sentence_floor"], padding, preambles, cross)
+    sentence = sentence_scores(run, checkpoint, tool, fitted, padding, preambles, cross, all_registers)
     row = {"run": run, "checkpoint": checkpoint, "anchors": anchors, "padding": padding, "raw": raw,
+           "reference_corpus": {"name": corpus.name, "train": str(corpus.train.relative_to(DATA)),
+                                "fit_bytes": FIT_BYTES, "ceiling_from": CEILING_FROM,
+                                "registers": list(registers)},
            "placed": language(raw, bounds), **log_facts(run, anchors),
            "sampling_seconds": round(time.time() - started), "sampling_binary": sampler.name,
            "examples": {register: text for register, text in samples[::len(SEEDS)]},
@@ -386,7 +428,7 @@ def score(run, checkpoint, binary=None, padding="in-register", cross=False):
            "sentence": sentence}
     if in_register:
         row["preamble_sha256"] = {register: preambles[register]["sha256"] for register in preambles}
-    if cross:
+    if cross and in_register and len(registers) == 2:
         # A story prompt after an encyclopedia preamble: how much of the preceding document leaks in.
         file = prompt_file("story", preambles["wiki"])
         crossed = [("story", sample_text(sampler, run, checkpoint, PROMPTS["story"], seed, file)) for seed in SEEDS]
@@ -402,7 +444,7 @@ def table():
     rows = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(OUT.glob("*-a0*.json"))]
     width = max((len(row["run"]) for row in rows), default=10)
     print(f"{'run':<{width}}  anchors  bits/byte  language  real  long  pairs  norep  regis  reason  sent-acc"
-          "  train-min  anc/s  pad")
+          "  train-min  anc/s  pad  n    ref")
     for row in rows:
         placed, bits = row["placed"], row.get("bits_per_byte")
         overall = (row.get("sentence") or {}).get("overall")
@@ -414,16 +456,22 @@ def table():
               f"{placed['real_words']:>4.0f}  {placed['long_real_words']:>4.0f}  {placed['word_pairs']:>5.0f}  "
               f"{placed['no_repeats']:>5.0f}  {placed['register']:>5.0f}  {reason}  {sentence}  {minutes:>9.0f}  "
               f"{row.get('anchors_per_second') or 0:>5.1f}  "
-              f"{'reg' if row.get('padding') == 'in-register' else 'fixed'}")
+              f"{'reg' if row.get('padding') == 'in-register' else 'fixed':<5} "
+              f"{(row.get('sentence') or {}).get('items', '-'):<4} "
+              f"{(row.get('reference_corpus') or {}).get('name', DEFAULT_CORPUS_NAME + '?')}")
     print("language and its parts: 0 = byte-bigram samples, 100 = real training text")
     print("reason: 0 = byte-bigram accuracy on the minimal pairs (chance if lower), 100 = all correct; "
           "sent-acc: raw % correct; pad: reg = in-register preambles, fixed = fixed passage "
-          "(never compare across)")
+          "(never compare across); n: pair items scored (story items only for a stories-only corpus); "
+          "ref: reference corpus of the floor and ceiling (rows with different ref are not comparable; "
+          "? = row predates the field, assumed the mixed corpus)")
 
 
 def judge_export(path, runs, checkpoint, padding="in-register"):
     """Blind, shuffled judge file of the runs' stored samples plus the floor and ceiling samples."""
-    bounds = reference(fit())
+    corpus = corpus_of(runs[0])
+    assert all(corpus_of(run).name == corpus.name for run in runs), "judge-export runs differ in reference corpus"
+    bounds = reference(fit(corpus), corpus, tuple(honey_preamble.load(corpus.train, CEILING_FROM, corpus.out)))
     groups = {}
     for run in runs:
         row = json.loads(row_path(run, checkpoint, padding).read_text(encoding="utf-8"))
@@ -455,13 +503,16 @@ def main():
     """Parses the sub-command and runs it."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("reference")
+    showing = commands.add_parser("reference")
+    showing.add_argument("--corpus", default=DEFAULT_CORPUS_NAME, help="corpus name under work/corpora")
     scoring = commands.add_parser("score")
     scoring.add_argument("run")
     scoring.add_argument("--checkpoint", default=f"a{BENCH_ANCHORS:012d}")
     scoring.add_argument("--padding", choices=("in-register", "fixed-passage"), default="in-register")
     scoring.add_argument("--cross-register", action="store_true",
                          help="also run each register after the other's preamble (in-register only)")
+    scoring.add_argument("--all-registers", action="store_true",
+                         help="also score the items of registers the corpus lacks, apart (fixed passage)")
     scoring.add_argument("--score-binary", help="binary with `score` (default: newest work/bins/sentence-score-*.exe)")
     commands.add_parser("table")
     exporting = commands.add_parser("judge-export")
@@ -474,11 +525,14 @@ def main():
     importing.add_argument("key")
     arguments = parser.parse_args()
     if arguments.command == "reference":
-        print(json.dumps(reference(fit()), indent=1))
+        corpus = corpus_named(arguments.corpus)
+        registers = tuple(honey_preamble.load(corpus.train, CEILING_FROM, corpus.out))
+        print(json.dumps(reference(fit(corpus), corpus, registers), indent=1))
     elif arguments.command == "score":
         row = score(arguments.run, arguments.checkpoint, arguments.score_binary, arguments.padding,
-                    arguments.cross_register and arguments.padding == "in-register")
-        print(json.dumps({key: row[key] for key in ("run", "anchors", "padding", "bits_per_byte", "placed", "sentence", "register_cross")
+                    arguments.cross_register and arguments.padding == "in-register", arguments.all_registers)
+        print(json.dumps({key: row[key] for key in ("run", "anchors", "padding", "reference_corpus", "bits_per_byte", "placed", "sentence",
+                                   "register_cross")
                           if key in row},
                          indent=1))
     elif arguments.command == "judge-export":

@@ -26,7 +26,8 @@ def documents(raw):
 
 
 def build(raw, minimum=MINIMUM_BYTES, largest=LARGEST_DOCUMENT):
-    """{register: preamble bytes}: leading whole documents of that register, each then a separator."""
+    """{register: preamble bytes}: leading whole documents of each register the text has enough of
+    (a stories-only corpus yields only `story`), each then a separator; ValueError when none does."""
     chosen = {register: bytearray() for register in REGISTERS}
     for document in documents(raw):
         register = classify(document)
@@ -37,25 +38,25 @@ def build(raw, minimum=MINIMUM_BYTES, largest=LARGEST_DOCUMENT):
         except UnicodeDecodeError:
             continue
         chosen[register] += document + SEPARATOR
-    short = [register for register, text in chosen.items() if len(text) < minimum]
-    if short:
-        raise ValueError(f"not enough {', '.join(short)} documents in the text read")
-    return {register: bytes(text) for register, text in chosen.items()}
+    enough = {register: bytes(text) for register, text in chosen.items() if len(text) >= minimum}
+    if not enough:
+        raise ValueError("not enough documents of any register in the text read")
+    return enough
 
 
 def load(train, start, out):
-    """Cached preambles under `out` (preamble-<register>.bin) from `train` after byte `start`."""
+    """Cached preambles under `out` (preamble-<register>.bin; only registers `train` has) from `train` after byte `start`."""
     paths = {register: out / f"preamble-{register}.bin" for register in REGISTERS}
-    if not all(path.exists() for path in paths.values()):
+    if not any(path.exists() for path in paths.values()):
         with train.open("rb") as handle:
             handle.seek(start)
             built = build(handle.read(READ_BYTES))
         out.mkdir(parents=True, exist_ok=True)
-        for register, path in paths.items():
-            path.write_bytes(built[register])
+        for register, text in built.items():
+            paths[register].write_bytes(text)
     return {register: {"path": path, "bytes": path.read_bytes(),
                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest()[:12]}
-            for register, path in paths.items()}
+            for register, path in paths.items() if path.exists()}
 
 
 def opposite(register):
