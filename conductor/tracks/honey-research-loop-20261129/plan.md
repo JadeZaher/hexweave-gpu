@@ -13,7 +13,7 @@ test sweep -> arms to the bench line -> rubric row -> ledger row.
 
 ## Phase 1: tile order and its references
 - [x] Tile-order waves and tile-major evaluation (13.9), reviewed
-- [x] T1 to the bench line: 3.572 bits per byte, language 14.3
+- [x] T1 to the bench line: 3.572 bits per byte, language 18.8
 - [ ] T1n (seed 8): noise band for bits per byte and for the language score
 - [ ] T1s (rate scaling off): is the early lag the curriculum scaling (ledger F6)
 - [ ] T2 (N = 128, K = 8): supervision per second; if worse, rate arms (ledger F3)

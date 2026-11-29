@@ -70,8 +70,8 @@ Stop a run gracefully: create `work/core-runs/<run>/STOP`. A queue arm may be
 - Four CPU threads per run; residency cap; nothing pushed.
 
 ## State at 2026-11-29 10:30 MST
-- **Results (held-out bits per byte, 98,304 anchors):** stage-A sweep 3.515, language 17.9;
-  T1 tile order 3.572, language 14.3 (repeat measure being regraded). Control (learned routes)
+- **Results (held-out bits per byte, 98,304 anchors):** stage-A sweep 3.515, language 29.0;
+  T1 tile order 3.572, language 18.8 (graded repeat measure; ten samples per run, noise band pending T1n). Control (learned routes)
   4.472 at 16,384 against the sweep's 4.039.
 - **Probes:** consecutive tiles related by near-rotation (rotation + scale explains 99.4% of the
   next tile's output, linear 99.6%, identity 98.2%); depth curve shows the tiles carry nearly the
