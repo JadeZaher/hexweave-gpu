@@ -69,6 +69,9 @@ pub(super) struct Config {
     pub connected: Option<super::connected_config::Options>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_eval: Option<super::connected_eval_config::Options>,
+    /// Compiled tile count the run needs; absent means 7. Checked, never run identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<usize>,
 }
 
 fn default_batch() -> u32 {
@@ -93,6 +96,9 @@ fn is_default_eval_spans(value: &usize) -> bool {
 
 impl Config {
     pub fn validate(&self) -> Result<()> {
+        if let Some(mismatch) = super::geometry::tile_mismatch(self.tiles.unwrap_or(7)) {
+            anyhow::bail!("run config needs {mismatch}");
+        }
         super::core_schedule::validate(self)?;
         if let Some(options) = self.connected {
             options.validate_run(self)?;
@@ -132,9 +138,17 @@ impl Config {
         );
         ensure!(self.eval_spans >= 1, "eval_spans must be at least 1");
         if let Data::Corpus { window, .. } = &self.data {
+            let max_window = if self
+                .connected
+                .is_some_and(|o| (o.prefix_landmark || o.log_spans) && o.rope)
+            {
+                16383
+            } else {
+                1023
+            };
             ensure!(
-                (32..=1023).contains(window),
-                "corpus window must be in 32..=1023"
+                (32..=max_window).contains(window),
+                "corpus window must be in 32..={max_window}"
             );
         }
         Ok(())
@@ -153,10 +167,14 @@ impl Config {
             connected: self.connected.is_some(),
             connected_fp32: self
                 .connected
-                .is_some_and(|o| o.precision == super::connected_precision::Precision::Fp32),
+                .is_some_and(|o| o.precision.uses_float_forward()),
             slice_mode: self
                 .connected
                 .map_or(super::connected_config::SliceMode::Full, |o| o.slice_mode),
+            visit_norm: self.connected.is_none_or(|o| o.visit_norm),
+            rope: self.connected.is_some_and(|o| o.rope),
+            prefix_landmark: self.connected.is_some_and(|o| o.prefix_landmark),
+            log_spans: self.connected.is_some_and(|o| o.log_spans),
             ..Knobs::core(self.rate, self.seed)
         }
     }
@@ -173,6 +191,10 @@ impl Config {
                             "numerics": self.knobs() });
         if let Some(options) = self.connected {
             value["connected"] = serde_json::to_value(options)?;
+        }
+        // Seven-tile identities predate this key, so only other tile counts record it.
+        if super::geometry::TILES != 7 {
+            value["tiles"] = json!(super::geometry::TILES);
         }
         Ok(digest(&serde_json::to_vec(&value)?))
     }

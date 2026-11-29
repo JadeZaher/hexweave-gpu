@@ -5,23 +5,34 @@ use super::tile_gradients::TileGradients;
 use super::{attention, ffn, norm, pulse, routing};
 use crate::ternary::{Evidence, TernaryMatrix};
 use anyhow::{ensure, Context, Result};
-use cache::Cache;
+pub(super) use cache::Cache;
 
 #[path = "tile_cache.rs"]
 mod cache;
 
+#[path = "tile_deep.rs"]
+mod deep;
+
+#[path = "tile_reverse.rs"]
+mod reverse;
+
+#[derive(Clone)]
 pub(super) struct Tile {
     pub geometry: Geometry,
     pub id: usize,
     pub version: u64,
     pub weights: Option<super::connected_precision::Weights>,
     pub matrices: [TernaryMatrix; MATRIX_COUNT],
+    /// Trace memory (`memory_kind: trace`), FP32 and outside any precision view.
+    pub traces: Option<Box<super::connected_trace::Traces>>,
+    /// Deep-row gate and type vector (`connected.deep_rows`), FP32 and outside any precision view.
+    pub deep: Option<Box<super::connected_deep::Gate>>,
 }
 
 pub(super) struct Forward {
-    /// Next state; RMS 1 under `connected` (post-visit normalization), raw otherwise.
+    /// Next state; RMS 1 under connected `visit_norm` (post-visit normalization), raw otherwise.
     pub output: Vec<f32>,
-    /// RMS of the raw output before post-visit normalization (`1/inverse` under `connected`).
+    /// RMS of the raw output before post-visit normalization (`1/inverse` when normalized).
     pub raw_rms: f32,
     #[allow(dead_code)]
     pub latent: Vec<f32>,
@@ -53,6 +64,8 @@ impl Tile {
             matrices: matrices
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("tile matrix count"))?,
+            traces: None,
+            deep: None,
         })
     }
 
@@ -80,6 +93,8 @@ impl Tile {
             matrices: matrices
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("tile matrix count"))?,
+            traces: None,
+            deep: None,
         })
     }
 
@@ -89,14 +104,32 @@ impl Tile {
 
     /// Return the next state and routing features, discarding the internal activation cache.
     pub fn forward(&self, input: &[f32], memory: &[f32], history: &[f32]) -> Result<Forward> {
-        let cache = self.cache(input, memory, history)?;
-        Ok(Forward {
+        Ok(self.forward_cached(input, memory, history)?.0)
+    }
+
+    /// Return both the next state and the activation cache so backward can skip recomputation.
+    pub(super) fn forward_cached(
+        &self,
+        input: &[f32],
+        memory: &[f32],
+        history: &[f32],
+    ) -> Result<(Forward, Cache)> {
+        let cache = self.cache(input, memory, Vec::new(), history)?;
+        Ok((Self::visit(&cache), cache))
+    }
+
+    /// The visible result of a cached visit.
+    fn visit(cache: &Cache) -> Forward {
+        Forward {
             knot_overflow: cache.ffn.knot_overflow(),
             raw_rms: cache.raw_rms(),
-            output: cache.output_norm.map_or(cache.output, |rms| rms.values),
-            latent: cache.pulse.latent,
-            heads: cache.pulse.heads,
-        })
+            output: cache
+                .output_norm
+                .as_ref()
+                .map_or_else(|| cache.output.clone(), |rms| rms.values.clone()),
+            latent: cache.pulse.latent.clone(),
+            heads: cache.pulse.heads.clone(),
+        }
     }
 
     pub fn route(
@@ -105,6 +138,11 @@ impl Tile {
         history: &[f32],
         random: &mut Option<u64>,
     ) -> Result<usize> {
+        routing::choose(&self.route_probabilities(forward, history)?, random)
+    }
+
+    /// The route policy over neighbour-then-halt actions, halt removed under `no_halt`.
+    pub fn route_probabilities(&self, forward: &Forward, history: &[f32]) -> Result<Vec<f32>> {
         let mut probabilities =
             routing::probabilities(self, &forward.output, &forward.heads, history)?;
         if super::tuning::current().no_halt {
@@ -113,7 +151,7 @@ impl Tile {
             let total: f32 = probabilities.iter().sum();
             probabilities.iter_mut().for_each(|p| *p /= total);
         }
-        routing::choose(&probabilities, random)
+        Ok(probabilities)
     }
 
     /// Replay one frozen frame; prefix and parameter sinks select the anchor phase.
@@ -125,77 +163,40 @@ impl Tile {
         history: &[f32],
         upstream: &[f32],
         prefix_adjoint: Option<&mut [f32]>,
-        mut gradients: Option<&mut TileGradients>,
+        gradients: Option<&mut TileGradients>,
         policy: Option<(usize, f32)>,
     ) -> Result<Vec<f32>> {
-        norm::vector(upstream, self.geometry.width)?;
-        if let Some(prefix) = prefix_adjoint.as_deref() {
-            norm::vector(prefix, memory.len())?;
-        }
-        if let Some(gradient) = gradients.as_deref() {
-            gradient.validate(self.geometry, self.id)?;
-        }
-        ensure!(
-            policy.is_none() || gradients.is_some(),
-            "policy needs a parameter sink"
-        );
-        // Both correction gathering and parameter fitting rebuild this full forward cache.
-        let cache = self.cache(input, memory, history)?;
-        // Below, `upstream` is the raw-output adjoint: post-visit normalization comes first.
-        let raw = cache.raw_adjoint(upstream)?;
-        let upstream: &[f32] = &raw;
-        let ffn_adjoint: Vec<_> = upstream
-            .iter()
-            .enumerate()
-            .map(|(j, b)| 0.25 * cache.pulse.gain(j) * b)
-            .collect();
-        let (mut normalized_adjoint, curve_adjoint) = ffn::backward(
-            self,
-            &cache.normalized.values,
-            &cache.ffn,
-            &ffn_adjoint,
-            gradients.as_deref_mut(),
-        )?;
-        let pulse_adjoint = pulse::backward(
-            self,
-            &cache.pulse,
-            &cache.ffn.output,
-            upstream,
-            &curve_adjoint,
-            gradients.as_deref_mut(),
-        )?;
-        norm::add(&mut normalized_adjoint, &pulse_adjoint)?;
-        let mut attention_adjoint = norm::backward(
-            &cache.normalized.values,
-            cache.normalized.inverse,
-            &normalized_adjoint,
-        )?;
-        norm::add(&mut attention_adjoint, upstream)?;
-        let result = attention::backward(
-            self,
-            memory,
-            &cache.attention,
-            &attention_adjoint,
-            prefix_adjoint,
-            gradients.as_deref_mut(),
-        )?;
-        // Route credit is detached: it changes parameters, not the returned input correction.
-        if let (Some((selected, advantage)), Some(gradient)) = (policy, gradients.as_deref_mut()) {
-            routing::policy(
-                self,
-                cache.visible(),
-                &cache.pulse.heads,
-                &cache.pulse.latent,
+        let cache = self.cache(input, memory, Vec::new(), history)?;
+        Ok(self
+            .backward_with_cache(
+                &cache,
+                input,
+                memory,
                 history,
-                selected,
-                advantage,
-                gradient,
-            )?;
-        }
-        if let Some(gradient) = gradients {
-            gradient.validate(self.geometry, self.id)?;
-        }
-        Ok(result)
+                upstream,
+                prefix_adjoint,
+                gradients,
+                policy,
+            )?
+            .0)
+    }
+
+    /// Differentiate one frozen frame reusing its saved `Cache`; returns the input adjoint and
+    /// the pulse-path history adjoint (router and slice hash give the history no credit).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn backward_with_cache(
+        &self,
+        cache: &Cache,
+        _input: &[f32],
+        memory: &[f32],
+        history: &[f32],
+        upstream: &[f32],
+        prefix_adjoint: Option<&mut [f32]>,
+        gradients: Option<&mut TileGradients>,
+        policy: Option<(usize, f32)>,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let sinks = (prefix_adjoint, None);
+        self.backward_rows(cache, memory, history, upstream, sinks, gradients, policy)
     }
 
     pub fn apply(&mut self, gradients: &TileGradients) -> Result<[usize; MATRIX_COUNT]> {
@@ -223,8 +224,16 @@ impl Tile {
         Ok(transitions)
     }
 
-    /// Attention, gated FFN, gain/shift, then post-visit RMS normalization (connected only).
-    fn cache(&self, input: &[f32], memory: &[f32], history: &[f32]) -> Result<Cache> {
+    /// Attention, gated FFN, gain/shift, then post-visit RMS normalization (connected `visit_norm`).
+    /// `deep` rows (newest first) are attended after the window; the FFN slice hash sees only
+    /// the window (CONNECTED.md §Deep rows).
+    fn cache(
+        &self,
+        input: &[f32],
+        memory: &[f32],
+        deep: Vec<f32>,
+        history: &[f32],
+    ) -> Result<Cache> {
         let d = self.geometry.width;
         norm::vector(input, d)?;
         norm::vector(history, d)?;
@@ -239,7 +248,9 @@ impl Tile {
             history.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() <= 1.000002,
             "history exceeds unit correction bound"
         );
-        let attention = attention::forward(self, input, memory)?;
+        norm::finite(&deep)?;
+        ensure!(deep.len().is_multiple_of(d), "invalid deep row shape");
+        let attention = attention::forward_rows(self, input, memory, deep)?;
         let knobs = super::tuning::current();
         let u: Vec<_> = input
             .iter()
@@ -262,7 +273,7 @@ impl Tile {
             .map(|(j, u)| u + 0.25 * (pulse.gain(j) * ffn.output[j] + pulse.shift(j, d)))
             .collect();
         norm::finite(&output)?;
-        let output_norm = if knobs.connected {
+        let output_norm = if knobs.connected && knobs.visit_norm {
             Some(norm::rms(&output)?)
         } else {
             None

@@ -12,6 +12,13 @@ use std::path::Path;
 
 pub(super) const MAGIC: &[u8; 8] = b"HWCONN02";
 
+/// A bundle that also carries trace memory after its direction history (CONNECTED.md §Trace memory).
+pub(super) const TRACE_MAGIC: &[u8; 8] = b"HWCONN03";
+
+/// A bundle with a deep-row gate: a flags word (1 traces, 2 deep rows) after the direction
+/// history, then the traces if flagged, then the gate (CONNECTED.md §Deep rows).
+pub(super) const DEEP_MAGIC: &[u8; 8] = b"HWCONN04";
+
 struct Hashed<W> {
     inner: W,
     hash: Sha256,
@@ -47,7 +54,10 @@ pub(super) fn cap(geometry: Geometry, id: usize) -> Result<u64> {
         + (shapes.len() + 1) * 32
         + shapes.iter().map(|(r, c)| r * c * 12).sum::<usize>()
         + geometry.routes(id)? * geometry.width * 12
-        + shapes.iter().map(|(r, c)| r * c).sum::<usize>()) as u64)
+        + shapes.iter().map(|(r, c)| r * c).sum::<usize>()
+        + super::connected_trace::bytes(geometry.width)
+        + 8
+        + super::connected_deep::bytes(geometry.width)) as u64)
 }
 
 pub(super) fn latent_length(geometry: Geometry, id: usize, matrix: usize) -> Result<usize> {
@@ -88,7 +98,11 @@ fn encode(
         "invalid trit direction history"
     );
     let packed = encode_tile(tile)?;
-    out.write_all(MAGIC)?;
+    out.write_all(match (&tile.deep, &tile.traces) {
+        (Some(_), _) => DEEP_MAGIC,
+        (None, Some(_)) => TRACE_MAGIC,
+        (None, None) => MAGIC,
+    })?;
     out.write_all(&(packed.len() as u64).to_le_bytes())?;
     out.write_all(&packed)?;
     out.write_all(&(values.len() as u64).to_le_bytes())?;
@@ -111,6 +125,41 @@ fn encode(
         }
         out.write_all(&buffer[..chunk.len()])?;
     }
+    if tile.deep.is_some() {
+        let flags = u64::from(tile.traces.is_some()) | 2;
+        out.write_all(&flags.to_le_bytes())?;
+    }
+    if let Some(traces) = &tile.traces {
+        encode_traces(out, traces, tile.geometry.width)?;
+    }
+    if let Some(deep) = &tile.deep {
+        deep.validate(tile.geometry.width)?;
+        out.write_all(&(tile.geometry.width as u64).to_le_bytes())?;
+        let floats_in = std::iter::once(&deep.gate).chain(&deep.kind);
+        floats(out, floats_in.chain(&deep.moments))?;
+        out.write_all(&deep.step.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+/// Width, count, each trace's matrix and means, then gates, gate moments and gate step.
+fn encode_traces(
+    out: &mut impl Write,
+    traces: &super::connected_trace::Traces,
+    width: usize,
+) -> Result<()> {
+    traces.validate(width)?;
+    out.write_all(&(width as u64).to_le_bytes())?;
+    out.write_all(&(traces.matrices.len() as u64).to_le_bytes())?;
+    for matrix in &traces.matrices {
+        floats(out, matrix.iter())?;
+    }
+    let means = traces.key_mean.iter().chain(&traces.content_mean);
+    floats(out, means.chain(&traces.credit_mean))?;
+    let seeded = u64::from(traces.seeded[0]) | (u64::from(traces.seeded[1]) << 1);
+    out.write_all(&seeded.to_le_bytes())?;
+    floats(out, traces.gates.iter().chain(&traces.moments))?;
+    out.write_all(&traces.gate_step.to_le_bytes())?;
     Ok(())
 }
 
@@ -147,6 +196,31 @@ pub(super) fn write(
         format!("{:x}", writer.get_ref().hash.clone().finalize()),
         writer.get_ref().bytes,
     ))
+}
+
+/// The exact bytes and hash `write` would publish, kept in RAM for write-behind.
+pub(super) fn encode_bytes(
+    tile: &Tile,
+    values: &Latents,
+    last_direction: &[i8],
+) -> Result<(String, Vec<u8>)> {
+    let mut writer = Hashed {
+        inner: Vec::with_capacity(usize::try_from(cap(tile.geometry, tile.id)?)?),
+        hash: Sha256::new(),
+        bytes: 0,
+    };
+    encode(&mut writer, tile, values, last_direction)?;
+    // The cap over-reserves; release the slack so pending byte accounting is real RAM.
+    writer.inner.shrink_to_fit();
+    Ok((format!("{:x}", writer.hash.finalize()), writer.inner))
+}
+
+/// Durably writes already-encoded bundle bytes to `path`.
+pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
 }
 
 pub(super) fn digest(tile: &Tile, values: &Latents, last_direction: &[i8]) -> Result<String> {

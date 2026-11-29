@@ -57,6 +57,18 @@ pub(super) struct Knobs {
     pub connected_fp32: bool,
     #[serde(skip_serializing_if = "super::connected_config::SliceMode::is_default")]
     pub slice_mode: super::connected_config::SliceMode,
+    /// Post-visit RMS normalization when `connected`; false is `connected.visit_norm: false`.
+    #[serde(skip_serializing_if = "is_true")]
+    pub visit_norm: bool,
+    /// Rotary positional embeddings in attention scores; omits absolute positions from rows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rope: bool,
+    /// Word-boundary landmark pooling for older prefix rows (>128 bytes back).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prefix_landmark: bool,
+    /// Tierless log-scale span pooling (`width = max(1, dist / 16)`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub log_spans: bool,
 }
 
 impl Knobs {
@@ -82,6 +94,10 @@ impl Knobs {
         connected: false,
         connected_fp32: false,
         slice_mode: super::connected_config::SliceMode::Full,
+        visit_norm: true,
+        rope: false,
+        prefix_landmark: false,
+        log_spans: false,
     };
 
     /// Core path (causal-latent-v1): latent Adam on tiles and E, greedy routes, pinned forward.
@@ -163,11 +179,15 @@ pub(super) fn scoped(knobs: Knobs) -> Scoped {
     Scoped
 }
 
-/// Switch connected slice mode only, keeping latents and draws.
-pub(super) fn set_slice_mode(slice_mode: super::connected_config::SliceMode) {
+/// Switch connected slice mode and visit normalization to `options`, keeping latents and draws.
+pub(super) fn set_connected(options: &super::connected_config::Options) {
     KNOBS.with(|cell| {
         cell.set(Knobs {
-            slice_mode,
+            slice_mode: options.slice_mode,
+            visit_norm: options.visit_norm,
+            rope: options.rope,
+            prefix_landmark: options.prefix_landmark,
+            log_spans: options.log_spans,
             ..cell.get()
         })
     });

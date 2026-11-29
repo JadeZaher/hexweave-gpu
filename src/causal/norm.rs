@@ -77,7 +77,9 @@ pub(super) fn scale_in_place(values: &mut [f32], scale: f32) -> Result<()> {
 
 pub(super) fn add(destination: &mut [f32], source: &[f32]) -> Result<()> {
     vector(source, destination.len())?;
-    super::connected_simd::add_slice(destination, source);
+    for (out, value) in destination.iter_mut().zip(source) {
+        *out += value;
+    }
     finite(destination)
 }
 

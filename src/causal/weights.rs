@@ -23,7 +23,11 @@ fn rows_product(
     );
     let output: Vec<f32> = (start..start + count)
         .map(|row| {
-            super::connected_simd::dot_candidate(&weights[row * cols..(row + 1) * cols], input)
+            weights[row * cols..(row + 1) * cols]
+                .iter()
+                .zip(input)
+                .map(|(weight, value)| weight * value)
+                .sum()
         })
         .collect();
     norm::finite(&output)?;
@@ -42,7 +46,13 @@ fn rows_transpose(
         input.len() == count && (start + count) * cols <= weights.len(),
         "float transpose shape"
     );
-    let output = super::connected_simd::rows_transpose(weights, cols, start, count, input);
+    let mut output = vec![0.0; cols];
+    for (offset, &value) in input.iter().enumerate() {
+        let row = &weights[(start + offset) * cols..(start + offset + 1) * cols];
+        for (sum, weight) in output.iter_mut().zip(row) {
+            *sum += weight * value;
+        }
+    }
     norm::finite(&output)?;
     Ok(output)
 }

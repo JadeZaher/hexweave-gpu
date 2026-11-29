@@ -1,4 +1,4 @@
-//! LRU eviction and durable dirty-bundle publication; see CONNECTED.md.
+//! Visit-frequency eviction and durable dirty-bundle publication; see CONNECTED.md.
 
 use super::super::{connected_checkpoint_io as io, connected_store_read};
 use super::{Lease, Store};
@@ -25,7 +25,7 @@ impl Store {
             .peak_view_bytes
             .max(self.stats.current_view_bytes);
         self.stats.peak_resident = self.stats.peak_resident.max(self.stats.current_resident);
-        debug_assert!(self.stats.current_resident <= self.workers);
+        debug_assert!(self.stats.current_resident <= self.resident);
     }
 
     pub fn checkout(&mut self, id: usize) -> Result<Lease> {
@@ -41,12 +41,13 @@ impl Store {
             self.stats.cache_hits += 1;
             self.cached.remove(index)
         } else {
-            if self.cached.len() + self.stats.current_live == self.workers {
+            if self.cached.len() + self.stats.current_live == self.resident {
                 self.evict()?;
             }
             self.stats.cache_misses += 1;
             self.load(id)?
         };
+        self.warm(id);
         self.leased[id] = true;
         self.stats.current_live += 1;
         self.stats.peak_live = self.stats.peak_live.max(self.stats.current_live);
@@ -55,17 +56,34 @@ impl Store {
     }
 
     fn load(&mut self, id: usize) -> Result<Lease> {
-        let start = Instant::now();
-        let slot = &self.slots[id];
-        let result = connected_store_read::load(&slot.path, self.geometry, id, &slot.meta);
-        self.stats.read_seconds += start.elapsed().as_secs_f64();
-        let mut bundle = match result {
-            Ok(value) => value,
-            Err(error) => {
-                self.poisoned = true;
-                return Err(error);
+        let mut bundle = match self.take_pending(id)? {
+            Some(bundle) => bundle,
+            None => {
+                let start = Instant::now();
+                let slot = &self.slots[id];
+                let result = connected_store_read::load(&slot.path, self.geometry, id, &slot.meta);
+                self.stats.read_seconds += start.elapsed().as_secs_f64();
+                match result {
+                    Ok(value) => {
+                        self.stats.reads += 1;
+                        self.stats.read_bytes += value.bytes;
+                        value
+                    }
+                    Err(error) => {
+                        self.poisoned = true;
+                        return Err(error);
+                    }
+                }
             }
         };
+        if self.refuse_traces && bundle.tile.traces.is_some() {
+            self.poisoned = true;
+            anyhow::bail!("connected tile carries trace memory under memory_kind records");
+        }
+        if self.refuse_deep && bundle.tile.deep.is_some() {
+            self.poisoned = true;
+            anyhow::bail!("connected tile carries a deep-row gate without deep_rows");
+        }
         if !self.precision.is_ternary() {
             if let Err(error) = super::super::connected_precision::attach_tile(
                 &mut bundle.tile,
@@ -76,13 +94,11 @@ impl Store {
                 return Err(error);
             }
         }
-        self.stats.reads += 1;
-        self.stats.read_bytes += bundle.bytes;
         Ok(Lease {
             tile: bundle.tile,
             latents: bundle.latents,
             id,
-            source: slot.meta.clone(),
+            source: self.slots[id].meta.clone(),
             before_trits: None,
             last_direction: bundle.last_direction,
         })
@@ -105,11 +121,17 @@ impl Store {
         Ok(())
     }
 
-    fn evict(&mut self) -> Result<()> {
+    pub(super) fn evict(&mut self) -> Result<()> {
         ensure!(!self.cached.is_empty(), "no idle connected cache slot");
-        let mut lease = self.cached.remove(0);
-        if let Err(error) = self.persist(&mut lease) {
-            self.cached.insert(0, lease);
+        let index = self.coldest();
+        let mut lease = self.cached.remove(index);
+        let result = if self.write_behind > 0 {
+            self.defer(&lease)
+        } else {
+            self.persist(&mut lease)
+        };
+        if let Err(error) = result {
+            self.cached.insert(index, lease);
             self.poisoned = true;
             return Err(error);
         }
@@ -123,19 +145,28 @@ impl Store {
         if !self.slots[id].meta.hash.is_empty() {
             return Ok(());
         }
-        let meta = self.slots[id].meta.clone();
         let slot = self.write(
             &lease.tile,
             &lease.latents,
             &lease.last_direction,
-            meta.revision,
+            self.slots[id].meta.revision,
         )?;
+        self.install(id, slot)?;
+        lease.source = self.slots[id].meta.clone();
+        Ok(())
+    }
+
+    /// Replaces a dirty slot with its durable publication and retires the superseded blob.
+    pub(super) fn install(&mut self, id: usize, slot: super::Slot) -> Result<()> {
+        let meta = &self.slots[id].meta;
         ensure!(
-            slot.meta.version == meta.version && slot.meta.steps == meta.steps,
+            meta.hash.is_empty()
+                && slot.meta.version == meta.version
+                && slot.meta.steps == meta.steps
+                && slot.meta.revision == meta.revision,
             "dirty connected cache metadata mismatch"
         );
         let old = std::mem::replace(&mut self.slots[id], slot);
-        lease.source = self.slots[id].meta.clone();
         self.stats.dirty_flushes += 1;
         if old.path.parent() == Some(self.root.as_path())
             && !self.slots.iter().any(|slot| slot.path == old.path)
@@ -157,7 +188,7 @@ impl Store {
             "quantized views require FP32 masters"
         );
         ensure!(
-            self.slots.iter().all(|slot| !slot.meta.hash.is_empty()),
+            self.pending.is_empty() && self.slots.iter().all(|slot| !slot.meta.hash.is_empty()),
             "diagnostic view requires durable frozen bundles"
         );
         self.cached.clear();
@@ -168,6 +199,7 @@ impl Store {
 
     pub fn flush(&mut self) -> Result<()> {
         self.quiescent()?;
+        self.drain()?;
         for index in 0..self.cached.len() {
             let mut lease = self.cached.remove(index);
             let result = self.persist(&mut lease);

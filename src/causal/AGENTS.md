@@ -56,9 +56,46 @@ and a schedule that can reach zero (cosine floor 0) is refused. v5.4 adds option
 `connected.credit_mode` (`lanes` default, `anchor_exact`, `anchor_predicted`,
 `hybrid`) and `connected.slice_mode` (`full` default, `windowed`, `hybrid`),
 omitted from serialized identity when default so existing v5.2/v5.3 configs keep
-their run identity. See
+their run identity. Optional `connected.restart` (absent by default, run identity
+when present) floors each tile's local-rate factor and restarts its schedule after
+accumulated relative change; see
+[warm restarts](CONNECTED.md#warm-restarts-and-per-tile-rate-floor). Its per-tile
+training state (`TileRestart`, `TileSignal`: never in tile bundles, never read by
+completion or paging), the `forget`/`signal`/`stagger`/`clamp`/`replay`/`plasticity`
+options and the experimental Lambert law are in
+[per-tile training state](CONNECTED.md#per-tile-training-state),
+[restart options](CONNECTED.md#restart-options) and
+[Lambert plasticity](CONNECTED.md#lambert-plasticity-experimental). See
 [the v5 section](CONNECTED.md#label-conditioned-credit-predictor-and-gain-scaled-decay-v5).
 v1-v4 checkpoints and the pre-v5.2 v5 pilots resume only under their pinned binaries.
+`connected.anchor_batch` (default 1, identity above 1, `anchor_exact` only) freezes
+tiles over aligned waves of that many anchors and steps each touched tile once at
+the wave end; see [anchor waves](CONNECTED.md#anchor-waves). `connected.wave_order: "tile"`
+(sweep only; identity when set) runs a wave one tile at a time for all its positions; see
+[tile-order waves](CONNECTED.md#tile-order-waves). `connected.memory_kind: "trace"` (tile
+order only; identity when set) feeds each tile's `history` from its own delta-rule traces,
+stored as `HWCONN03` bundles; see [trace memory](CONNECTED.md#trace-memory). `connected.deep_rows: R`
+(tile order only; identity when set) lets path tile k also attend tile k-1's outputs at the R
+previous positions, gated from 0, with same-wave credit and a checkpointed rolling cache; see
+[deep rows](CONNECTED.md#deep-rows). `hexweave probe-rotation` is a read-only checkpoint probe; see [rotation probe](CONNECTED.md#rotation-probe).
+Optional `connected.balance` (absent by default, identity when present; experimental) scales
+tile rates, biases training routes and reshapes memory eviction by a per-tile visit-share
+estimate kept in training state; see [visit balance](CONNECTED.md#visit-balance).
+`connected.memory_lag` (default 1, identity above it) widens the shared-revision lag a memory
+read admits, and `connected.visit_norm` (default true, identity when false) gates the v4
+post-visit normalization; see
+[memory reach](CONNECTED.md#memory-reach-and-visit-normalization-switches).
+Optional `connected.shared` (absent by default, identity when present; experimental,
+`anchor_exact` only) adds up to four pinned tile-shaped sections read at every route entry and
+written once per shared wave (write credit `mix` of the visited tiles' corrections or `entry`,
+the exact read adjoint; `teach` pulls at a tile's own adjoint scale); see
+[shared sections](CONNECTED.md#shared-sections).
+`connected.context_rows` (default false, identity when true; experimental, `anchor_exact` and
+`anchor_batch` 1 only, refused with `shared` and replays) adds each older prefix row's detached
+routed state from a session-only buffer; frozen replays warm it (and their scratch memory) by
+observing a window of true context, and resume refills it forward-only; see [contextual rows](CONNECTED.md#contextual-rows).
+`connected.context_gate` (default false, identity when true; experimental, requires `context_rows`)
+scales those states by one learned scalar starting at 0; see [context gate](CONNECTED.md#contextual-rows).
 
 Connected checkpoint completion uses `connected_completion` and frozen evaluation
 replay. It snapshots the exact named checkpoint into owned `work/inference/`
@@ -71,7 +108,8 @@ contract; see [read-only completion](CONNECTED.md#read-only-checkpoint-completio
 Owner approval on 2026-11-03 authorizes the next full fresh study: bounded LRU
 tile/Adam caching, expanded frozen learning/retention measurements, independent
 review and a run of up to 24 hours or one public corpus pass. Count idle cached
-bundles together with outstanding leases against the four-bundle decoded bound.
+bundles together with outstanding leases against the configured decoded resident
+cap (`connected.resident_tiles`, default `workers`; CONNECTED.md §Write-behind paging).
 Dirty entries must flush before checkpoint publication; eviction failures poison
 the store. Keep update order and numerical identity unchanged. The full study
 uses the existing core owner as a persistent supervisor; the plan is
@@ -669,7 +707,7 @@ adds their payload and reserves caller correction plus predictor's target,
 prediction and derivative vectors. This is an integration correction to the
 initial proposed phase formula; it is still not measured heap or RSS.
 
-Execution also allocates a seven-coordinate Mesh, one temporary <=6-neighbor
+Execution reads the process-wide Mesh (`geometry::mesh`, CONNECTED.md §Tile count), allocates one temporary <=6-neighbor
 vector, four Frame headers, four correction Vec headers and eight Record
 headers. On 64-bit targets Frame is expected to require 64 bytes (including its
 24-byte Vec header and 16-byte Option<usize>); the earlier 32-byte tape metadata

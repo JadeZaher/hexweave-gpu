@@ -5,6 +5,7 @@ use super::super::{
 };
 use super::{codec, Geometry, Latents, Path, Slot, Store, TileMeta};
 use anyhow::{bail, ensure, Result};
+use std::path::PathBuf;
 use std::time::Instant;
 
 impl Store {
@@ -140,6 +141,7 @@ impl Store {
         ensure!(slots.len() == TILES, "connected tile count mismatch");
         let mut store = Self::empty(root, geometry, workers)?;
         store.precision = precision;
+        store.view = precision.forward_view();
         store.slots = slots;
         for id in 0..TILES {
             let lease = store.checkout(id)?;
@@ -170,16 +172,7 @@ impl Store {
             .root
             .join(format!("tile-{}-{revision}.partial", tile.id));
         let (hash, bytes) = codec::write(&partial, tile, latents, last_direction)?;
-        let path = self.root.join(format!("{hash}.bin"));
-        if path.exists() {
-            ensure!(
-                io::hash(&path, codec::cap(self.geometry, tile.id)?)? == hash,
-                "existing connected blob is corrupt"
-            );
-            std::fs::remove_file(&partial)?;
-        } else {
-            std::fs::rename(&partial, &path)?;
-        }
+        let path = self.place(&partial, tile.id, &hash)?;
         self.stats.writes += 1;
         self.stats.written_bytes += bytes;
         self.stats.write_seconds += start.elapsed().as_secs_f64();
@@ -196,5 +189,20 @@ impl Store {
                 revision,
             },
         })
+    }
+
+    /// Renames a synced partial to its content-addressed blob, reusing a verified duplicate.
+    pub(super) fn place(&self, partial: &Path, id: usize, hash: &str) -> Result<PathBuf> {
+        let path = self.root.join(format!("{hash}.bin"));
+        if path.exists() {
+            ensure!(
+                io::hash(&path, codec::cap(self.geometry, id)?)? == hash,
+                "existing connected blob is corrupt"
+            );
+            std::fs::remove_file(partial)?;
+        } else {
+            std::fs::rename(partial, &path)?;
+        }
+        Ok(path)
     }
 }

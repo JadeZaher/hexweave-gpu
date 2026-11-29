@@ -1,0 +1,212 @@
+//! Tile-major frozen scoring for tile-order runs: a batch of positions reads each sweep tile once
+//! for its forward and once for its observe backward; see CONNECTED.md §Tile-order waves.
+
+use super::super::super::connected_anchor::{Frame, Trace};
+use super::super::super::connected_deep::{Batch, Gate};
+use super::super::super::connected_signal::{Kind, Record};
+use super::super::super::connected_sweep::path;
+use super::super::super::geometry::TILES;
+use super::super::super::norm;
+use super::super::super::store_api::TileStore;
+use super::Replay;
+use anyhow::{ensure, Result};
+
+/// Policy label of tile-major evaluation: memory reads see only earlier batches' records.
+pub(in crate::causal) const MEMORY_POLICY: &str =
+    "isolated-observe-then-frozen-local-lanes-tile-batch-v1";
+
+impl Replay<'_> {
+    /// Test view of the replay's store (paging counters).
+    #[cfg(test)]
+    pub fn store(&self) -> &super::Store {
+        self.store
+    }
+
+    /// Scores `(window bytes, target, key)` positions as one batch: every forward reads the
+    /// scratch memory as it stands at batch start, then each position is observed in order.
+    pub fn score_batch(&mut self, items: &[(Vec<u8>, u8, u64)]) -> Result<Vec<f32>> {
+        ensure!(
+            self.context.is_none() && self.state.sections.is_none(),
+            "tile-major evaluation refuses contextual rows and shared sections"
+        );
+        let prefixes = items
+            .iter()
+            .map(|(bytes, _, key)| self.prefix(bytes, *key, 0))
+            .collect::<Result<Vec<_>>>()?;
+        let keys: Vec<u64> = items.iter().map(|(_, _, key)| *key).collect();
+        let mut traces = self.forward_batch(&prefixes, &keys)?;
+        let shared = &self.state.shared;
+        let tasks = traces
+            .iter()
+            .zip(items)
+            .map(|(trace, (_, target, _))| shared.task(&trace.output, *target))
+            .collect::<Result<Vec<_>>>()?;
+        let mut upstreams: Vec<Vec<f32>> = tasks
+            .iter()
+            .map(|task| task.input_correction.clone())
+            .collect();
+        let mut corrections: Vec<Vec<Vec<f32>>> =
+            items.iter().map(|_| Vec::with_capacity(TILES)).collect();
+        for depth in (0..TILES).rev() {
+            let tile_id = path()[depth].tile;
+            self.store.read(tile_id, |tile| {
+                let jobs = traces.iter().zip(&prefixes).zip(&mut upstreams);
+                for (((trace, prefix), upstream), corrected) in jobs.zip(&mut corrections) {
+                    let frame = &trace.frames[depth];
+                    ensure!(
+                        tile.version == frame.version,
+                        "stale connected anchor frame"
+                    );
+                    corrected.push(norm::unit_clip(upstream)?);
+                    *upstream = tile
+                        .backward_with_cache(
+                            &frame.cache,
+                            &frame.input,
+                            &prefix.memory,
+                            &frame.history,
+                            upstream,
+                            None,
+                            None,
+                            None,
+                        )?
+                        .0;
+                }
+                Ok(())
+            })?;
+            for trace in &mut traces {
+                trace.frames[depth].cache = super::super::super::tile::Cache::released();
+            }
+        }
+        for (trace, mut corrected) in traces.iter().zip(corrections) {
+            corrected.reverse();
+            match &mut self.overlay {
+                Some(overlay) => overlay.write(&trace.frames, &corrected)?,
+                None => self.publish(trace, corrected)?,
+            }
+        }
+        Ok(tasks.iter().map(|task| task.loss).collect())
+    }
+
+    /// Pass along the sweep path: each tile read once and run for every prefix of consecutive
+    /// `keys`; under deep rows each tile below the first also reads the replay's own deep-row
+    /// cache and this batch's earlier outputs, and the batch is pushed into that cache.
+    pub(super) fn forward_batch(
+        &mut self,
+        prefixes: &[super::Prefix],
+        keys: &[u64],
+    ) -> Result<Vec<Trace>> {
+        let (state, overlay) = (&self.state, self.overlay.as_ref());
+        let batch = self
+            .deep
+            .as_ref()
+            .map(|cache| Batch::new(cache, keys.to_vec(), vec![false; keys.len()]))
+            .transpose()?;
+        let rows = batch.as_ref().zip(self.deep.as_ref());
+        let revisions = std::array::from_fn(|id| self.store.slots[id].meta.revision);
+        let shared_revision = state.shared_latent.as_ref().map_or(0, |value| value.step);
+        let versions = self.store.versions()?;
+        let geometry = state.geometry;
+        let mut inputs: Vec<Vec<f32>> = prefixes
+            .iter()
+            .map(|p| p.initial(geometry).to_vec())
+            .collect();
+        let mut frames: Vec<Vec<Frame>> = prefixes.iter().map(|_| Vec::new()).collect();
+        for (depth, step) in path().iter().enumerate() {
+            let tile_id = step.tile;
+            let previous: Vec<&[f32]> = match (depth, rows) {
+                (1.., Some(_)) => frames.iter().map(|f| &f[depth - 1].output[..]).collect(),
+                _ => Vec::new(),
+            };
+            let histories = inputs
+                .iter()
+                .map(|input| {
+                    if let Some(overlay) = overlay {
+                        return Ok(overlay.read(tile_id, input)?.history);
+                    }
+                    let retrieved = state.memory.query(
+                        input,
+                        tile_id,
+                        state.epoch,
+                        &revisions,
+                        shared_revision,
+                    )?;
+                    Ok(state.options.history_input(retrieved))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let visits = self.store.read(tile_id, |tile| {
+                ensure!(tile.version == versions[tile_id], "anchor tile changed");
+                let zero = Gate::new(geometry.width);
+                let gate = tile.deep.as_deref().unwrap_or(&zero);
+                let jobs = prefixes.iter().zip(&inputs).zip(&histories).enumerate();
+                jobs.map(|(index, ((prefix, input), history))| match rows {
+                    Some((batch, held)) if depth > 0 && !batch.sources[index].is_empty() => {
+                        let deep = batch.rows(held, &previous, (index, depth), gate);
+                        tile.forward_deep(input, &prefix.memory, deep, history)
+                    }
+                    _ => tile.forward_cached(input, &prefix.memory, history),
+                })
+                .collect::<Result<Vec<_>>>()
+            })?;
+            let rows = frames.iter_mut().zip(inputs.iter_mut()).zip(histories);
+            for (((frames, input), history), (visit, cache)) in rows.zip(visits) {
+                let input = std::mem::replace(input, visit.output.clone());
+                frames.push(Frame {
+                    tile: tile_id,
+                    version: versions[tile_id],
+                    input,
+                    output: visit.output,
+                    history,
+                    heads: visit.heads,
+                    latent: visit.latent,
+                    action: step.action,
+                    knot_overflow: visit.knot_overflow,
+                    raw_rms: visit.raw_rms,
+                    steer: None,
+                    cache,
+                });
+            }
+        }
+        if let (Some(batch), Some(cache)) = (&batch, self.deep.as_mut()) {
+            let outputs: Vec<Vec<&[f32]>> = frames
+                .iter()
+                .map(|f| f[..TILES - 1].iter().map(|f| &f.output[..]).collect())
+                .collect();
+            batch.push(cache, &outputs);
+        }
+        Ok(frames
+            .into_iter()
+            .zip(inputs)
+            .map(|(frames, output)| Trace {
+                frames,
+                output,
+                versions,
+                read: None,
+            })
+            .collect())
+    }
+
+    /// Publishes one position's observed records, as `observe` does for a single position.
+    fn publish(&mut self, trace: &Trace, corrections: Vec<Vec<f32>>) -> Result<()> {
+        let shared_revision = self
+            .state
+            .shared_latent
+            .as_ref()
+            .map_or(0, |value| value.step);
+        for (frame, correction) in trace.frames.iter().zip(corrections) {
+            self.state.memory.publish(Record {
+                input: frame.input.clone(),
+                output: frame.output.clone(),
+                history: frame.history.clone(),
+                correction,
+                tile_id: frame.tile,
+                revision: self.store.slots[frame.tile].meta.revision,
+                shared_revision,
+                epoch: self.state.epoch,
+                kind: Kind::Observed,
+                lane: None,
+            })?;
+            self.state.epoch += 1;
+        }
+        Ok(())
+    }
+}

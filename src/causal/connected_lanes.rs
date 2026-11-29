@@ -266,7 +266,7 @@ fn prepare(
             shared_revision,
             Some(index),
         )?;
-        let history = retrieval.values;
+        let history = options.history_input(retrieval.values);
         state.counters.memory_reads += 1;
         state.counters.retrieved_records += retrieval.records as u64;
         if retrieval.cross_lane_records > 0 {
@@ -286,10 +286,7 @@ fn prepare(
             // Zero trust skips local differentiation; see CONNECTED.md §Calibrated predictor.
             gain: state.gains[lane.tile].value_at(state.epoch, revision, options)
                 * state.predictor.trust(lane.tile) as f32,
-            random: tuning::hash(
-                state.seed,
-                &[state.anchors, index as u64, lane.depth as u64, 0x4c4f4341],
-            ),
+            draw: super::connected_route::lane(options, state, index, lane.depth),
         });
     }
     Ok(jobs)

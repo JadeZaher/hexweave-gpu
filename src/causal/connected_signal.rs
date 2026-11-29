@@ -5,6 +5,11 @@ use super::norm;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
+#[path = "connected_retrieval.rs"]
+mod retrieval;
+#[cfg(test)]
+pub(super) use retrieval::eligible;
+
 pub(super) const MEMORY_AGE: u64 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,12 +56,6 @@ impl Record {
     }
 }
 
-pub(super) struct Retrieval {
-    pub values: Vec<f32>,
-    pub records: usize,
-    pub cross_lane_records: usize,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Memory {
@@ -67,6 +66,15 @@ pub(super) struct Memory {
     pub observed: u64,
     pub predicted: u64,
     pub self_generated: u64,
+    /// Full-memory eviction takes the busiest tile's oldest record (CONNECTED.md §Visit balance).
+    #[serde(default, skip_serializing_if = "super::connected_balance::is_false")]
+    pub balanced: bool,
+    /// Largest shared-revision lag a read admits (CONNECTED.md §Memory reach); omitted at 1.
+    #[serde(
+        default = "super::connected_reach::unit_lag",
+        skip_serializing_if = "super::connected_reach::is_unit_lag"
+    )]
+    pub lag: u64,
 }
 
 impl Memory {
@@ -84,13 +92,17 @@ impl Memory {
             observed: 0,
             predicted: 0,
             self_generated: 0,
+            balanced: false,
+            lag: 1,
         })
     }
 
     pub fn validate(&self) -> Result<()> {
         self.geometry.validate()?;
         ensure!(
-            (8..=64).contains(&self.capacity) && self.records.len() <= self.capacity,
+            (8..=64).contains(&self.capacity)
+                && self.records.len() <= self.capacity
+                && super::connected_reach::LAGS.contains(&self.lag),
             "invalid connected memory shape"
         );
         let total = self
@@ -131,91 +143,19 @@ impl Memory {
         self.records
             .retain(|r| record.epoch.saturating_sub(r.epoch) <= MEMORY_AGE);
         if self.records.len() == self.capacity {
-            self.records.remove(0);
+            let oldest = super::connected_balance::evict(&self.records, self.balanced);
+            self.records.remove(oldest);
         }
         self.records.push(record);
         Ok(())
     }
 
-    pub fn query(
-        &self,
-        input: &[f32],
-        tile_id: usize,
-        epoch: u64,
-        revisions: &[u64; TILES],
-        shared_revision: u64,
-    ) -> Result<Vec<f32>> {
-        Ok(self
-            .query_report(input, tile_id, epoch, revisions, shared_revision, None)?
-            .values)
+    /// Drops every retained record `tile` published; publication counters keep their history.
+    pub fn forget(&mut self, tile: usize) -> usize {
+        let before = self.records.len();
+        self.records.retain(|record| record.tile_id != tile);
+        before - self.records.len()
     }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn query_report(
-        &self,
-        input: &[f32],
-        tile_id: usize,
-        epoch: u64,
-        revisions: &[u64; TILES],
-        shared_revision: u64,
-        lane: Option<usize>,
-    ) -> Result<Retrieval> {
-        norm::vector(input, self.geometry.width)?;
-        ensure!(tile_id < TILES, "invalid memory reader tile");
-        let mut result = vec![0.0f64; self.geometry.width];
-        let mut mass = 0.0;
-        let (mut records, mut cross_lane_records) = (0, 0);
-        for record in &self.records {
-            let Some(age) = epoch.checked_sub(record.epoch) else {
-                continue;
-            };
-            if !eligible(record, epoch, revisions, shared_revision) {
-                continue;
-            }
-            let similarity =
-                0.75 * cosine(input, &record.input) + 0.25 * cosine(input, &record.output);
-            let provenance = match record.kind {
-                Kind::Observed => 1.0,
-                Kind::Predicted => 0.25,
-                Kind::SelfGenerated => 0.125,
-            };
-            let locality = if tile_id == record.tile_id { 1.0 } else { 0.75 };
-            let weight = (3.0 * similarity).exp() * provenance * locality / (1.0 + age as f64);
-            for (sum, value) in result.iter_mut().zip(&record.correction) {
-                *sum += weight * f64::from(*value);
-            }
-            mass += weight;
-            records += 1;
-            if lane.is_some()
-                && record.lane.is_some()
-                && lane != record.lane
-                && length(&record.correction) > 0.0
-            {
-                cross_lane_records += 1;
-            }
-        }
-        let output: Vec<f32> = result
-            .into_iter()
-            .map(|v| (v / mass.max(1e-30)) as f32)
-            .collect();
-        Ok(Retrieval {
-            values: norm::unit_clip(&output)?,
-            records,
-            cross_lane_records,
-        })
-    }
-}
-
-pub(super) fn eligible(record: &Record, epoch: u64, revisions: &[u64; TILES], shared: u64) -> bool {
-    epoch
-        .checked_sub(record.epoch)
-        .is_some_and(|age| age <= MEMORY_AGE)
-        && revisions[record.tile_id]
-            .checked_sub(record.revision)
-            .is_some_and(|lag| lag <= 8)
-        && shared
-            .checked_sub(record.shared_revision)
-            .is_some_and(|lag| lag <= 1)
 }
 
 pub(super) fn length(values: &[f32]) -> f64 {

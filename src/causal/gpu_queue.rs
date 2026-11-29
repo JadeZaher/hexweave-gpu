@@ -107,6 +107,7 @@ impl GpuTileCache {
 }
 
 fn sync_slot(cuda: &CudaContext, tile: &Tile, slot: &mut VramSlot) -> Result<()> {
+    // Packed MXFP4 VRAM upload (`tile.weights.packed`) plugs in here once `gpu_cuda::alloc_bytes` lands.
     for (i, mat) in [G, A, DOWN].into_iter().enumerate() {
         let w = precision::matrix(&tile.weights, mat, tile.version)?.context("missing FP32")?;
         cuda.copy_htod(slot.ptrs[i], w)?;

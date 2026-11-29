@@ -2,8 +2,13 @@
 
 use super::core_config::{Config, Data};
 use super::core_schedule::Decay;
+use super::geometry::TILES;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
+
+pub(super) use super::connected_replay::Replay;
+pub(super) use super::connected_restart_config::Restart;
+pub(super) use super::connected_route::RouteTraining;
 
 /// How tile transformations receive training credit on each connected step.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -20,7 +25,6 @@ impl CreditMode {
     pub const fn is_default(&self) -> bool {
         matches!(self, Self::Lanes)
     }
-
     pub const fn uses_lanes(self) -> bool {
         matches!(self, Self::Lanes | Self::Hybrid)
     }
@@ -58,19 +62,76 @@ pub(super) struct Options {
     pub gain_min: f32,
     pub gain_max: f32,
     pub max_update_norm: f64,
-    /// Decoupled decay: a touched master keeps `1 - weight_decay * step rate * realized multiplier`.
     pub weight_decay: f64,
-    /// Per-matrix master RMS bound, restored by uniform projection after each commit.
     pub master_rms_cap: f64,
-    /// Adam rate of predicted-credit (local) tile steps and their decay; E, bias and routes keep
-    /// `rate`, the predictor `predictor_rate`.
     pub local_rate: f64,
-    /// Schedule on `local_rate` by anchor index (v5.2); the other learners stay constant.
     pub local_decay: Decay,
     #[serde(default, skip_serializing_if = "CreditMode::is_default")]
     pub credit_mode: CreditMode,
     #[serde(default, skip_serializing_if = "SliceMode::is_default")]
     pub slice_mode: SliceMode,
+    #[serde(default, skip_serializing_if = "RouteTraining::is_default")]
+    pub route_training: RouteTraining,
+    #[serde(default, skip_serializing_if = "super::connected_route::is_zero")]
+    pub route_explore: f64,
+    #[serde(skip_serializing_if = "super::connected_wave::is_one")]
+    pub anchor_batch: u32,
+    #[serde(skip_serializing_if = "super::connected_wave::is_one")]
+    pub tail_queries: u32,
+    #[serde(skip_serializing_if = "super::connected_tile_wave::WaveOrder::is_position")]
+    pub wave_order: super::connected_tile_wave::WaveOrder,
+    #[serde(skip_serializing_if = "super::connected_trace::MemoryKind::is_records")]
+    pub memory_kind: super::connected_trace::MemoryKind,
+    /// Trace memory writes credit traces (false: content traces only).
+    #[serde(skip_serializing_if = "is_true")]
+    pub trace_credit: bool,
+    /// Tile order scales tile and shared steps by the curriculum scale (false: unscaled).
+    #[serde(skip_serializing_if = "is_true")]
+    pub wave_rate_scale: bool,
+    /// Tile order: tile k also attends tile k-1's outputs at the R most recent positions.
+    #[serde(skip_serializing_if = "super::connected_deep::is_zero")]
+    pub deep_rows: u32,
+    /// Deep-row adjoints reach earlier same-wave positions (false: detached rows).
+    #[serde(skip_serializing_if = "is_true")]
+    pub deep_rows_credit: bool,
+    #[serde(default, skip_serializing)]
+    pub write_behind_tiles: usize,
+    #[serde(default, skip_serializing)]
+    pub resident_tiles: Option<usize>,
+    #[serde(skip_serializing_if = "is_true")]
+    pub history: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<Replay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<Restart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<super::connected_balance::Balance>,
+    #[serde(skip_serializing_if = "super::connected_reach::is_unit_lag")]
+    pub memory_lag: u64,
+    #[serde(skip_serializing_if = "is_true")]
+    pub visit_norm: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<super::connected_sections::SharedOptions>,
+    #[serde(skip_serializing_if = "super::connected_context::is_off")]
+    pub context_rows: bool,
+    #[serde(skip_serializing_if = "super::connected_context::is_off")]
+    pub context_gate: bool,
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub prefix_conv: bool,
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub prefix_conv_wide: bool,
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub rope: bool,
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub prefix_landmark: bool,
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub log_spans: bool,
+    #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
+    pub window_curriculum: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl Default for Options {
@@ -91,6 +152,33 @@ impl Default for Options {
             local_decay: Decay::Constant,
             credit_mode: CreditMode::Lanes,
             slice_mode: SliceMode::Full,
+            route_training: RouteTraining::Sampled,
+            route_explore: 0.0,
+            anchor_batch: 1,
+            tail_queries: 1,
+            wave_order: super::connected_tile_wave::WaveOrder::Position,
+            memory_kind: super::connected_trace::MemoryKind::Records,
+            trace_credit: true,
+            wave_rate_scale: true,
+            deep_rows: 0,
+            deep_rows_credit: true,
+            write_behind_tiles: 0,
+            resident_tiles: None,
+            history: true,
+            replay: None,
+            restart: None,
+            balance: None,
+            memory_lag: 1,
+            visit_norm: true,
+            shared: None,
+            context_rows: false,
+            context_gate: false,
+            prefix_conv: false,
+            prefix_conv_wide: false,
+            rope: false,
+            prefix_landmark: false,
+            log_spans: false,
+            window_curriculum: false,
         }
     }
 }
@@ -137,19 +225,79 @@ impl Options {
             "connected local rate must be in (0, 0.1]"
         );
         self.local_decay.validate()?;
+        super::connected_route::validate(self)?;
+        super::connected_wave::validate(self)?;
         // Its long-run factor must stay positive: cosine with floor 0 would hand Adam rate 0.
         ensure!(
             self.local_decay.factor(u64::MAX) > 0.0,
             "connected local_decay must keep the local rate positive"
         );
+        self.restart.map_or(Ok(()), |restart| restart.validate())?;
+        super::connected_reach::validate(self)?;
+        self.balance
+            .map_or(Ok(()), |b| b.validate(self.credit_mode))?;
+        super::connected_sections::validate_options(self)?;
+        super::connected_context::validate(self)?;
+        super::connected_prefix_conv::validate_options(self)?;
+        super::connected_trace::validate(self)?;
+        super::connected_deep::validate(self)?;
+        self.validate_paging_and_replay()
+    }
+
+    /// Store paging bounds and replay's anchor-exact-only admission.
+    fn validate_paging_and_replay(&self) -> Result<()> {
+        ensure!(
+            self.write_behind_tiles <= super::connected_store::MAX_WRITE_BEHIND
+                && (self.workers..=TILES).contains(&self.resident()),
+            "connected write_behind_tiles must be 0..=64 and resident_tiles workers..={TILES}"
+        );
+        if let Some(replay) = self.replay {
+            ensure!(
+                (1..=4096).contains(&replay.capacity) && (1..=8).contains(&replay.per_anchor),
+                "connected replay capacity must be 1..=4096 and per_anchor 1..=8"
+            );
+            ensure!(
+                self.credit_mode == CreditMode::AnchorExact,
+                "connected replay requires credit_mode anchor_exact"
+            );
+        }
+        ensure!(
+            self.restart.is_none_or(|restart| restart.replay == 0)
+                || self.credit_mode == CreditMode::AnchorExact,
+            "connected restart replay requires credit_mode anchor_exact"
+        );
+        // The Lambert law ignores the local schedule, so a non-constant one would be silent.
+        ensure!(
+            self.restart
+                .is_none_or(|restart| restart.law != super::connected_restart_config::Law::Lambert)
+                || self.local_decay == Decay::Constant,
+            "connected restart law lambert requires a constant local_decay"
+        );
         Ok(())
+    }
+
+    /// These options with `paging`'s store-only controls, which a resume may change.
+    pub fn with_paging(self, paging: &Self) -> Self {
+        Self {
+            write_behind_tiles: paging.write_behind_tiles,
+            resident_tiles: paging.resident_tiles,
+            ..self
+        }
+    }
+
+    /// The decoded-bundle residency cap the store enforces.
+    pub fn resident(&self) -> usize {
+        self.resident_tiles.unwrap_or(self.workers)
     }
 
     pub fn validate_run(&self, config: &Config) -> Result<()> {
         self.validate()?;
-        // A tile step's realized multiplier never exceeds gain_max, so every decay keeps a master.
-        // max() is future-proofing: within current ranges only `rate` can trip this bound.
-        let rate = config.rate.max(self.local_rate);
+        super::connected_wave::validate_run(self, config)?;
+        let plasticity = self.restart.map_or(1.0, |restart| restart.max_plasticity());
+        let multiplier = super::connected_balance::max_multiplier(self);
+        let rate = config
+            .rate
+            .max(self.local_rate * plasticity.max(1.0) * multiplier);
         ensure!(
             self.weight_decay * rate * f64::from(self.gain_max) < 1.0,
             "connected weight_decay * max(rate, local_rate) * gain_max must be below 1"
@@ -171,127 +319,5 @@ impl Options {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{json, Value};
-
-    /// A valid connected corpus config with default connected options.
-    fn base() -> Value {
-        json!({"schema":1,"out":"work/core-runs/connected-config-test",
-            "data":{"kind":"corpus","root":"work/corpora/test","manifest_sha256":"test","window":32},
-            "seed":7,"rate":0.003,"anchors":8,"wall_seconds":60,"checkpoint_every":8,
-            "eval_every":8,"eval_cases":1,"resume":false,"connected":{}})
-    }
-
-    /// Whether admission refuses `base()` with `connected[key]` set to `value`.
-    fn refused(key: &str, value: Value) -> Result<bool> {
-        let mut invalid = base();
-        invalid["connected"][key] = value;
-        Ok(serde_json::from_value::<Config>(invalid)?
-            .validate()
-            .is_err())
-    }
-
-    #[test]
-    fn connected_identity_and_admission_cover_execution_policy() -> Result<()> {
-        let base = base();
-        let config: Config = serde_json::from_value(base.clone())?;
-        config.validate()?;
-        let identity = config.identity()?;
-        assert!(serde_json::to_value(config.connected.unwrap())?["precision"].is_null());
-        assert!(serde_json::to_value(config.knobs())?["connected_fp32"].is_null());
-        let mut explicit_ternary = base.clone();
-        explicit_ternary["connected"]["precision"] = json!("ternary");
-        assert_eq!(
-            identity,
-            serde_json::from_value::<Config>(explicit_ternary)?.identity()?
-        );
-        let mut measured = base.clone();
-        measured["connected_eval"] =
-            json!({"budget_seconds":180,"retention_spans":6,"sample_bytes":128});
-        let measurement_config: Config = serde_json::from_value(measured.clone())?;
-        measurement_config.validate()?;
-        assert_eq!(identity, measurement_config.identity()?);
-        measured["connected"] = serde_json::Value::Null;
-        assert!(serde_json::from_value::<Config>(measured)?
-            .validate()
-            .is_err());
-        for (key, value) in [
-            ("lanes", json!(4)),
-            ("workers", json!(2)),
-            ("gain_max", json!(2.0)),
-            ("predictor_rate", json!(0.001)),
-            ("precision", json!("fp32")),
-            ("weight_decay", json!(0.02)),
-            ("master_rms_cap", json!(2.0)),
-            ("local_rate", json!(0.001)),
-            ("local_decay", json!({"kind":"inverse_sqrt","anchors":50})),
-            ("credit_mode", json!("anchor_exact")),
-            ("slice_mode", json!("windowed")),
-        ] {
-            let mut changed = base.clone();
-            changed["connected"][key] = value;
-            let config: Config = serde_json::from_value(changed)?;
-            config.validate()?;
-            assert_ne!(identity, config.identity()?);
-        }
-        for (key, value) in [
-            ("float_forward", json!(true)),
-            ("history", json!(false)),
-            ("batch", json!(2)),
-            ("explore", json!(0.1)),
-            ("eval_spans", json!(129)),
-            ("eval_cases", json!(5)),
-        ] {
-            let mut invalid = base.clone();
-            invalid[key] = value;
-            assert!(serde_json::from_value::<Config>(invalid)?
-                .validate()
-                .is_err());
-        }
-        for (key, value) in [
-            ("lanes", json!(9)),
-            ("workers", json!(5)),
-            ("gain_min", json!(0.0)),
-            ("memory_capacity", json!(65)),
-            ("weight_decay", json!(0.0)),
-            ("weight_decay", json!(1.5)),
-            ("master_rms_cap", json!(0.5)),
-            ("master_rms_cap", json!(9.0)),
-        ] {
-            assert!(refused(key, value)?, "accepted {key}");
-        }
-        // Each value is in range, but a step realized at gain_max 4 would keep 1 - 1.0 * 0.5 * 4 < 0.
-        let mut decaying = base.clone();
-        decaying["rate"] = json!(0.5);
-        decaying["connected"]["weight_decay"] = json!(1.0);
-        assert!(serde_json::from_value::<Config>(decaying)?
-            .validate()
-            .is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn local_rate_and_schedule_admission_refuse_unusable_values() -> Result<()> {
-        // Out-of-range rates; the shared schedule rules (zero anchors; a cosine floor above 1,
-        // which only `Decay::validate` refuses); and a schedule reaching zero (floor 0, which
-        // only the positive-factor guard refuses).
-        for (key, value) in [
-            ("local_rate", json!(0.0)),
-            ("local_rate", json!(0.2)),
-            ("local_decay", json!({"kind":"inverse_sqrt","anchors":0})),
-            (
-                "local_decay",
-                json!({"kind":"cosine","anchors":9,"floor":1.5}),
-            ),
-            (
-                "local_decay",
-                json!({"kind":"cosine","anchors":9,"floor":0.0}),
-            ),
-        ] {
-            let shown = value.to_string();
-            assert!(refused(key, value)?, "accepted {key} {shown}");
-        }
-        Ok(())
-    }
-}
+#[path = "connected_config_contracts.rs"]
+mod tests;

@@ -21,8 +21,8 @@ pub(super) fn compare(
     options: Options,
 ) -> Result<Value> {
     ensure!(
-        state.options.precision == Precision::Fp32 && store.precision == Precision::Fp32,
-        "quantize-audit requires a connected FP32 checkpoint"
+        state.options.precision.uses_float_forward() && store.precision.uses_float_forward(),
+        "quantize-audit requires a connected FP32/FP4 checkpoint"
     );
     let mut variants = Vec::new();
     for (index, view) in [View::Fp32, View::Int8, View::Ternary]
@@ -39,7 +39,7 @@ pub(super) fn compare(
         result["quantization"] = quantization;
         variants.push(result);
     }
-    store.set_view(View::Fp32)?;
+    store.set_view(store.precision.forward_view())?;
     Ok(json!({"quantization_audit": true,
         "execution": "fp32-arithmetic-over-frozen-rounded-weight-views",
         "trained_quantized_model": false, "master_weights_preserved": true,
@@ -85,6 +85,7 @@ fn summary(state: &State, store: &mut Store, view: View) -> Result<Value> {
         "scale_formula": match view {
             View::Fp32 => "identity",
             View::Int8 => "max(abs(master))/127; round(master/scale) clamped to [-127,127]; dequantize",
+            View::Fp4 => "block-32 E8M0 power-of-two scale; E2M1 symmetric codebook; dequantize",
             View::Ternary => "mean(abs(master)); round(master/scale) clamped to [-1,1]; dequantize",
         }, "rounding": "nearest-ties-away-from-zero", "zero_scale": "all-zero-view",
         "matrices": matrices}),

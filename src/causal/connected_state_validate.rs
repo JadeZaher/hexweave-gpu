@@ -1,4 +1,5 @@
-//! Connected-state consistency at quiescent boundaries; see CONNECTED.md.
+//! Connected-state consistency at quiescent boundaries and the fresh readout prior; see
+//! CONNECTED.md.
 
 use super::{State, TILES, VOCAB};
 use anyhow::{ensure, Result};
@@ -25,7 +26,8 @@ impl State {
         self.memory.validate()?;
         ensure!(
             self.memory.geometry == self.geometry
-                && self.memory.capacity == self.options.memory_capacity,
+                && self.memory.capacity == self.options.memory_capacity
+                && self.memory.lag == self.options.memory_lag,
             "connected memory geometry/options mismatch"
         );
         for gain in &self.gains {
@@ -44,12 +46,17 @@ impl State {
             "connected publication accounting mismatch"
         );
         // At most one mean update per visited trusted tile, and every visit publishes a record.
+        // Replay can step tiles the live route skipped, but still at most once per tile per anchor.
+        let max_updates = if self.options.replay.is_some() {
+            (TILES as u64).saturating_mul(self.anchors)
+        } else if self.options.credit_mode == super::super::connected_config::CreditMode::Lanes {
+            self.counters.predicted_records
+        } else {
+            self.counters.observed_records + self.counters.predicted_records
+        };
+        // Restart replays step only their restarted tile, counted per tile (CONNECTED.md).
         let max_updates =
-            if self.options.credit_mode == super::super::connected_config::CreditMode::Lanes {
-                self.counters.predicted_records
-            } else {
-                self.counters.observed_records + self.counters.predicted_records
-            };
+            max_updates.saturating_add(super::super::connected_restart::replay_steps(self));
         ensure!(
             self.counters.local_updates <= max_updates,
             "connected local-update accounting mismatch"
@@ -73,25 +80,87 @@ impl State {
                 self.counters.visit_rms_sum,
                 self.counters.visit_rms_max,
                 self.counters.knot_overflow_sum,
+                self.counters.change_sum,
             ]
             .iter()
             .all(|value| value.is_finite()),
             "nonfinite predictor metrics"
         );
+        super::super::connected_restart::validate(self)?;
+        super::super::connected_wave::validate_state(self)?;
+        super::super::connected_balance::validate(self)?;
+        super::super::connected_sections::validate(self)?;
+        ensure!(
+            self.context.is_some() == self.options.context_rows,
+            "connected contextual-row buffer/options mismatch"
+        );
+        super::super::connected_context_gate::validate(self)?;
+        super::super::connected_prefix_conv::validate(self)?;
+        ensure!(
+            self.deep.is_some() == (self.options.deep_rows > 0),
+            "connected deep-row cache/options mismatch"
+        );
+        if let Some(deep) = &self.deep {
+            deep.validate(self.geometry, &self.options)?;
+        }
         self.validate_bias()?;
         self.validate_shared()
+    }
+
+    /// Set a fresh run's readout bias (VOCAB log-probabilities) and its entropy as the baseline.
+    pub fn install_readout_prior(&mut self, prior: &[f32]) -> Result<()> {
+        ensure!(
+            self.anchors == 0 && self.bias_latent.is_none(),
+            "connected readout prior after training began"
+        );
+        super::super::norm::vector(prior, VOCAB)?;
+        // -sum exp(p) p: the expected loss of predicting the prior itself; see CONNECTED.md v4.
+        let entropy: f64 = prior
+            .iter()
+            .map(|&p| -f64::from(p).exp() * f64::from(p))
+            .sum();
+        let baseline = entropy as f32;
+        ensure!(baseline.is_finite(), "nonfinite connected readout prior");
+        self.shared.bias = Some(prior.to_vec());
+        self.baseline = baseline;
+        Ok(())
     }
 
     fn validate_shared(&self) -> Result<()> {
         if let Some(latent) = &self.shared_latent {
             if let Some(weights) = &self.shared.weights {
+                let expected = self.options.precision.forward_view();
                 ensure!(
                     weights.version == self.shared.version
-                        && weights.mode == super::super::connected_precision::View::Fp32
-                        && weights.matrices.len() == 1
-                        && weights.matrices[0] == latent.weights,
-                    "stale shared FP32 view"
+                        && weights.mode == expected
+                        && weights.matrices.len() == 1,
+                    "stale shared float view"
                 );
+                match expected {
+                    super::super::connected_precision::View::Fp32 => {
+                        ensure!(
+                            weights.matrices[0] == latent.weights,
+                            "stale shared float view"
+                        );
+                    }
+                    super::super::connected_precision::View::Fp4 => {
+                        ensure!(
+                            weights.matrices[0].len() == latent.weights.len(),
+                            "stale shared float view"
+                        );
+                        super::super::norm::finite(&weights.matrices[0])?;
+                    }
+                    _ => {
+                        ensure!(
+                            weights.matrices[0]
+                                == super::super::connected_precision::rounded(
+                                    &latent.weights,
+                                    expected
+                                )?,
+                            "stale shared float view"
+                        );
+                    }
+                }
             }
             ensure!(
                 latent.weights.len() == self.geometry.width * VOCAB,
@@ -134,6 +203,31 @@ impl State {
                 self.anchors == 0 && self.options.precision.is_ternary(),
                 "missing connected embedding master state"
             );
+        }
+        Ok(())
+    }
+
+    /// The FP32 bias equals its Adam master, which steps once per anchor; before that, any prior.
+    fn validate_bias(&self) -> Result<()> {
+        let bias = self
+            .shared
+            .bias
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing connected readout bias"))?;
+        super::super::norm::vector(bias, VOCAB)?;
+        match &self.bias_latent {
+            Some(latent) => {
+                super::super::connected_adam::validate(latent, VOCAB)?;
+                ensure!(
+                    latent.weights == *bias && latent.step == self.anchors,
+                    "connected readout bias master mismatch"
+                );
+            }
+            // Finite VOCAB length is checked above; a fresh run's bias may hold its prior.
+            None => ensure!(
+                self.anchors == 0,
+                "missing connected readout bias optimizer"
+            ),
         }
         Ok(())
     }

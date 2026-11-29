@@ -1,0 +1,214 @@
+//! Deep rows: tile k attends tile k-1's outputs at the R most recent earlier positions, gated
+//! and typed per tile, with a rolling cache across waves; see CONNECTED.md §Deep rows.
+
+use super::connected_config::Options;
+use super::geometry::{Geometry, TILES};
+use anyhow::{ensure, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+#[path = "connected_deep_admit.rs"]
+mod admit;
+pub(super) use admit::{is_zero, validate};
+
+#[path = "connected_deep_telemetry.rs"]
+mod telemetry;
+pub(super) use telemetry::{observe_loss, observe_rows, observe_tile, report};
+
+#[path = "connected_deep_wave.rs"]
+mod wave;
+pub(super) use wave::{train, Batch, Credit};
+
+/// Largest admitted `deep_rows`: the newest 32 log-span rows are single bytes.
+pub(super) const MAX_ROWS: u32 = 32;
+
+/// Bound on |gate| after each Adam step (deep rows at most window-row scale before the type).
+pub(super) const GATE_LIMIT: f32 = 1.0;
+
+/// A tile's deep-row gate and type vector (FP32) with their Adam moments, stored in its bundle.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Gate {
+    pub gate: f32,
+    pub kind: Vec<f32>,
+    /// First moments (gate, then type), then second moments in the same order.
+    pub moments: Vec<f32>,
+    pub step: u64,
+}
+
+impl Gate {
+    /// Gate and type vector at exactly 0, so the rows start as zero vectors.
+    pub fn new(width: usize) -> Self {
+        Self {
+            gate: 0.0,
+            kind: vec![0.0; width],
+            moments: vec![0.0; 2 * (width + 1)],
+            step: 0,
+        }
+    }
+
+    pub fn validate(&self, width: usize) -> Result<()> {
+        ensure!(
+            self.kind.len() == width
+                && self.moments.len() == 2 * (width + 1)
+                && self.gate.abs() <= GATE_LIMIT
+                && self.kind.iter().chain(&self.moments).all(|v| v.is_finite())
+                && self.moments[width + 1..].iter().all(|v| *v >= 0.0),
+            "invalid deep-row gate"
+        );
+        Ok(())
+    }
+
+    /// The deep row of one earlier output: `gate x (output + type)`.
+    pub fn row<'a>(&'a self, output: &'a [f32]) -> impl Iterator<Item = f32> + 'a {
+        let gate = self.gate;
+        output
+            .iter()
+            .zip(&self.kind)
+            .map(move |(o, t)| gate * (o + t))
+    }
+
+    /// One Adam step (Kingma & Ba 2014, arXiv:1412.6980) of gate and type; the gate is clamped.
+    pub fn step(&mut self, gradient: &[f64], rate: f64) {
+        const BETAS: (f64, f64) = (0.9, 0.999);
+        self.step += 1;
+        let (count, step) = (self.kind.len() + 1, self.step as i32);
+        for (index, gradient) in gradient.iter().enumerate().take(count) {
+            let m = BETAS.0 * f64::from(self.moments[index]) + (1.0 - BETAS.0) * gradient;
+            let v = BETAS.1 * f64::from(self.moments[count + index])
+                + (1.0 - BETAS.1) * gradient * gradient;
+            self.moments[index] = m as f32;
+            self.moments[count + index] = v as f32;
+            let corrected =
+                (m / (1.0 - BETAS.0.powi(step))) / ((v / (1.0 - BETAS.1.powi(step))).sqrt() + 1e-8);
+            if index == 0 {
+                let gate = f64::from(self.gate) - rate * corrected;
+                let limit = f64::from(GATE_LIMIT);
+                self.gate = gate.clamp(-limit, limit) as f32;
+            } else {
+                self.kind[index - 1] = (f64::from(self.kind[index - 1]) - rate * corrected) as f32;
+            }
+        }
+    }
+}
+
+/// Serialized byte length of a gate at `width` (width, gate, type, moments, step).
+pub(super) fn bytes(width: usize) -> usize {
+    8 + 4 * (1 + width + 2 * (width + 1)) + 8
+}
+
+/// Where one deep row comes from, newest first: a position of the current batch, or the rolling
+/// cache `back` positions before its newest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    Batch(usize),
+    Cached(usize),
+}
+
+/// Rolling session cache: per path depth below the last, the outputs of the last `rows`
+/// positions (newest at the back). Detached; cleared at stream start and on any key gap.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Cache {
+    rows: usize,
+    newest: Option<u64>,
+    depths: Vec<VecDeque<Vec<f32>>>,
+}
+
+impl Cache {
+    pub fn new(rows: usize) -> Self {
+        Self {
+            rows,
+            newest: None,
+            depths: (0..TILES - 1)
+                .map(|_| VecDeque::with_capacity(rows))
+                .collect(),
+        }
+    }
+
+    /// Positions held.
+    pub fn len(&self) -> usize {
+        self.depths[0].len()
+    }
+
+    /// Appends position `key`'s per-depth outputs; a stream `start` or a key that does not follow
+    /// the newest empties the cache first.
+    pub fn push<'a>(&mut self, key: u64, start: bool, outputs: impl Iterator<Item = &'a [f32]>) {
+        if start || self.newest.and_then(|newest| newest.checked_add(1)) != Some(key) {
+            self.depths.iter_mut().for_each(VecDeque::clear);
+        }
+        for (deque, output) in self.depths.iter_mut().zip(outputs) {
+            deque.push_back(output.to_vec());
+            if deque.len() > self.rows {
+                deque.pop_front();
+            }
+        }
+        self.newest = Some(key);
+    }
+
+    /// The output of path depth `depth` held `back` positions before the newest.
+    pub fn output(&self, depth: usize, back: usize) -> &[f32] {
+        let deque = &self.depths[depth];
+        &deque[deque.len() - 1 - back]
+    }
+
+    /// Where position `index` of a batch with consecutive `keys` and stream-`starts` flags reads
+    /// its deep rows, newest first; a stream start cuts every older row.
+    pub fn sources(&self, keys: &[u64], starts: &[bool], index: usize) -> Vec<Source> {
+        let mut sources = Vec::with_capacity(self.rows);
+        for j in 1..=self.rows {
+            if j <= index {
+                if starts[index - j + 1..=index].iter().any(|start| *start) {
+                    break;
+                }
+                sources.push(Source::Batch(index - j));
+                continue;
+            }
+            let follows = self.newest.and_then(|n| n.checked_add(1)) == Some(keys[0]);
+            if starts[..=index].iter().any(|start| *start) || !follows {
+                break;
+            }
+            let back = j - index - 1;
+            if back >= self.len() {
+                break;
+            }
+            sources.push(Source::Cached(back));
+        }
+        sources
+    }
+
+    pub fn validate(&self, geometry: Geometry, options: &Options) -> Result<()> {
+        let length = self.len();
+        ensure!(
+            self.rows == options.deep_rows as usize
+                && self.depths.len() == TILES - 1
+                && length <= self.rows
+                && (length == 0) == self.newest.is_none(),
+            "deep-row cache shape mismatch"
+        );
+        let rows = self.depths.iter().flat_map(|deque| {
+            std::iter::once(deque.len() == length)
+                .chain(deque.iter().map(|row| row.len() == geometry.width))
+        });
+        ensure!(
+            rows.into_iter().all(|ok| ok),
+            "deep-row cache shape mismatch"
+        );
+        let finite = self
+            .depths
+            .iter()
+            .flatten()
+            .flatten()
+            .all(|v| v.is_finite());
+        ensure!(finite, "deep-row cache is not finite");
+        Ok(())
+    }
+}
+
+/// A fresh empty cache exactly when `options.deep_rows` is set.
+pub(super) fn fresh(options: &Options) -> Option<Cache> {
+    (options.deep_rows > 0).then(|| Cache::new(options.deep_rows as usize))
+}
+
+#[cfg(test)]
+#[path = "connected_deep_contracts.rs"]
+mod contracts;

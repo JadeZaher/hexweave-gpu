@@ -16,6 +16,8 @@ mod retention;
 pub(super) struct Log {
     file: File,
     previous: Counters,
+    previous_reach: super::super::connected_reach::Reach,
+    previous_context: super::super::connected_context::Tally,
     previous_anchors: u64,
     previous_seconds: f64,
     initial_anchors: u64,
@@ -35,6 +37,8 @@ impl Log {
         Self {
             file,
             previous: state.counters.clone(),
+            previous_reach: state.reach,
+            previous_context: super::super::connected_context::tally(state),
             previous_anchors: state.anchors,
             previous_seconds: 0.0,
             initial_anchors: state.anchors,
@@ -77,14 +81,35 @@ impl Log {
             "eval": eval, "mechanism": current, "paging": store.stats(),
             "gains": gains(state, store), "trust": trust(state),
             "memory_records": state.memory.records.len(),
+            "memory_reach": state.reach.report(&self.previous_reach, state.options.memory_lag),
         });
+        if state.options.replay.is_some() {
+            line["replay"] = state.replay.report();
+        }
+        if let Some(restart) = super::super::connected_restart::report(state)? {
+            line["restart"] = restart;
+        }
+        if let Some(balance) = super::super::connected_balance::report(state)? {
+            line["balance"] = balance;
+        }
+        if let Some(shared) = super::super::connected_sections::report(state)? {
+            line["shared"] = shared;
+        }
+        if let Some(context) =
+            super::super::connected_context::report(state, &self.previous_context)
+        {
+            line["context"] = context;
+        }
         add_scale(&mut line, state, &self.previous, interval_anchors);
+        add_waves(&mut line, state, &self.previous);
         if let Some(prior) = self.readout_prior.take() {
             line["readout_prior"] = json!(prior);
         }
         writeln!(self.file, "{line}")?;
         self.file.flush()?;
         self.previous = current.clone();
+        self.previous_reach = state.reach;
+        self.previous_context = super::super::connected_context::tally(state);
         self.previous_anchors = state.anchors;
         self.previous_seconds = seconds;
         Ok(())
@@ -105,12 +130,42 @@ pub(super) fn trust(state: &State) -> Vec<f64> {
     (0..TILES).map(|tile| state.predictor.trust(tile)).collect()
 }
 
-/// Adds readout-RMS, raw visit-RMS and knot-overflow means since `previous`, plus scale maxima.
+/// Adds `anchor_batch` and, above 1, waves and mean tiles stepped per wave since `previous`.
+pub(super) fn add_waves(value: &mut Value, state: &State, previous: &Counters) {
+    value["anchor_batch"] = json!(state.options.anchor_batch);
+    if state.options.tail_queries > 1 {
+        value["tail_queries"] = json!(state.options.tail_queries);
+    }
+    if state.options.anchor_batch > 1 {
+        let (now, old) = (state.counters.waves, previous.waves);
+        let waves = now.completed - old.completed;
+        value["waves"] = json!(waves);
+        let tiles = (now.tiles_stepped - old.tiles_stepped) as f64;
+        value["tiles_per_wave"] = json!(average(tiles, waves));
+        value["phase_seconds"] = crate::causal::connected_phase_clock::report();
+    }
+    if !state.options.wave_order.is_position() {
+        value["wave_order"] = json!(state.options.wave_order);
+        value["wave_activation_bytes"] =
+            json!(crate::causal::connected_tile_wave::peak_activation());
+    }
+    if !state.options.memory_kind.is_records() {
+        value["trace_memory"] = crate::causal::connected_trace::report(&state.options);
+    }
+    if state.options.deep_rows > 0 {
+        value["deep_rows"] = crate::causal::connected_deep::report(&state.options);
+    }
+    // Same field under both memory kinds so record and trace histories compare directly.
+    value["history_norm_mean"] = json!(crate::causal::connected_trace::history_report());
+}
+
+/// Adds readout-RMS, raw visit-RMS, knot-overflow and change means since `previous`, plus maxima.
 pub(super) fn add_scale(value: &mut Value, state: &State, previous: &Counters, anchors: u64) {
     let current = &state.counters;
     let readout = current.readout_rms_sum - previous.readout_rms_sum;
     let visit = current.visit_rms_sum - previous.visit_rms_sum;
     let overflow = current.knot_overflow_sum - previous.knot_overflow_sum;
+    let change = current.change_sum - previous.change_sum;
     let embedding = state
         .shared_latent
         .as_ref()
@@ -119,6 +174,8 @@ pub(super) fn add_scale(value: &mut Value, state: &State, previous: &Counters, a
     value["visit_rms"] = json!(average(visit, anchors));
     value["visit_rms_max"] = json!(current.visit_rms_max);
     value["knot_overflow"] = json!(average(overflow, anchors));
+    // Mean relative E-plus-local-tile change per anchor: the scale restart thresholds compare.
+    value["change_per_anchor"] = json!(average(change, anchors));
     value["master_rms"] = json!(current.master_rms_max);
     value["embedding_rms"] = json!(embedding.map(rms));
     value["embedding_spectral_ratio"] =

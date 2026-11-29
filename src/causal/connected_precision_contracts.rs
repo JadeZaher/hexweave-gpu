@@ -86,7 +86,7 @@ fn float_master_updates_advance_versions_without_trit_changes_and_keep_masked_ro
     let packed = tile.packed().map(<[u8]>::to_vec);
     let mut gradient = TileGradients::zeros(tile.geometry, tile.id)?;
     gradient.values[Q][0] = 1.0;
-    let options = Options::default();
+    let options = Options { precision: Precision::Fp32, ..Options::default() };
     let update = apply(
         &mut tile,
         &mut latents,
@@ -271,7 +271,7 @@ fn coherent_embedding_drift_engages_the_master_rms_cap() -> Result<()> {
         connected_fp32: true,
         ..Knobs::core(0.003, 7)
     });
-    let options = Options::default();
+    let options = Options { precision: Precision::Fp32, ..Options::default() };
     let mut shared = Shared::new(Geometry::fixture(), 7)?;
     let fresh = super::connected_adam::fresh(&shared.embedding, 0, shared.embedding.len())?;
     precision::attach_shared(&mut shared, &fresh, View::Fp32)?;

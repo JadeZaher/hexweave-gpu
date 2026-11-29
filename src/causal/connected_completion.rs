@@ -21,6 +21,15 @@ mod contracts;
 mod fixture;
 #[path = "connected_completion_io.rs"]
 mod io;
+#[path = "connected_completion_reach.rs"]
+mod reach;
+pub(super) use reach::reach_path;
+#[path = "connected_completion_rotation.rs"]
+mod rotation;
+pub(super) use rotation::rotation_path;
+#[cfg(all(test, feature = "tiles19"))]
+#[path = "connected_tiles19_contracts.rs"]
+mod tiles19;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -72,7 +81,7 @@ fn complete_geometry_options(
         !decode.quantize_audit
             || config
                 .connected
-                .is_some_and(|o| o.precision == super::connected_precision::Precision::Fp32),
+                .is_some_and(|o| o.precision.uses_float_forward()),
         "quantize-audit requires a connected FP32 checkpoint"
     );
     let owner_lock_present = config.out.join("OWNER.lock").exists();
@@ -115,6 +124,8 @@ fn infer(
     decode: super::connected_decode::Options,
 ) -> Result<Value> {
     let source = io::checkpoint_path(&config.out, checkpoint)?;
+    // Another build's checkpoint lacks this build's tile files; name the build instead.
+    connected_checkpoint::check_tile_count(&source)?;
     // Read a possibly live source once; the hash then covers exactly the bytes loaded.
     let snapshot = scratch.join("checkpoints").join(checkpoint);
     let hash = io::snapshot(&source, &snapshot, geometry)?;
@@ -142,27 +153,30 @@ fn infer_snapshot(
     let options = config
         .connected
         .context("connected completion requires connected options")?;
-    let Data::Corpus {
-        root,
-        manifest_sha256: manifest,
-        window,
-    } = &config.data
-    else {
-        anyhow::bail!("connected completion requires a corpus checkpoint");
+    let (root, manifest, window) = match &config.data {
+        Data::Corpus {
+            root,
+            manifest_sha256,
+            window,
+        } => (root, manifest_sha256, *window),
+        _ => anyhow::bail!("connected completion requires a corpus checkpoint"),
     };
-    let window = *window;
+    let max_ctx = if (options.prefix_landmark || options.log_spans) && options.rope {
+        super::connected_landmark::MAX_LANDMARK_BYTES
+    } else {
+        geometry.context
+    };
     ensure!(
-        (1..=geometry.context).contains(&window),
+        (1..=max_ctx).contains(&window),
         "connected completion window exceeds context"
     );
     let identity = config.identity()?;
     tuning::install(config.knobs());
-    super::gpu_live::reset_session(true);
     let loaded = connected_checkpoint::load(path, scratch, geometry, &identity, options.workers)?;
     let state = State::restore(&loaded.payloads, geometry, config.seed)?;
     ensure!(
         state.anchors == loaded.anchors
-            && state.options == options
+            && state.options.with_paging(&options) == options
             && loaded.store.precision == options.precision,
         "connected completion state/options mismatch"
     );
@@ -201,8 +215,7 @@ fn infer_snapshot(
         "excluded_from_fingerprint": ["read-and-cache-statistics", "isolated-generation-memory"],
         "weights_and_predictor_frozen": true, "training_stop_ignored": true,
         "budget_seconds": TIMEOUT.as_secs(), "elapsed_seconds": started.elapsed().as_secs_f64(),
-        "paging": store.stats(), "gpu_vram_paging": super::gpu_live::stats(),
-        "corpus_opened": true, "context_bytes": context.len(),
+        "paging": store.stats(), "corpus_opened": true, "context_bytes": context.len(),
     });
     report
         .as_object_mut()

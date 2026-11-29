@@ -15,34 +15,62 @@ mod child_io;
 mod config;
 mod connected_adam;
 mod connected_anchor;
+mod connected_balance;
 mod connected_calibration;
 mod connected_checkpoint;
 mod connected_checkpoint_io;
 mod connected_completion;
 mod connected_config;
+mod connected_context;
+mod connected_context_gate;
 mod connected_decode;
+mod connected_deep;
 mod connected_eval;
 mod connected_eval_config;
 mod connected_gain;
+mod connected_landmark;
 mod connected_lane_apply;
 mod connected_lanes;
+mod connected_phase_clock;
+mod connected_plasticity;
 mod connected_precision;
 #[cfg(test)]
 mod connected_precision_contracts;
 mod connected_predictor;
 #[cfg(test)]
 mod connected_predictor_contracts;
+mod connected_prefix_conv;
 mod connected_quantization;
+mod connected_reach;
+mod connected_replay;
+mod connected_restart;
+mod connected_restart_config;
+mod connected_restart_due;
+mod connected_restart_replay;
+mod connected_route;
+#[cfg(test)]
+mod connected_route_contracts;
+mod connected_sections;
+mod connected_sections_read;
+mod connected_sections_write;
 mod connected_signal;
 mod connected_simd;
 mod connected_state;
 mod connected_step;
+mod connected_tail;
 mod connected_store;
+mod connected_sweep;
+#[cfg(test)]
+mod connected_sweep_contracts;
 mod connected_store_codec;
 mod connected_store_read;
+mod connected_tile_signal;
 mod connected_train;
 mod connected_update;
 mod connected_update_scale;
+mod connected_wave;
+mod connected_tile_wave;
+mod connected_trace;
 mod core_ahead;
 mod core_batch;
 mod core_best;
@@ -77,11 +105,14 @@ mod execution_legacy;
 mod ffn;
 mod generation;
 mod geometry;
+mod gpu_attention;
 mod gpu_cuda;
 mod gpu_live;
+mod gpu_ptx;
 mod gpu_queue;
 mod history;
 mod immutable;
+mod mxfp4;
 mod norm;
 mod positions;
 mod predictor;
@@ -113,11 +144,23 @@ mod attention_contracts;
 #[cfg(test)]
 mod connected_bias_contracts;
 #[cfg(test)]
+mod connected_context_gradient_contracts;
+#[cfg(test)]
 mod connected_contracts;
 #[cfg(test)]
 mod connected_curve_contracts;
 #[cfg(test)]
+mod connected_forward_contracts;
+#[cfg(test)]
+mod connected_golden_contracts;
+#[cfg(test)]
 mod connected_numeric_contracts;
+#[cfg(test)]
+mod connected_paging_contracts;
+#[cfg(test)]
+mod connected_restart_contracts;
+#[cfg(test)]
+mod connected_restart_option_contracts;
 #[cfg(test)]
 mod connected_storage_contracts;
 #[cfg(test)]
@@ -159,17 +202,6 @@ pub fn plan() -> anyhow::Result<serde_json::Value> {
     config::plan()
 }
 
-/// Run the RTX 4060 CUDA PTX + AVX2/FMA3 stacked tile-queue benchmark (`hexweave gpu-bench`).
-pub fn gpu_bench(waves: usize, wave_size: usize, slice: &str) -> anyhow::Result<serde_json::Value> {
-    let slice_mode = match slice {
-        "full" => connected_config::SliceMode::Full,
-        "windowed" => connected_config::SliceMode::Windowed,
-        "hybrid" => connected_config::SliceMode::Hybrid,
-        other => anyhow::bail!("unknown slice mode {other:?}"),
-    };
-    gpu_queue::gpu_bench(waves, wave_size, slice_mode)
-}
-
 /// Core training path: `hexweave train --config <json>`; see AGENTS.md §core.
 pub fn train(config: &std::path::Path) -> anyhow::Result<serde_json::Value> {
     core_train::run(config)
@@ -187,6 +219,34 @@ pub fn complete(
             .spawn(|| core_completion::complete(config, checkpoint, prompt, limit))
             .join()
             .map_err(|_| anyhow::anyhow!("completion thread panicked"))?
+    })
+}
+
+/// Held-out loss by retained context length for a connected checkpoint; see CONNECTED.md.
+pub fn context_reach(
+    config: &std::path::Path,
+    checkpoint: &str,
+    spans: usize,
+) -> anyhow::Result<serde_json::Value> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| connected_completion::reach_path(config, checkpoint, spans))
+            .join()
+            .map_err(|_| anyhow::anyhow!("context reach thread panicked"))?
+    })
+}
+
+/// Read-only rotation probe of a connected checkpoint (CONNECTED.md §Rotation probe).
+pub fn probe_rotation(
+    config: &std::path::Path,
+    checkpoint: &str,
+    positions: usize,
+) -> anyhow::Result<serde_json::Value> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| connected_completion::rotation_path(config, checkpoint, positions))
+            .join()
+            .map_err(|_| anyhow::anyhow!("rotation probe thread panicked"))?
     })
 }
 

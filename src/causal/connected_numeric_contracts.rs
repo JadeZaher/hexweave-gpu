@@ -246,7 +246,7 @@ fn coherent_local_drift_stays_under_the_master_rms_cap_with_bounded_output() -> 
         connected_fp32: true,
         ..Knobs::core(0.003, 7)
     });
-    let options = Options::default();
+    let options = Options { precision: precision::Precision::Fp32, ..Options::default() };
     let mut tile = Tile::new(Geometry::fixture(), 3, 7)?;
     let mut latents = precision::fresh(&tile)?;
     precision::attach_tile(&mut tile, &latents, View::Fp32)?;

@@ -38,7 +38,12 @@ pub(super) fn run(config: &Config) -> Result<Value> {
     std::fs::create_dir_all(&config.out)?;
     let identity = config.identity()?;
     let (mut state, mut store) = open(config, &corpus, options, &identity)?;
+    store.set_paging(options.resident(), options.write_behind_tiles)?;
+    store.refuse_traces = options.memory_kind.is_records();
+    store.refuse_deep = options.deep_rows == 0;
     corpus.validate(&state.cursor)?;
+    // The contextual-row buffer is never checkpointed: a resume recomputes it (CONNECTED.md).
+    super::connected_context::refill(&mut state, &mut store, &corpus)?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -73,6 +78,20 @@ pub(super) fn run(config: &Config) -> Result<Value> {
         "from_scratch": !config.resume, "initial_anchors": initial_anchors, "readout_prior": READOUT_PRIOR,
         "memory_records": state.memory.records.len(), "predictor_fits": state.predictor.fits,
     });
+    log::add_waves(&mut report, &state, &Default::default());
+    report["memory_reach"] = state.reach.report(&Default::default(), options.memory_lag);
+    if options.replay.is_some() {
+        report["replay"] = state.replay.report();
+    }
+    if let Some(restart) = super::connected_restart::report(&state)? {
+        report["restart"] = restart;
+    }
+    if let Some(balance) = super::connected_balance::report(&state)? {
+        report["balance"] = balance;
+    }
+    if let Some(shared) = super::connected_sections::report(&state)? {
+        report["shared"] = shared;
+    }
     // Lifetime means in the report; log rows carry interval means.
     log::add_scale(&mut report, &state, &Default::default(), state.anchors);
     super::core_checkpoint::publish(
@@ -105,18 +124,18 @@ fn drive(
         if started.elapsed() >= Duration::from_secs(config.wall_seconds) {
             break "deadline";
         }
-        let at = Instant::now();
-        super::connected_step::step(state, store, corpus, options, config.rate, true)?;
+        let (at, before) = (Instant::now(), state.anchors);
+        super::connected_wave::step(state, store, corpus, options, config.rate, true)?;
         *training_seconds += at.elapsed().as_secs_f64();
         if state.anchors.is_multiple_of(config.checkpoint_every) {
             checkpoint(config, state, store, identity)?;
         }
         let eval = if state.anchors.is_multiple_of(config.eval_every) {
             Some(evaluate(config, state, store, corpus, log, false)?)
-        } else if super::connected_eval::retention_due(
-            state.anchors,
-            config.connected_eval.unwrap_or_default(),
-        ) {
+        } else if (before + 1..=state.anchors).any(|anchors| {
+            // A wave may pass a retention point; it is then probed at the wave's end.
+            super::connected_eval::retention_due(anchors, config.connected_eval.unwrap_or_default())
+        }) {
             Some(evaluate(config, state, store, corpus, log, true)?)
         } else {
             None
@@ -140,7 +159,9 @@ fn open(
         let loaded =
             connected_checkpoint::resume(&config.out, geometry, identity, options.workers)?
                 .context("connected resume requires a complete verifying checkpoint")?;
-        let state = State::restore(&loaded.payloads, geometry, config.seed)?;
+        let mut state = State::restore(&loaded.payloads, geometry, config.seed)?;
+        // Paging controls are not checkpointed state; the resuming config supplies them.
+        state.options = state.options.with_paging(&options);
         ensure!(
             state.anchors == loaded.anchors,
             "connected manifest/state anchor mismatch"

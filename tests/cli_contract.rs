@@ -14,7 +14,8 @@ fn train_and_complete_reject_bad_invocations_before_work() {
         &config,
         r#"{"schema":1,"out":"work/core-runs/../../elsewhere","data":{"kind":"drill","root":"datasets/retained-text-assay"},
             "seed":7,"rate":0.003,"anchors":1,"wall_seconds":60,"checkpoint_every":1,"eval_every":1,
-            "eval_cases":1,"resume":false}"#,
+            "eval_cases":1,"resume":false,"tiles":TILES}"#
+            .replace("TILES", &tiles().to_string()),
     )
     .expect("temporary config");
     let path = config.to_string_lossy().into_owned();
@@ -156,7 +157,7 @@ fn invalid_kernel_fails_train_before_any_checkpoint() {
     let config = root.join("run.json");
     let value = serde_json::json!({"schema": 1, "out": out, "data": {"kind": "drill", "root": data},
         "seed": 7, "rate": 0.003, "anchors": 1, "wall_seconds": 60, "checkpoint_every": 1,
-        "eval_every": 1, "eval_cases": 1, "resume": false});
+        "eval_every": 1, "eval_cases": 1, "resume": false, "tiles": tiles()});
     std::fs::write(&config, value.to_string()).expect("temporary config");
     let config = config.to_string_lossy().into_owned();
     let output = Command::new(env!("CARGO_BIN_EXE_hexweave"))
@@ -169,4 +170,13 @@ fn invalid_kernel_fails_train_before_any_checkpoint() {
     std::fs::remove_dir_all(&root).expect("remove temporary root");
     assert!(!output.status.success() && !checkpointed);
     assert!(String::from_utf8_lossy(&output.stderr).contains("HEXWEAVE_KERNEL"));
+}
+
+/// The compiled tile count, so fixtures pass the tile-count check under either build.
+fn tiles() -> usize {
+    if cfg!(feature = "tiles19") {
+        19
+    } else {
+        7
+    }
 }

@@ -32,27 +32,22 @@ type CuModuleLoadData = unsafe extern "system" fn(*mut *mut c_void, *const c_voi
 type CuModuleGetFunction =
     unsafe extern "system" fn(*mut *mut c_void, *mut c_void, *const u8) -> i32;
 type CuLaunchKernel = unsafe extern "system" fn(
-    *mut c_void,
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-    *mut c_void,
-    *mut *mut c_void,
-    *mut *mut c_void,
+    *mut c_void, u32, u32, u32, u32, u32, u32, u32, *mut c_void, *mut *mut c_void, *mut *mut c_void,
 ) -> i32;
+
+pub(super) const ATTN_SCRATCH_ELEMS: usize = 524_288;
 
 pub(super) struct CudaContext {
     pub device_name: String,
     pub total_vram_bytes: usize,
     ctx: *mut c_void,
     pub(super) fn_matvec: *mut c_void,
+    pub(super) fn_matvec_mxfp4: *mut c_void,
     fn_outer: *mut c_void,
+    pub(super) fn_attn_sum: *mut c_void,
     pub(super) scratch_a: u64,
     pub(super) scratch_b: u64,
+    pub(super) scratch_c: u64,
     cu_ctx_set: CuCtxSetCurrent,
     cu_sync: CuCtxSynchronize,
     cu_destroy: CuCtxDestroy,
@@ -114,9 +109,12 @@ impl CudaContext {
                 total_vram_bytes,
                 ctx,
                 fn_matvec: core::ptr::null_mut(),
+                fn_matvec_mxfp4: core::ptr::null_mut(),
                 fn_outer: core::ptr::null_mut(),
+                fn_attn_sum: core::ptr::null_mut(),
                 scratch_a: 0,
                 scratch_b: 0,
+                scratch_c: 0,
                 cu_ctx_set,
                 cu_sync,
                 cu_destroy,
@@ -128,26 +126,36 @@ impl CudaContext {
             };
             ensure!(
                 cu_mod_load(&mut ptx_mod, ptx::PTX_SOURCE.as_ptr().cast()) == 0
+                    && cu_mod_fn(&mut out.fn_matvec, ptx_mod, b"batched_matvec_f32\0".as_ptr()) == 0
                     && cu_mod_fn(
-                        &mut out.fn_matvec,
+                        &mut out.fn_matvec_mxfp4,
                         ptx_mod,
-                        b"batched_matvec_f32\0".as_ptr()
+                        b"batched_matvec_mxfp4_f32\0".as_ptr()
                     ) == 0
-                    && cu_mod_fn(&mut out.fn_outer, ptx_mod, b"batched_outer_f32\0".as_ptr()) == 0,
+                    && cu_mod_fn(&mut out.fn_outer, ptx_mod, b"batched_outer_f32\0".as_ptr()) == 0
+                    && cu_mod_fn(
+                        &mut out.fn_attn_sum,
+                        ptx_mod,
+                        b"attn_weighted_sum_f32\0".as_ptr()
+                    ) == 0,
                 "CUDA PTX module init failed"
             );
             out.scratch_a = out.alloc(262_144)?;
             out.scratch_b = out.alloc(262_144)?;
+            out.scratch_c = out.alloc(ATTN_SCRATCH_ELEMS)?;
             Ok(out)
         }
     }
 
     pub fn alloc(&self, count: usize) -> Result<u64> {
+        self.alloc_bytes(count.max(1) * core::mem::size_of::<f32>())
+    }
+
+    pub fn alloc_bytes(&self, bytes: usize) -> Result<u64> {
         unsafe {
             let mut dptr = 0u64;
-            let bytes = count.max(1) * core::mem::size_of::<f32>();
             ensure!(
-                (self.cu_ctx_set)(self.ctx) == 0 && (self.cu_alloc)(&mut dptr, bytes) == 0,
+                (self.cu_ctx_set)(self.ctx) == 0 && (self.cu_alloc)(&mut dptr, bytes.max(1)) == 0,
                 "cuMemAlloc_v2 failed"
             );
             Ok(dptr)
@@ -171,6 +179,20 @@ impl CudaContext {
             ensure!(
                 (self.cu_ctx_set)(self.ctx) == 0
                     && (self.cu_htod)(dst, src.as_ptr().cast(), core::mem::size_of_val(src)) == 0,
+                "cuMemcpyHtoD failed"
+            );
+            Ok(())
+        }
+    }
+
+    pub fn copy_htod_bytes(&self, dst: u64, src: &[u8]) -> Result<()> {
+        if src.is_empty() {
+            return Ok(());
+        }
+        unsafe {
+            ensure!(
+                (self.cu_ctx_set)(self.ctx) == 0
+                    && (self.cu_htod)(dst, src.as_ptr().cast(), src.len()) == 0,
                 "cuMemcpyHtoD failed"
             );
             Ok(())
@@ -222,6 +244,37 @@ impl CudaContext {
         Ok(())
     }
 
+    pub(super) fn launch_8(
+        &self,
+        func: *mut c_void,
+        threads: u32,
+        mut ptrs: (u64, u64, u64, u64),
+        mut dims: (u32, u32, u32),
+        mut scale: f32,
+    ) -> Result<()> {
+        let mut params: [*mut c_void; 8] = [
+            (&mut ptrs.0 as *mut u64).cast(),
+            (&mut ptrs.1 as *mut u64).cast(),
+            (&mut ptrs.2 as *mut u64).cast(),
+            (&mut ptrs.3 as *mut u64).cast(),
+            (&mut dims.0 as *mut u32).cast(),
+            (&mut dims.1 as *mut u32).cast(),
+            (&mut dims.2 as *mut u32).cast(),
+            (&mut scale as *mut f32).cast(),
+        ];
+        let grid = threads.div_ceil(256).max(1);
+        let (s, e) = (core::ptr::null_mut(), core::ptr::null_mut());
+        unsafe {
+            ensure!(
+                (self.cu_ctx_set)(self.ctx) == 0
+                    && (self.cu_launch)(func, grid, 1, 1, 256, 1, 1, 0, s, params.as_mut_ptr(), e)
+                        == 0,
+                "cuLaunchKernel failed"
+            );
+        }
+        Ok(())
+    }
+
     /// Launches `batched_matvec_f32` (`Y[b, r] = scale * sum_c X[b, c] * W[r, c]`) on a resident VRAM matrix.
     pub fn batched_matvec_resident(
         &self,
@@ -242,6 +295,30 @@ impl CudaContext {
             (r as u32, c as u32, b as u32),
         );
         self.launch_7(self.fn_matvec, (b * r) as u32, ptrs, dims, scale)?;
+        let mut out = vec![0.0f32; b * r];
+        self.copy_dtoh(&mut out, self.scratch_b)?;
+        Ok(out)
+    }
+
+    /// Launches `batched_matvec_mxfp4_f32` on a resident packed MXFP4 matrix and exponent table.
+    pub fn batched_matvec_mxfp4_resident(
+        &self,
+        packed_w: u64,
+        exps: u64,
+        shape: (usize, usize),
+        inputs: &[f32],
+        b: usize,
+        scale: f32,
+    ) -> Result<Vec<f32>> {
+        let (r, c) = shape;
+        ensure!(
+            inputs.len() == b * c && b * c <= 262_144 && b * r <= 262_144,
+            "invalid mxfp4 matvec batch or scratch bound"
+        );
+        self.copy_htod(self.scratch_a, inputs)?;
+        let ptrs = (packed_w, exps, self.scratch_a, self.scratch_b);
+        let dims = (r as u32, c as u32, b as u32);
+        self.launch_8(self.fn_matvec_mxfp4, (b * r) as u32, ptrs, dims, scale)?;
         let mut out = vec![0.0f32; b * r];
         self.copy_dtoh(&mut out, self.scratch_b)?;
         Ok(out)
@@ -270,6 +347,41 @@ impl CudaContext {
         );
         self.launch_7(self.fn_outer, (r * c) as u32, ptrs, dims, scale)
     }
+
+    /// Uploads `memory` to `scratch_c` and computes per-head prefix scores `S[h, pos] = M[pos] · V[h]`.
+    pub fn attn_prefix_scores(
+        &self, memory: &[f32], score_vectors: &[f32], length: usize, d: usize, heads: usize,
+    ) -> Result<Vec<f32>> {
+        ensure!(
+            memory.len() == length * d && memory.len() <= ATTN_SCRATCH_ELEMS
+                && score_vectors.len() == heads * d && heads * d <= 262_144 && heads * length <= 262_144,
+            "invalid attention score shape or scratch bound"
+        );
+        self.copy_htod(self.scratch_c, memory)?;
+        self.copy_htod(self.scratch_a, score_vectors)?;
+        let (ptrs, dims) = ((self.scratch_c, self.scratch_a, self.scratch_b), (length as u32, d as u32, heads as u32));
+        self.launch_7(self.fn_matvec, (heads * length) as u32, ptrs, dims, 1.0)?;
+        let mut out = vec![0.0f32; heads * length];
+        self.copy_dtoh(&mut out, self.scratch_b)?;
+        Ok(out)
+    }
+
+    /// Computes per-head weighted summaries `sum_pos P[h, pos] * M[pos]` (uploads `memory` if `Some`).
+    pub fn attn_weighted_summaries(
+        &self, memory: Option<&[f32]>, probs: &[f32], length: usize, d: usize, heads: usize,
+    ) -> Result<Vec<f32>> {
+        if let Some(mem) = memory {
+            ensure!(mem.len() == length * d && mem.len() <= ATTN_SCRATCH_ELEMS, "invalid memory bound");
+            self.copy_htod(self.scratch_c, mem)?;
+        }
+        ensure!(probs.len() == heads * length && heads * length <= 262_144 && heads * d <= 262_144, "invalid summary bound");
+        self.copy_htod(self.scratch_a, probs)?;
+        let (ptrs, dims) = ((self.scratch_c, self.scratch_a, self.scratch_b), (length as u32, d as u32, heads as u32));
+        self.launch_7(self.fn_attn_sum, (heads * d) as u32, ptrs, dims, 1.0)?;
+        let mut out = vec![0.0f32; heads * d];
+        self.copy_dtoh(&mut out, self.scratch_b)?;
+        Ok(out)
+    }
 }
 
 impl Drop for CudaContext {
@@ -280,6 +392,7 @@ impl Drop for CudaContext {
                 let _ = (self.cu_sync)();
                 self.free(self.scratch_a);
                 self.free(self.scratch_b);
+                self.free(self.scratch_c);
                 let _ = (self.cu_destroy)(self.ctx);
             }
         }

@@ -11,12 +11,20 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
+#[path = "connected_context_contracts.rs"]
+mod context_contracts;
+#[cfg(test)]
 #[path = "connected_eval_contracts.rs"]
 mod contracts;
+#[cfg(test)]
+#[path = "connected_context_gate_contracts.rs"]
+mod gate_contracts;
 #[path = "connected_eval_probe.rs"]
 mod probe;
+#[path = "connected_eval_reach.rs"]
+mod reach;
 #[path = "connected_eval_replay.rs"]
-mod replay;
+pub(super) mod replay;
 
 const PROMPTS: [&str; 4] = [
     "Once upon a time",
@@ -139,6 +147,18 @@ fn measure(
         [0.60, 0.25, 0.15]
     };
     let dev = probe::score(state, store, &heldout, corpus.window, &budget(fractions[0]))?;
+    // The read-free score gets whatever the same cumulative deadline leaves; see its `partial`.
+    let shared = if state.sections.is_some() && !retention_only {
+        let window = corpus.window;
+        let without =
+            probe::score_with(state, store, &heldout, window, &budget(fractions[0]), false)?;
+        Some(json!({"heldout_without_shared": without["bits_per_byte"],
+            "heldout_without_shared_partial": without["partial"],
+            "tile_similarity": probe::similarity(state, store, &heldout, window)?,
+            "tile_similarity_positions": probe::SIMILARITY_POSITIONS}))
+    } else {
+        None
+    };
     let retention_fraction = fractions[0] + fractions[1];
     let retention = probe::score(
         state,
@@ -161,7 +181,7 @@ fn measure(
         )?
     };
     let requested_samples = if retention_only { 0 } else { cases };
-    Ok(json!({
+    let mut result = json!({
         "schema": 2, "kind": if retention_only { "first_exposure_retention" } else { "full" },
         "dev_nll_per_byte": dev["nll_per_byte"], "dev_bits_per_byte": dev["bits_per_byte"],
         "heldout_targets": dev["scored_targets"], "heldout": dev, "retention": retention,
@@ -173,9 +193,13 @@ fn measure(
         "measurement_options": options, "heldout_requested_spans": heldout.len(), "span_bytes": SPAN_BYTES,
         "elapsed_seconds": whole.started.elapsed().as_secs_f64(),
         "budget_fractions": fractions,
-        "memory_policy": "isolated-observe-then-frozen-local-lanes-v1",
+        "memory_policy": if probe::tile_major(state) { replay::TILE_MEMORY_POLICY } else { "isolated-observe-then-frozen-local-lanes-v1" },
         "forward": store.precision, "weights_and_predictor_frozen": true,
-    }))
+    });
+    if let Some(shared) = shared {
+        result["shared"] = shared;
+    }
+    Ok(result)
 }
 
 /// Nucleus-sampled story continuations after a full held-out window (AGENTS.md §Generation).
@@ -209,6 +233,37 @@ fn samples(
         samples.push(replay.generate(context, prompt, window, limit, budget, decode)?);
     }
     Ok(samples)
+}
+
+/// Test probe: frozen-replay history inputs at `bytes` after scoring `observed` pairs.
+#[cfg(test)]
+pub(super) fn frozen_histories(
+    state: &State,
+    store: &mut Store,
+    observed: &[(&[u8], u8)],
+    bytes: &[u8],
+) -> Result<Vec<Vec<f32>>> {
+    replay::Replay::new(state, store)?.histories(observed, bytes)
+}
+
+/// Held-out loss by retained context length within a deadline; see CONNECTED.md §Context reach.
+pub(super) fn context_reach(
+    state: &State,
+    store: &mut Store,
+    corpus: &Corpus,
+    spans: usize,
+    window: usize,
+    until: Duration,
+) -> Result<Value> {
+    let budget = Budget {
+        started: Instant::now(),
+        until,
+        out: None,
+    };
+    let probes = probe::heldout(corpus, spans);
+    let standard = probe::score(state, store, &probes, window, &budget)?;
+    let standard = standard["bits_per_byte"].as_f64();
+    reach::measure(state, store, &probes, window, &budget, standard)
 }
 
 /// Frozen-weight generation of `prompt` after `context` within a deadline.

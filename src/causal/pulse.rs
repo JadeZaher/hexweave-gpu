@@ -87,8 +87,7 @@ pub(super) fn backward(
         &cache.features,
         context_scale,
     )?;
-    let mut input = tile.transpose(U, &latent_adjoint, context_scale)?;
-    // Historical corrections are observations: no gradient flows into earlier anchors.
-    input.truncate(d);
-    Ok(input)
+    // `[0..d]` is the state adjoint, `[d..2d]` the history adjoint (trace gates use it; no
+    // gradient flows into earlier anchors' records).
+    tile.transpose(U, &latent_adjoint, context_scale)
 }

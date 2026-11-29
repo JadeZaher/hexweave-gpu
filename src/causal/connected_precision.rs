@@ -13,6 +13,7 @@ pub(super) enum Precision {
     #[default]
     Ternary,
     Fp32,
+    Fp4,
 }
 
 impl Precision {
@@ -20,10 +21,23 @@ impl Precision {
         *self == Self::Ternary
     }
 
+    pub fn uses_float_forward(self) -> bool {
+        matches!(self, Self::Fp32 | Self::Fp4)
+    }
+
+    pub fn forward_view(self) -> View {
+        match self {
+            Self::Fp32 => View::Fp32,
+            Self::Fp4 => View::Fp4,
+            Self::Ternary => View::Ternary,
+        }
+    }
+
     pub fn protocol(self) -> &'static str {
         match self {
             Self::Ternary => "causal-connected-v5",
             Self::Fp32 => "causal-connected-fp32-v5",
+            Self::Fp4 => "causal-connected-fp4-v5",
         }
     }
 
@@ -32,6 +46,7 @@ impl Precision {
         match value {
             "causal-connected-v5" => Ok(Self::Ternary),
             "causal-connected-fp32-v5" => Ok(Self::Fp32),
+            "causal-connected-fp4-v5" => Ok(Self::Fp4),
             _ => anyhow::bail!("unknown connected precision protocol"),
         }
     }
@@ -44,12 +59,15 @@ pub(super) enum View {
     Fp32,
     Int8,
     Ternary,
+    Fp4,
 }
 
+#[derive(Clone)]
 pub(super) struct Weights {
     pub version: u64,
     pub mode: View,
     pub matrices: Vec<Vec<f32>>,
+    pub packed: Option<Vec<(Vec<u8>, Vec<i8>)>>,
 }
 
 impl Weights {
@@ -61,7 +79,11 @@ impl Weights {
     }
 
     pub fn bytes(&self) -> usize {
-        self.matrices.iter().map(|matrix| matrix.len() * 4).sum()
+        if let Some(ref packed) = self.packed {
+            packed.iter().map(|(b, e)| b.len() + e.len()).sum()
+        } else {
+            self.matrices.iter().map(|matrix| matrix.len() * 4).sum()
+        }
     }
 }
 
@@ -71,6 +93,9 @@ pub(super) fn rounded(values: &[f32], mode: View) -> Result<Vec<f32>> {
     ensure!(!values.is_empty(), "empty continuous matrix");
     if mode == View::Fp32 {
         return Ok(values.to_vec());
+    }
+    if mode == View::Fp4 {
+        return super::mxfp4::quantize_block32_hadamard(values, 0x4D58_4650_3400_0001);
     }
     let scale = scale(values, mode);
     if scale == 0.0 {
@@ -91,6 +116,7 @@ pub(super) fn scale(values: &[f32], mode: View) -> f32 {
         View::Ternary => {
             (values.iter().map(|v| f64::from(v.abs())).sum::<f64>() / values.len() as f64) as f32
         }
+        View::Fp4 => super::mxfp4::block_scale(values).1,
         View::Fp32 => 1.0,
     }
 }
@@ -135,14 +161,27 @@ pub(super) fn validate_masters(tile: &Tile, values: &Latents) -> Result<()> {
 pub(super) fn attach_tile(tile: &mut Tile, values: &Latents, mode: View) -> Result<()> {
     validate_masters(tile, values)?;
     tile.weights = None;
-    let matrices = values[..MATRIX_COUNT]
-        .iter()
-        .map(|(_, latent)| rounded(&latent.weights, mode))
-        .collect::<Result<_>>()?;
+    let (matrices, packed) = if mode == View::Fp4 {
+        let mut mats = Vec::with_capacity(MATRIX_COUNT);
+        let mut pks = Vec::with_capacity(MATRIX_COUNT);
+        for (_, latent) in &values[..MATRIX_COUNT] {
+            let (deq, p, e) = super::mxfp4::quantize_and_pack_hadamard(&latent.weights)?;
+            mats.push(deq);
+            pks.push((p, e));
+        }
+        (mats, Some(pks))
+    } else {
+        let mats: Vec<Vec<f32>> = values[..MATRIX_COUNT]
+            .iter()
+            .map(|(_, latent)| rounded(&latent.weights, mode))
+            .collect::<Result<_>>()?;
+        (mats, None)
+    };
     tile.weights = Some(Weights {
         version: tile.version,
         mode,
         matrices,
+        packed,
     });
     Ok(())
 }
@@ -150,10 +189,17 @@ pub(super) fn attach_tile(tile: &mut Tile, values: &Latents, mode: View) -> Resu
 pub(super) fn attach_shared(shared: &mut Shared, latent: &Latent, mode: View) -> Result<()> {
     super::connected_adam::validate(latent, shared.embedding.len())?;
     shared.weights = None;
+    let (matrices, packed) = if mode == View::Fp4 {
+        let (deq, p, e) = super::mxfp4::quantize_and_pack_hadamard(&latent.weights)?;
+        (vec![deq], Some(vec![(p, e)]))
+    } else {
+        (vec![rounded(&latent.weights, mode)?], None)
+    };
     shared.weights = Some(Weights {
         version: shared.version,
         mode,
-        matrices: vec![rounded(&latent.weights, mode)?],
+        matrices,
+        packed,
     });
     Ok(())
 }

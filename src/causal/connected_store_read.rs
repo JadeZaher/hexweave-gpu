@@ -1,7 +1,9 @@
 //! Bounded verification of one connected tile bundle; see AGENTS.md.
 
 use super::connected_store::TileMeta;
-use super::connected_store_codec::{cap, latent_length, packed_length, MAGIC};
+use super::connected_store_codec::{
+    cap, latent_length, packed_length, DEEP_MAGIC, MAGIC, TRACE_MAGIC,
+};
 use super::geometry::{Geometry, MATRIX_COUNT};
 use super::state_codec::decode_tile;
 use super::tile::Tile;
@@ -12,8 +14,8 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-struct Reader {
-    file: BufReader<std::io::Take<File>>,
+struct Reader<R> {
+    file: R,
     hash: Sha256,
     remaining: u64,
 }
@@ -25,7 +27,7 @@ pub(super) struct Bundle {
     pub bytes: u64,
 }
 
-impl Reader {
+impl<R: Read> Reader<R> {
     fn bytes(&mut self, bytes: &mut [u8]) -> Result<()> {
         ensure!(
             bytes.len() as u64 <= self.remaining,
@@ -69,14 +71,48 @@ pub(super) fn load(path: &Path, geometry: Geometry, id: usize, meta: &TileMeta) 
     let length = file.metadata()?.len();
     let limit = cap(geometry, id)?;
     ensure!(length <= limit, "connected tile exceeds payload bound");
+    decode(
+        BufReader::new(file.take(limit + 1)),
+        length,
+        geometry,
+        id,
+        meta,
+    )
+}
+
+/// Verifies and decodes write-behind bytes held in RAM exactly as a disk bundle.
+pub(super) fn load_bytes(
+    bytes: &[u8],
+    geometry: Geometry,
+    id: usize,
+    meta: &TileMeta,
+) -> Result<Bundle> {
+    geometry.validate()?;
+    ensure!(
+        bytes.len() as u64 <= cap(geometry, id)?,
+        "connected tile exceeds payload bound"
+    );
+    decode(bytes, bytes.len() as u64, geometry, id, meta)
+}
+
+fn decode(
+    file: impl Read,
+    length: u64,
+    geometry: Geometry,
+    id: usize,
+    meta: &TileMeta,
+) -> Result<Bundle> {
     let mut reader = Reader {
-        file: BufReader::new(file.take(limit + 1)),
+        file,
         hash: Sha256::new(),
         remaining: length,
     };
     let mut magic = [0; 8];
     reader.bytes(&mut magic)?;
-    ensure!(&magic == MAGIC, "connected tile magic mismatch");
+    ensure!(
+        &magic == MAGIC || &magic == TRACE_MAGIC || &magic == DEEP_MAGIC,
+        "connected tile magic mismatch"
+    );
     let packed_length = packed_length(geometry, id)?;
     ensure!(
         reader.number()? == packed_length as u64,
@@ -84,10 +120,23 @@ pub(super) fn load(path: &Path, geometry: Geometry, id: usize, meta: &TileMeta) 
     );
     let mut packed = vec![0; packed_length];
     reader.bytes(&mut packed)?;
-    let tile = decode_tile(&packed, geometry, id, meta.version)?;
+    let mut tile = decode_tile(&packed, geometry, id, meta.version)?;
     drop(packed);
     let values = read_latents(&mut reader, geometry, id)?;
     let last_direction = read_directions(&mut reader, geometry.tile_coefficients(id)?)?;
+    let flags = if &magic == DEEP_MAGIC {
+        let flags = reader.number()?;
+        ensure!(flags == 2 || flags == 3, "connected tile flags mismatch");
+        flags
+    } else {
+        u64::from(&magic == TRACE_MAGIC)
+    };
+    if flags & 1 == 1 {
+        tile.traces = Some(Box::new(read_traces(&mut reader, geometry.width)?));
+    }
+    if flags & 2 == 2 {
+        tile.deep = Some(Box::new(read_deep(&mut reader, geometry.width)?));
+    }
     ensure!(reader.remaining == 0, "trailing connected tile bytes");
     let mut trailing = [0];
     ensure!(
@@ -115,7 +164,23 @@ pub(super) fn load(path: &Path, geometry: Geometry, id: usize, meta: &TileMeta) 
     })
 }
 
-fn read_directions(reader: &mut Reader, length: usize) -> Result<Vec<i8>> {
+/// A deep-row gate: width, gate, type vector, moments and step, refused on any mismatch.
+fn read_deep(reader: &mut Reader<impl Read>, width: usize) -> Result<super::connected_deep::Gate> {
+    ensure!(
+        reader.number()? == width as u64,
+        "deep-row gate width mismatch"
+    );
+    let mut gate = super::connected_deep::Gate::new(width);
+    let values = reader.floats(1 + width + 2 * (width + 1))?;
+    gate.gate = values[0];
+    gate.kind.copy_from_slice(&values[1..=width]);
+    gate.moments.copy_from_slice(&values[width + 1..]);
+    gate.step = reader.number()?;
+    gate.validate(width)?;
+    Ok(gate)
+}
+
+fn read_directions(reader: &mut Reader<impl Read>, length: usize) -> Result<Vec<i8>> {
     ensure!(
         reader.number()? == length as u64,
         "trit direction history shape mismatch"
@@ -134,7 +199,7 @@ fn read_directions(reader: &mut Reader, length: usize) -> Result<Vec<i8>> {
     Ok(values)
 }
 
-fn read_latents(reader: &mut Reader, geometry: Geometry, id: usize) -> Result<Latents> {
+fn read_latents(reader: &mut Reader<impl Read>, geometry: Geometry, id: usize) -> Result<Latents> {
     let count = reader.number()?;
     ensure!(
         count <= (MATRIX_COUNT + 1) as u64,
@@ -172,4 +237,32 @@ fn read_latents(reader: &mut Reader, geometry: Geometry, id: usize) -> Result<La
         values.push(((id, matrix), latent));
     }
     Ok(values)
+}
+
+/// Trace memory written by `connected_store_codec::encode_traces`, refused on any mismatch.
+fn read_traces(
+    reader: &mut Reader<impl Read>,
+    width: usize,
+) -> Result<super::connected_trace::Traces> {
+    use super::connected_trace::{Traces, COUNT};
+    ensure!(
+        reader.number()? == width as u64 && reader.number()? == COUNT as u64,
+        "connected trace shape mismatch"
+    );
+    let mut traces = Traces::new(width);
+    for matrix in &mut traces.matrices {
+        *matrix = reader.floats(width * width)?;
+    }
+    traces.key_mean = reader.floats(width)?;
+    traces.content_mean = reader.floats(width)?;
+    traces.credit_mean = reader.floats(width)?;
+    let seeded = reader.number()?;
+    ensure!(seeded < 4, "connected trace seed flags");
+    traces.seeded = [seeded & 1 == 1, seeded & 2 == 2];
+    let gates = reader.floats(3 * COUNT)?;
+    traces.gates.copy_from_slice(&gates[..COUNT]);
+    traces.moments.copy_from_slice(&gates[COUNT..]);
+    traces.gate_step = reader.number()?;
+    traces.validate(width)?;
+    Ok(traces)
 }

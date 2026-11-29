@@ -70,6 +70,15 @@ def lock(out: Path) -> Path:
     return path
 
 
+def source_binary() -> Path:
+    """The executable a fresh run pins: HEXWEAVE_BINARY (a worktree build) or the main release build."""
+    chosen = os.environ.get("HEXWEAVE_BINARY")
+    path = Path(chosen) if chosen else ROOT / "work/target/release/hexweave.exe"
+    if not path.is_file():
+        raise SystemExit(f"binary {path} does not exist")
+    return path
+
+
 def prepare(config: dict, out: Path, clear_stop: bool, preserve_stop: bool = False) -> Path:
     """Refuse unsafe launches, then pin the binary and set aside a stale STOP and report."""
     checkpoints, binary, stop = out / "checkpoints", out / "bin" / "hexweave.exe", out / "STOP"
@@ -88,7 +97,7 @@ def prepare(config: dict, out: Path, clear_stop: bool, preserve_stop: bool = Fal
         binary.parent.mkdir(parents=True, exist_ok=True)
         partial = binary.with_name(f"{binary.name}.partial-{os.getpid()}")
         try:
-            shutil.copy2(ROOT / "work/target/release/hexweave.exe", partial)
+            shutil.copy2(source_binary(), partial)
             os.replace(partial, binary)
         finally:
             partial.unlink(missing_ok=True)

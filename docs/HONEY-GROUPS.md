@@ -1,0 +1,1090 @@
+# HONEY groups: wedge groups, cooling swap and tiered memory (draft v0.2)
+
+Status: DESIGN DRAFT, 2026-11-27. v0.1 was rejected by adversarial review and
+revised; the review record is section 6. No source code has been changed for it. Nothing here is implemented or measured unless a
+line says "measured". Goal set by the owner: a competitive language model, not a
+paper. This is the grouped design the sibling `honey` repository was reaching for;
+it is specified here because the training machinery lives in this repository.
+
+## 1. Measured facts the design rests on
+
+From a read-only trace of `src/causal/` and the live run
+`work/core-runs/connected-mxfp4-25h-4k-logspans-lr001-19t-s7-20261127` (957,024 anchors):
+
+1. One scored byte per anchor: `shared.rs:180` takes one `target: u8`
+   (`core_corpus.rs:264`, the byte after the window). 957k anchors = 957k predictions.
+2. Credit is exact along the route (`credit_mode: anchor_exact`, `CONNECTED.md:494`);
+   a route starts at `START_TILE` 9 and has at most 4 frames (`connected_anchor.rs:103,105`).
+3. Under the Lambert law each tile has a `plasticity` dial `W(e * drift / bar)`, capped
+   at 4, floored at `restart.floor` when applied (`connected_plasticity.rs:13-33`,
+   `connected_restart.rs:134-154`). Drift is input-distribution distance, not loss.
+4. Measured: no tile has cooled. Across the run, per-tile `plasticity` min / median / max
+   stayed near 1.4 / 1.8 / 2.4; median `distance` 0.08 against `bar` 0.02; zero tiles at
+   the 0.25 floor at any logged row.
+5. Measured: traffic is concentrated. Latest interval `anchor_visits` per tile:
+   `[1,13,11,9,26,56,6,32,156,199,12,3,84,46,8,1,20,7,0]`. Tiles 9 and 8 take 51% of
+   visits; seven tiles take 8 or fewer.
+6. Measured: shared memory is a one-anchor cache. `memory_reach`: `mean_lag 1.0`,
+   `records_per_read 3.59`, with `memory_records 32`. The read is a fixed weighted mean
+   of `correction` vectors with no learned parameters (`connected_retrieval.rs:101-113`).
+7. Tile updates already skip a tile with no gradient (`connected_lane_apply.rs:102`);
+   the forward pass is read-only (`connected_anchor.rs:107-109`). Route heads update on
+   a separate path (`connected_lane_apply.rs:53-67`).
+8. Packed MXFP4 trains at about 25–32 anchors/s against 46–49 for FP32; the gap is CPU
+   requantization after tile commits (session record, 2026-11-27).
+9. `TILES` is a compile-time constant; pools must be subsets of the 19.
+
+External evidence (see `hexweave/.omc/research/*-20261127.md`): block-local training
+gaps grow with the number of separately credited blocks; whitespace chunk boundaries
+match learned ones on English (H-Net Table 2); every published hierarchy compresses
+after a contextual encoder. No published work rotates or freezes blocks by a drift
+signal; that part is untested anywhere.
+
+## 2. Design
+
+### 2.1 Wedge groups (geometry)
+The radius-2 hexagon is the centre tile, 6 inner tiles and 12 outer tiles. A wedge is
+one inner tile plus its outer corner tile and the next outer edge tile clockwise:
+6 wedges of 3 tiles, plus the centre, is 19. Membership is computed from axial
+coordinates in `geometry.rs`, never from literal ids. With `count` groups, wedge `w`
+belongs to group `w mod count`; `count = 2` gives two interleaved groups of 9.
+The centre tile belongs to no group and is always active.
+
+### 2.2 Tile states and the cooling swap (statistics)
+Each grouped tile is `Active` or `Frozen`.
+- Frozen: runs forward and backward (adjoints still flow), takes no `Mode::Local` step
+  and no `Mode::RouteOnly` step, is not requantized, keeps its restart bookkeeping
+  running. Its memory records stop ageing by revision.
+- `plasticity` is NOT the freeze signal (review B1): the dial and its reference update
+  only on visits (`connected_plasticity.rs:23-31`), so a busy tile reads cool and a
+  neglected tile reads hot. Ranking by it would freeze the hubs.
+- Rule: every `period` anchors, within each group, among tiles the balance estimate
+  has seen at least 256 times, freeze the `frozen` tiles with the highest
+  `settled = (advantage_unvisited - advantage_visited) / gradient_norm_ema`
+  (`connected_balance.rs:105-106`, `connected_tile_signal.rs:75`): a tile that lowers
+  loss when visited and has a small gradient per step. A tile with zero or negative
+  advantage never freezes. This requires `connected.balance` to be on.
+- Before this rule is coded, the Q2 pilot's logs must show that `settled` separates
+  tiles by more than its own interval-to-interval noise. If it does not, the rule is
+  redesigned, not shipped.
+- Dwell: a tile stays Frozen for at least 4 periods; it thaws when it leaves the top
+  `frozen` by `settled` after its dwell.
+- Each group always keeps at least 3 Active tiles.
+- Required decisions (review M1, M2), fixed here:
+  - A frozen tile's wave gradient queue is drained and discarded every wave
+    (`connected_lane_apply.rs:102,122`, `gpu_live.rs:268-272`), never left populated.
+  - A frozen tile's revision does not advance (`connected_store.rs:237-241`), so its
+    gain is pinned to 1.0 while frozen (`connected_gain.rs:100-108`) and its memory
+    records are excluded from retrieval until stage 2 defines long-lived records.
+  - The freeze applies to the Local step, the RouteOnly step
+    (`connected_lane_apply.rs:233-242`) and `update_tile` (`:148`).
+
+### 2.3 Exposure rotation (pilot arm, addresses fact 5)
+No hard route mask (review M3: masking training routes but not evaluation routes
+trains and evaluates on different distributions). Exposure uses the existing
+`connected.balance` machinery instead: `rate` raises the step size of rarely visited
+tiles and `route` adds a bounded logit bonus toward them on training routes only
+(`connected_balance.rs:190-221`). Group rotation, when added, is an extra additive
+term inside that bonus toward the group whose turn it is. The balance options alone
+are pilot Q2 and need no code.
+
+### 2.4 Tiered memory (stage 2, not in the first pilots)
+One memory region per group plus the global region. Group regions hold records from
+that group's tiles with a longer lag and capacity; records written by Frozen tiles are
+long-lived (stable keys), records from Active tiles are short-lived. Ring distance
+(centre, inner, outer) orders the tiers: the centre reads bytes, inner tiles read and
+write word-boundary summaries pooled after the centre pass, outer tiles read phrase
+summaries. Needs `Vec<Memory>` and a checkpoint format change
+(`connected_state.rs:175,227,278`).
+
+### 2.5 MXFP4 (expressivity and speed)
+All pilots run `precision: fp4` with an FP32 twin. A Frozen tile needs only its packed
+4-bit view; the FP32 master and Adam moments are untouched while frozen. Expected,
+unmeasured: fewer requantizations per wave, so the MXFP4 speed gap narrows with the
+frozen fraction.
+
+### 2.6 Out of scope for v0, recorded so they are not lost
+- Scoring several consecutive bytes per window (fact 1). Likely the largest single
+  lever; independent of grouping.
+- Word-boundary context encoding replacing `log_spans` raw-embedding pooling.
+- Run-time tile count above 19.
+- Possible bug to confirm: under waves the window-curriculum rate scale is not applied
+  (`connected_wave.rs` vs `connected_step.rs:62`).
+
+## 3. Config and identity
+`connected.groups` (absent = off, bit-identical to today; part of run identity when
+present; `default` + `skip_serializing_if` so existing checkpoints load):
+`{ "kind": "wedge", "count": 2, "period": 4096, "frozen": 2, "dwell": 4 }`,
+placed under `connected.balance` (advocate: `connected_balance.rs:22,97`), which it requires.
+Admission: requires `credit_mode: anchor_exact`, `restart.law: lambert`,
+`restart.signal: tile`; `count` in {1, 2, 3, 6}; `frozen` leaves at least 3 Active per
+group; `period` a multiple of `anchor_batch`.
+State: per-tile `frozen: bool`, `freezes`, `thaws`, `skipped_steps`; logged per tile with
+per-group Active counts.
+
+## 4. Pilots
+
+### 4.1 Config-only pilots (queued 2026-11-27, no code change)
+Same binary as the 25 h run (sha256 `cd947150755f5e11…`, restored to
+`work/target/release/`). 1 hour wall each, `precision: fp4`, the 2026-11-27 A/B config.
+Queued by `work/pilot-queue/queue.py`, which waits for the 25 h run to release the GPU
+and then runs them one at a time through `scripts/core_owner.py`. Create
+`work/pilot-queue/STOP` to cancel.
+
+| Order | Pilot | Change | Question |
+|---|---|---|---|
+| 1 | `honey-q0-control-s7` | none | control |
+| 2 | `honey-q2-balance-s7` | `balance: {rate 0.5, route 1.0}` | does balancing traffic help; does `settled` carry signal |
+| 3 | `honey-q1-control-s8` | seed 8 | seed-to-seed noise band |
+| 4 | `honey-q3-batch128-s7` | `anchor_batch 128` | does anchors/s scale with wave size |
+
+Reading the results (review B3): one seed and one hour cannot support "better". Q0
+against Q1 gives the noise band; compare arms on the mean of the last three
+evaluations at matched anchors; a difference inside the Q0–Q1 gap is no result.
+Q3 changes updates per anchor, so only its anchors/s is interpretable.
+
+### 4.2 Code pilots (not started; gated on 4.1)
+1. Profile where MXFP4 wave time goes (review B2) before claiming any speed benefit.
+2. Confirm or refute the wave curriculum-rate gap (section 2.6).
+3. Freeze mask with the `settled` rule (2.2), only if Q2 shows the statistic separates
+   tiles; two seeds against control.
+4. Group memory, staged: tag records by writer state and prefer evicting Active-tile
+   records (no format change); then per-group lag and capacity as index ranges of the
+   one store; then `Vec<Memory>` (format change).
+
+## 5. Known risks
+- Freezing by input drift can freeze a tile that is stable but wrong (fact 3).
+- With 1-hour pilots (about 110k–130k anchors) and `period 4096`, there are about 30
+  swap decisions; effects may be too small to see.
+- Frozen tiles stop bumping `revision`, which `Gain::value_at` and memory eligibility
+  key on (`connected_gain.rs:100-108`, `connected_retrieval.rs:152-154`).
+- The working tree has uncommitted changes from the 2026-11-27 session; new work must
+  not be entangled with them.
+
+## 6. Review record (2026-11-27)
+Adversarial review (separate context, told to refute): REJECT v0.1. Advocate review
+(separate context): viable if cut to a per-tile settled mask chosen by advantage and
+built on `connected.balance`. Both agreed on the points marked *.
+- B1* `plasticity` ranks by traffic, not by being settled. Fixed in 2.2.
+- B2 No mechanism for better bits/byte; speed claim unproven (requantization site not
+  found in `connected_store.rs:230`). Open: 4.2 item 1. Hypothesised mechanisms
+  (advocate): lower variance of the route REINFORCE signal against fixed downstream
+  tiles (`connected_lane_apply.rs:210`); frozen tiles as a stable feature bank.
+- B3* One-seed 1-hour pilots sit inside the noise. Fixed in 4.1.
+- M1 Wave gradient queue left populated on a skipped step. Fixed in 2.2.
+- M2* Frozen tiles stop ageing (gain, memory). Fixed in 2.2.
+- M3 Route mask train/eval mismatch. Replaced in 2.3.
+- M4 Wedges. Partition VERIFIED 2026-11-28 against `topology.rs:22-28` (same loop,
+  recomputed): the six wedges as (inner, corner, edge) tile ids are
+  `[14,18,17] [13,16,12] [8,7,3] [4,0,1] [5,2,6] [10,11,15]`; they cover the 18
+  non-centre tiles exactly once, and each wedge's three tiles are mutually adjacent.
+  Functional meaning is still OPEN: an outer edge tile is adjacent to two inner tiles,
+  so "clockwise" is an arbitrary tie-break (tile 12 is in wedge 1 but is also one hop
+  from tile 8). Measured in one log interval, wedge visit totals are
+  197 / 150 / 73 / 40 / 16 / 15, a 13x spread; the two interleaved groups total 285
+  and 206. To settle: compare wedges against groups derived from route co-visit counts
+  in the Q0 logs.
+- Priority*: both reviews put raising the training signal per second ahead of
+  freezing. Scoring more bytes per window means more anchors in this single-query
+  design, so the practical lever is anchors/s (Q3, and 4.2 item 1).
+
+## 7. Scale path: toward about 100 tiles in nested groups (owner direction, 2026-11-28)
+Owner direction: many more tiles (about 100) in about 5 groups, groups nested inside
+groups, each level with its own shared memory region. Nothing here is implemented.
+
+Constraints measured or read from the code:
+- A flat hexagon has `3R(R+1)+1` tiles: 19, 37, 61, 91, 127. Routes start at the
+  centre and have at most 4 frames (`connected_anchor.rs:98`), so a flat mesh beyond
+  radius 3 has rings no route can reach.
+- At 19 tiles, two tiles take 51% of visits and seven are nearly idle (section 1,
+  fact 5). More tiles without balanced routing means more idle tiles.
+- Training signal is about 30 anchors/s times at most 4 tile visits. Spread over 100
+  tiles, each tile is updated about 5 times less often than today.
+- Memory is not the limit: the packed MXFP4 view of 19 tiles peaked at 3.65 MiB
+  (about 0.19 MiB per tile; session record 2026-11-27), so 100 packed tiles are about
+  20 MiB. Only Active tiles need FP32 masters and optimizer state.
+- `TILES` is a compile-time constant behind fixed-size arrays (`geometry.rs:9-15`).
+
+Design consequence: scale by nesting, not by a bigger flat mesh. Each group is itself
+a small hexagon (7 or 19 tiles) with its own start tile and its own memory region;
+groups are the tiles of a higher-level mesh with a group-level router and a
+higher-level memory region. Reachability then holds at every level, depth compounds
+(up to 4 hops per level), and the cooling swap applies per group and, one level up,
+to whole groups. Five groups of 19 is 95 tiles.
+
+Order (each step gated on the one before):
+1. Q2: balanced traffic actually uses all 19 tiles.
+2. A 37-tile flat build against 19 at matched anchors: does capacity help at all yet?
+3. Two-level prototype: 2 groups of 7 with a group router and per-group memory.
+4. Five groups of 19 with the cooling swap keeping few tiles Active.
+
+## 8. Representation, not size; and the anchor budget (owner direction, 2026-11-28)
+Owner direction: more tiles and nesting are about how the model represents things,
+not about a larger memory footprint. Tiles may shrink so the total stays bounded.
+Runs should be set by a predefined anchor budget, with memory as the lever that
+decides how fast the budget is reached.
+
+Representation at constant size:
+- Today a tile is width 128 with a 384-channel FFN bank (`geometry.rs:77-78`); the
+  FP32 view of 19 tiles is about 28.7 MiB, about 1.5 MiB or 0.4M weights per tile,
+  about 7.5M in total (session record 2026-11-27; not recounted from shapes).
+- The residual width is shared by the embedding and every tile, so "smaller tiles"
+  means a smaller FFN bank and lower-rank attention per tile, not a narrower stream.
+  Five times as many tiles at the same total is about 0.08M weights per tile.
+- A finer level already exists: `slice_mode: windowed` selects a subset of a tile's
+  FFN channels per visit from a hash of the input signature (`CONNECTED.md:511`).
+  The nesting is therefore slice, tile, wedge, group; each level is a choice of where
+  a prediction's computation lives.
+- The comparison that tests the idea: 19 large tiles against many small tiles at
+  equal total weights and equal anchors. Not yet designed in detail.
+
+Anchor budget:
+- `anchors` is only a stop condition (`core_train.rs:169`) plus a batch-multiple check
+  when `local_decay` is constant, so a small target does not change the numerics.
+- Pilots are now anchor-bound, not wall-bound: every arm stops at the same anchor
+  count, so arms are compared at equal training signal, and time-to-budget is the
+  speed result. `wall_seconds` remains only as a safety cap.
+- Memory levers that buy speed without changing what is learned per anchor: wave
+  size (`anchor_batch`, up to 128, though it also changes updates per anchor), GPU
+  cache slots, resident tiles, and how many tiles hold FP32 masters (the cooling swap).
+- The four queued pilots (section 4.1) were changed before launch to
+  `anchors 131072`, `wall_seconds 9000`.
+
+## 9. Parallel pilots and config-driven levers (owner direction, 2026-11-28)
+
+Parallel pilots. Measured on the live run 2026-11-28: GPU 21% utilised with 2.0 of
+8.2 GiB in use; the trainer has 4 threads, 154 MiB RSS and has used about 17% of one
+core; the machine has 6 cores. The GPU and CPU have room for several runs. The
+machine does not: 0.8 of 31.8 GiB physical memory was available, with 894 processes.
+Each owner needs 768 MiB available at admission (`scripts/AGENTS.md`), so system
+memory, not the GPU, bounds parallelism today.
+- Numerics depend on the anchor index alone (`CONNECTED.md:829`), so anchor-bound
+  arms sharing a GPU still give comparable bits per byte. Their anchors/s are not
+  comparable.
+- `work/pilot-queue/queue.json` drives the queue: `arms`, `parallel`,
+  `min_available_gb`, `wait_for_lock`. It is re-read every poll, so it can be changed
+  while the queue runs. Current: 2 at a time, 3 GiB floor, after the 25 h run.
+
+Lever inventory (what a config can change today, and what needs code):
+| Lever | Today | Where |
+|---|---|---|
+| Wave size, precision, credit mode, slice mode, restart law, balance | config | `connected_config.rs` |
+| Route length | config, hard cap 4 | `connected_anchor.rs:98` |
+| Memory capacity and lag | config, one global store | `connected_signal.rs:84`, `connected_config.rs:146` |
+| Resident tiles, write-behind | config, not identity | `connected_config.rs:79-82` |
+| Tile count | compile-time feature (`tiles19`) | `geometry.rs:9-15` |
+| Tile width and FFN bank | compile-time constructor | `geometry.rs:77-78` |
+| Groups, wedges, nesting, freeze rule | not implemented | this document |
+| Memory regions per group | not implemented | `connected_state.rs:175,227,278` |
+| Warm-up visits, signal EMA rates | constants | `connected_tile_signal.rs:11`, `connected_plasticity.rs:31` |
+
+The engineering step that unlocks the rest is run-time geometry: tile count, per-tile
+shape and group structure read from the run config and recorded in run identity,
+replacing the compile-time constant and its fixed-size arrays (`CONNECTED.md:1279`).
+It is the shared prerequisite of the 37-tile comparison, the many-small-tiles
+comparison and the nested prototype, so it is designed once for all three.
+
+## 10. Config-only pilot results (2026-11-28)
+
+All four arms reached 131,072 anchors, exit code 0, MXFP4, run two at a time beside
+the 25 h run (speeds not comparable). Score = mean of the last three dev evaluations.
+
+| Arm | Change | Mean of last 3 (bits/byte) | Against q0 |
+|---|---|---|---|
+| q0 | control, seed 7 | 3.822 | — |
+| q1 | control, seed 8 | 3.840 | +0.018 (noise band) |
+| q2 | balance rate 0.5, route 1.0 | 3.814 | −0.008 (inside noise) |
+| q3 | anchor_batch 128 | 4.075 | +0.253 (worse at equal anchors) |
+
+- Q2 gives no score signal at this length. Its telemetry is bimodal: tiles 4 and 8
+  have `advantage_visited` +0.96 / +0.87 and `advantage_unvisited` −0.22; the other
+  16 non-centre tiles have visited −0.11 to −0.44 and unvisited near 0. So `settled`
+  splits the mesh 2 against 16 rather than ranking it. The meaning of the sign is
+  not yet confirmed from code; the freeze gate (section 4.2) stays closed.
+- Q3 is about twice as fast per anchor (52 against 27 anchors/s, shared GPU) and
+  0.25 worse per anchor. At roughly equal training time (q3 2,497 s: 4.055; q0
+  2,688 s: 4.092) it is level. Not a win; needs a solo timing to say more.
+
+## 11. Multi-query tail (owner decision 2026-11-28: build now, FP32 pilot)
+
+Status: DESIGN, under review. No code yet.
+
+### Fact that shapes it
+An anchor is one query vector routed through up to four tiles; the window rows are
+only read, never transformed (`tile.rs:97` `forward_cached(input, memory, history)`,
+`connected_anchor.rs:76`). There are no per-row outputs, so extra targets are extra
+routes. The only thing a shared window can save is the window build (read, embed,
+prefix conv, span pooling) and its gradient scatter. That saving is unmeasured.
+
+### Design
+Config `connected.tail_queries: K` (default 1 = today's behaviour, bit-identical).
+For a window ending at byte t (target = byte t+1... as today), also train queries
+j = 1..K-1 whose target is the byte j positions earlier:
+- Query j uses the same built prefix truncated by its last j rows:
+  `memory = prefix.memory[..len - j*width]`, entry = the last remaining row.
+  The newest rows are single raw bytes (`log_spans` width `(dist/16).max(1)`,
+  `connected_landmark.rs:90`), so truncation is an exact causal mask for j < 16
+  (to be confirmed by review: exact row/byte alignment, START row, short windows).
+- Each query draws its own route, has its own trace, credit and memory read, and is
+  one unit in the existing wave batching. K queries count as K anchors everywhere
+  (`anchors`, eval and checkpoint cadence, curriculum), so runs stay comparable at
+  equal anchors and at equal wall time.
+- Prefix-side gradients (embedding, conv, context gate) from a truncated query are
+  scattered into the rows it actually saw.
+- The cursor advances by K supervised targets per window; windows do not overlap
+  more than they do today.
+- Known approximation: for j > 0 the pooled spans are aligned to t, not to t-j, so
+  far rows sit j bytes off their evaluation-time alignment. Bound K <= 16.
+- Telemetry: accumulated seconds spent building prefixes, in the log (to explain the
+  result whichever way it goes).
+
+### Pilot
+FP32, same binary, solo, time-bound 2 h each, `eval_cases` raised: control K=1
+against K=8 (and K=16 if time). Verdict by dev bits per byte at equal wall time,
+mean of the last three evaluations, against the 0.018 seed band. MXFP4 twin only
+for a winner.
+
+### Risks
+- Gain may equal q3 (bigger batch): more anchors per second, less per anchor.
+- Correlated targets (K adjacent bytes) carry less information than K fresh windows.
+- Checkpoint/resume and replay must stay exact with K > 1.
+
+### 11.1 Review verdict and measurement (2026-11-28)
+Critic verdict on the first draft: REJECT as written (B1 shared weights step per
+anchor so a shared prefix goes stale, `shared.rs:226`; B2 truncated rows do not match
+a fresh window under row-distance RoPE, `attention.rs:42`; B3 curriculum draw is per
+anchor, `connected_landmark.rs:112`; B4 cursor order and epoch wrap unspecified).
+
+Phase clock (`connected_phase_clock.rs`, 10-minute runs beside the 25 h run, so
+absolute speeds are not comparable):
+
+| Phase | FP32 | MXFP4 |
+|---|---|---|
+| boundary (wave-end tile steps) | 44.5% | 60.3% |
+| shared (per-anchor E/bias/conv step, observe) | 23.5% | 18.0% |
+| gather (backward) | 23.0% | 14.7% |
+| route (forward) | 6.5% | 2.8% |
+| prefix (window build) | 1.7% | 4.0% |
+
+Sharing the window can therefore save at most about 4%. Owner decision after seeing
+this: build it anyway. Any gain must come from a different learning dynamic (K
+adjacent targets per window), not from speed.
+
+### 11.2 Design v2 (as built)
+- `connected.tail_queries: K` (1..=16, default 1, skipped when 1 so K=1 keeps today's
+  options identity and is bit-identical).
+- A group is K consecutive cursor positions n..n+K-1. The per-byte rows (embedding +
+  prefix conv) are built once for the newest position; each query re-pools its own
+  `log_spans` over the bytes it may see, so every query's prefix equals the prefix a
+  fresh build at its position would give under the group's frozen shared weights.
+- Shared weights (E, bias, conv) are frozen across a group; the K shared steps are
+  applied in cursor order at the group end, each with its own credit and Adam tick,
+  so `anchors == supervised_targets` and the Adam clock still hold.
+- The curriculum draw is taken once per group (first anchor's index).
+- Queries are served in cursor order with one `advance_anchor` each. Groups never
+  cross the epoch wrap or the stream start; those positions run as groups of one.
+- `anchors`, `checkpoint_every`, `eval_every` and `anchor_batch` must be multiples of
+  K; resume only at group boundaries.
+- Refused with K > 1: `context_rows`, replay, `restart.replay`, `connected.shared`.
+
+## 12. Full sweep: every tile on every anchor (owner decision 2026-11-28)
+
+Status: DESIGN, under review. Condition from the owner: the bounded-memory training
+rule must hold.
+
+### Why
+Routing decides both which tiles compute and which tiles learn. In the 25 h run two
+tiles took 50% of visits and twelve shared 17% (`anchor_visits`), so most parameters
+get rare single-sample updates. A round-robin over wedges would even out exposure but
+only makes six separate 4-tile experts, each on 1/6 of the data, and evaluation
+(always greedy, `connected_route.rs`) would still use one path. The sweep instead
+makes every tile part of every prediction.
+
+### Design
+- Config `connected.route_training: "sweep"` (a third `RouteTraining` value). Each
+  anchor's query visits all 19 tiles once in a fixed geometric order: centre, the
+  inner ring, then the outer ring, every step between mesh neighbours. No route
+  draw, no route-policy gradient, no balance bonus. Evaluation and completion follow
+  the same path when the run's options say sweep.
+- Exact credit along the whole path as today (`anchor_exact`): `gather` already walks
+  frames in reverse and reads one tile at a time.
+- Every tile is touched by every anchor, so each wave-end step averages the full
+  `anchor_batch`.
+
+### Bounded memory (to be confirmed by review)
+- Tile weights: still one tile checked out at a time (`store.read`), so the residency
+  bound and ownership rules are unchanged.
+- Per anchor, the trace holds 19 frame caches instead of at most 4. These are
+  activations of one query, not weights; the bound becomes a fixed 19 x one cache.
+- A wave holds per-tile gradient accumulators for touched tiles: today about 13 of
+  19, then always 19 (already allowed by `resident_tiles: 19`).
+
+### Cost (estimate from the phase clock, not measured)
+Tile forward and backward grow 19/4; wave-end steps grow about 19/13. Expect roughly
+half today's anchors per second.
+
+### Risks
+- A 19-deep chain of exact credit may be unstable or slow to train; watch
+  `adjoint_norms` and the update clip.
+- Fixed order removes the Lambert/route dynamism from the path itself; plasticity
+  still acts on each tile's rate.
+- Half the anchors per second: the gain must be per-anchor.
+
+### Pilot
+FP32, same binary, solo, 2 h each, raised `eval_cases`: control (`sampled`, visits 4)
+against sweep. Judge at equal wall time and at equal anchors.
+
+### 12.1 Review verdict and staged plan (2026-11-28)
+Critic verdict on section 12: REJECT as written. Corrections:
+- Memory: wave gradient accumulators are outside `resident_tiles` (CONNECTED.md:855,
+  `connected_lane_apply.rs:17`); a sweep always holds 19 dense local gradient sets
+  (about 21 MB). `resident_tiles: 19` decodes every bundle (about 70 MB), which is
+  how today's runs already run although CONNECTED.md:1189 says at most four to seven;
+  at `resident_tiles: 4` a sweep reloads about 38 bundles per anchor and the GPU slot
+  cache (`gpu_queue.rs:19`, cap 4) misses every time.
+- Cost: every frame repeats a synchronous GPU round trip and `observe`; expect up to
+  19/4 slower, not 2x.
+- `state.epoch` advances per published frame (`connected_step.rs:301`), so
+  epoch-based windows (memory capacity, 64-epoch gain expiry and balance age) cover
+  about 5x fewer anchors under a sweep. Accepted for stage A and recorded here.
+- The route-policy gradient must be switched off under sweep.
+
+Owner decision: stage A, a quick test with the small change at today's memory posture
+(`resident_tiles: 19`), to see whether learning per anchor improves enough; stage B
+only if it does: tile-major waves (all anchors through one tile, then the next), one
+tile loaded at a time, shared weights and memory reads frozen per wave.
+
+Stage A as built: `route_training: "sweep"`; fixed Hamiltonian path generated from
+mesh coordinates (19 tiles: 9 4 5 10 14 13 8 7 12 16 17 18 15 11 6 2 1 0 3); only
+with `credit_mode: anchor_exact`; refused with lanes replay, balance,
+`route_explore`, replay and `shared`; no route gradient; evaluation, completion and
+refill follow the same path; `visit_norm` required.
+
+## 13. Tile-by-tile waves, dense targets, larger tiles (owner decision 2026-11-29)
+
+### 13.0 Result that triggers this
+Sweep pilot `honey-s1-sweep-fp32-s7-2h-20261128` (FP32, seed 7, 106,496 anchors, full 4,096-byte
+evaluations): 4.039 at 16,384 anchors, 3.488 at 106,496, mean of last three 3.495, 21.4 anchors/s.
+Same-binary control `honey-s0-control-fp32-s7-2h-20261128`, stopped by the owner after one
+evaluation: 4.472 at 16,384. One matched point, gap 0.433 (seed band 0.018). The earlier 1 h FP32
+run on an older binary was 4.484 at 16,384 and 3.80-3.83 at 131,072. Sampled text at 73,728
+anchors: real words 64.5% (pilots 54-58%), real 4+ letter words 16.8% (unchanged), new repeat
+fault (`@@@@@@`). Stage A ran with all 19 tiles loaded; this section is stage B.
+
+The owner declined a conventional-model ceiling measurement (different class of model).
+
+### 13.1 The wave, tile by tile (`connected.wave_order: "tile"`, requires `route_training: sweep`)
+A wave of N scored positions (N = `anchor_batch`) runs as five passes. Only pass 2 and pass 4 load
+tiles, one at a time.
+
+1. **Build.** For the wave's N positions in cursor order, build each window (`Prefix`) with the
+   shared weights (embedding, bias, conv, gate) as they stand at wave start, walking a copy of the
+   cursor. Consecutive positions share the per-byte row build as `connected_tail::prefixes` does.
+2. **Forward, tile-major.** For each step of `connected_sweep::path()`: check out that tile once,
+   run `forward_cached` for all N positions, keep each position's frame (input, output, history,
+   cache), release the tile.
+3. **Readout.** Per position: `shared.task`, loss, output correction.
+4. **Backward and step, tile-major in reverse.** For each path step in reverse: check out the
+   tile, run `backward_with_cache` for all N positions (updating each position's upstream vector
+   and window adjoint, adding the tile gradient to that tile's accumulator, then dropping that
+   frame's cache), apply the tile's one mean local step while it is loaded, write it back.
+   Stepping here is the same mathematics as today's boundary step: every backward through this
+   tile has already used its pre-step weights, and no later pass reads it this wave.
+5. **Shared weights and bookkeeping.** Per position in cursor order: window adjoint to embedding,
+   conv and gate gradients; N deferred shared steps (the tail-query rule: frozen across the wave,
+   one tick per position at its end); `observe`, counters, `advance`, restart settle.
+
+### 13.2 What changes in meaning (each must be either shown harmless or refused)
+- **Shared weights** step N times at wave end instead of after each position. Precedent:
+  `tail_queries` groups.
+- **Shared memory reads** (`connected_reach::anchor_read`) see only records written by earlier
+  waves. Today the measured read lag is 1 position, so reads inside a wave see the positions
+  before them. The implementer must locate every write to `state.memory` and `state.context`
+  made per position and say which pass they move to.
+- **Contextual rows** (`state.context`, `connected_context::push_anchor`): if a position's window
+  depends on the previous position's routed output, tile order cannot honour it. Refuse
+  `wave_order: tile` with any option that enables `state.context`, unless the code shows the
+  dependency is absent in the pilot configuration.
+- **GPU wave queue** (`gpu_live` wave-batched FFN backward reduction): must be drained for a tile
+  before that tile's step in pass 4.
+- **Restart, balance, sections, replay**: sweep already refuses balance, shared sections and
+  replay. Restart stays admitted only if its per-position observations can run in pass 5.
+
+### 13.3 Memory rule, stated and measured
+- Tiles loaded at once: `resident_tiles` at its minimum admitted value (`workers`), not 19.
+  Validation refuses `wave_order: tile` with a larger value.
+- Held per wave: N windows and N x 19 frames. This grows with N and the window, not with tile
+  size or tile count beyond the path length. The run logs `wave_activation_bytes` (peak) so the
+  figure is measured, not estimated. Admission refuses a configuration whose estimate exceeds
+  256 MiB.
+- Accumulators: one tile's gradient accumulator at a time (pass 4 folds the boundary in).
+
+### 13.4 Dense targets
+`tail_queries > 1` is admitted with sweep under `wave_order: tile`: the K positions of a group
+are K rows of the same wave. N counts scored positions, so supervision per wave is N regardless
+of K; K only lowers the window-build cost. Density is raised by raising N (128, then higher,
+which needs `MAX_ANCHOR_BATCH` lifted for tile order) once pass 2 and 4 are batched.
+
+### 13.5 Curriculum rate on waves
+The single-position path scales rates for short curriculum windows
+(`connected_landmark::scaled`, `connected_step.rs:62`); the wave path does not. Under tile order
+each position's shared step and its contribution to the tile mean are multiplied by its own
+scale. The older wave path is left as it is so finished runs stay reproducible.
+
+### 13.6 Larger tiles
+Width, FFN and heads are fixed in `Geometry::candidate()` (128 / 384 / 4), and the GPU path
+engages only when `state.geometry == Geometry::candidate()` (`connected_wave.rs`, `gpu_wave`).
+Larger tiles therefore need a second admitted geometry (cargo feature `wide256`: 256 / 768 / 8),
+the GPU gate widened to it, and every kernel in `gpu_ptx.rs` / `gpu_cuda.rs` / `gpu_live.rs`
+checked for width assumptions against the CUDA documentation, not from memory. This is a second
+slice after 13.1-13.5 compile and pass, so each change is measured on its own.
+
+### 13.7 Tests (one sweep at the end)
+- Tile order equals position order: on the fixture, a tile-order wave's per-tile gradient sums,
+  losses and post-wave weights match a position-major computation under the same freezes
+  (shared weights and memory frozen for the wave).
+- Peak loaded tiles never exceeds the cap during a tile-order wave (store counter).
+- Refusals: tile order without sweep; with context; with `resident_tiles` above the minimum.
+- Checkpoint and resume at a wave end reproduce an uninterrupted run.
+
+### 13.8 Pilots
+All FP32, seed 7, same binary, 2 h wall, `eval_every` 16384, 600 s evaluation budget.
+- T0: stage A sweep (already run, 3.495) is the reference.
+- T1: tile order, N 32, K 1. Question: same learning per position as T0 at the strict memory rule,
+  and what speed.
+- T2: tile order, N 128, K 8. Question: does more supervision per second lower bits per byte at
+  equal training seconds.
+- T3: `wide256` on the better of T1/T2.
+MXFP4 twin of the best arm follows on the same binary.
+
+### 13.9 Review verdict (2026-11-29) and design v2 — v2 overrides 13.1–13.8 where they differ
+Critic verdict: REJECT as written; the reorder is sound, five points had to change. Verified
+findings and the decisions taken:
+
+- **C1 memory.** A record is eligible only when `shared - record.shared_revision <= lag`
+  (`connected_retrieval.rs:155-157`), records are stamped `shared_revision: state.anchors`
+  (`connected_step.rs:290`), published in `observe` (`:300`) from backward-pass corrections, and
+  the pilot's `memory_lag` is 1 (`connected_config.rs:149`). Position i therefore reads what
+  position i-1 learned; tile order cannot give that. **Decision:** under tile order all N
+  positions read with the wave-start revision, and records are published in pass 5. Admission
+  requires `memory_lag >= anchor_batch` so the previous wave's records are eligible. This is a
+  change in what memory carries (previous wave, not previous position), not a reordering. The run
+  log must show `reach` records per read above zero; a pilot with zero is a failed pilot.
+- **C2 backward.** `gather` checks all 19 versions (`connected_anchor.rs:163-166`) and fails once
+  one tile is stepped. Pass 4 uses a new per-frame backward keeping only
+  `tile.version == frame.version` (`:179-182`). This is a new contract, documented as such.
+- **H1 shared weights.** With K=1 today's wave steps shared weights after every position
+  (`connected_wave.rs:290-291`). Deferring all N to wave end is a semantic change for T1.
+- **H2 curriculum rate.** The tile step is Adam, so weighting gradients by the scale is not rate
+  scaling, and the GPU reduction applies a fixed `1/b` (`gpu_live.rs:274-288`). **Decision:** the
+  tile step's rate is multiplied by the wave's mean scale; each position's deferred shared step
+  uses its own scale (`connected_landmark::scaled`, `connected_landmark.rs:72-86`).
+- **H3 memory rule.** Loaded tiles are bounded by `workers` + `write_behind_tiles` + 4 GPU slots
+  (`connected_store_cache.rs:44`, `connected_store_paging.rs:102`, `gpu_queue.rs:19`), not by
+  one. Tile order requires `resident_tiles == workers` and logs the store's `peak_resident`;
+  pilots set `write_behind_tiles: 0`.
+- **M1** the tile step's anchor is `start + N - 1`, as today's boundary. **M2** restart
+  observations move to pass 5; the implementer confirms they are order-independent sums or
+  refuses `restart` under tile order. **M3** admission computes the activation estimate from the
+  window and `log_spans` (about 19 MB at N=32, 75 MB at N=128 with `log_spans`; over the bound
+  without it at N=128).
+- **M4 larger tiles.** `Geometry::candidate()` is used in 21 files; the GPU kernels take sizes as
+  parameters. `wide256` is a geometry and checkpoint-format slice, not a GPU slice.
+- **L1 where the time goes.** In this pilot the GPU does only the FFN backward reduction: the
+  forward is on the host inside a wave (`gpu_live.rs:143-145`) and GPU attention is skipped under
+  `rope` (`gpu_attention.rs:19-21`). `flush_wave_tile` already runs inside the tile step
+  (`connected_lane_apply.rs:122`), so pass 4 drains each tile without kernel changes. Speed gains
+  from tile order are therefore host-side until the forward is batched on the GPU.
+- **Identity test (replaces 13.7 first bullet).** Fixture geometry, no GPU, `window_curriculum`
+  off, memory off (`history: false`), `tail_queries = anchor_batch = 8` so shared steps are
+  deferred in both paths: tile order equals the existing `wave()` bitwise in losses, per-tile mean
+  gradients, post-wave tile bytes and revisions, shared weights and counters. Second test at
+  candidate geometry with the GPU queue: 19 flushes per wave.
+
+## 14. Trace memory: per-tile matrices with graded retention (owner direction 2026-11-29)
+
+### 14.0 Owner's statement
+"Several matrices each with some level of historical retention from previous anchors, both the
+training bytes as well as an artifact of what was applied to the previous anchor; it should carry
+across bytes and be dynamic enough to retain a representation of a record for every anchor passed."
+
+### 14.1 What exists and why it is not this
+Shared memory is a list of at most `memory_capacity` (32) `Record`s (`connected_signal.rs:24`:
+input, output, history, correction, tile, revisions, epoch), read by similarity, eligible only
+within `memory_lag` shared revisions and 64 epochs. Measured: a one-position cache (lag 1, about
+3.6 records per read); under tile order every position of a wave reads the same 32 records. It
+retains nothing of older anchors and is global, not owned by a tile.
+
+### 14.2 Design (`connected.memory_kind: "trace"`)
+Each tile owns two families of K square matrices (width x width), stored and paged with the tile:
+- **content traces** C_k: what the tile saw mapped to what it produced;
+- **credit traces** A_k: what the tile saw mapped to the correction that was applied.
+
+Write, once per visit of an anchor to the tile, with key = unit-normalised tile input:
+`C_k <- r_k C_k + (1 - r_k) output (x) key`, `A_k <- r_k A_k + (1 - r_k) correction (x) key`.
+Retention r_k is set by half-lives spaced geometrically (default K = 4: 8, 128, 2048, 32768
+anchors), the same log spacing as `log_spans` uses over bytes. The slowest trace keeps a decaying
+superposition of every anchor the tile has seen.
+
+Read: `history = sum_k (c_k C_k + a_k A_k) q`, q = unit-normalised input, with 2K learned scalar
+gates per tile (start small, trained by the exact history adjoint if the backward exposes one;
+otherwise fixed). The result enters the tile through the existing `history` input
+(`tile.forward_cached(input, memory, history)`), so the tile interface does not change.
+
+### 14.3 Why this fits the other rules
+- **Bounded memory:** 2K matrices of width^2 floats per tile, fixed for the whole run (K = 4,
+  width 128: 0.5 MiB per tile, 10 MiB for 19 tiles), loaded only with their tile.
+- **Tile order:** a write is a sum of outer products, so a wave's N writes for a tile are applied
+  in pass 4 while that tile is loaded, each weighted r_k^(N-1-i); no eligibility rule, no
+  position-to-position read dependency inside a wave.
+- **Honest limit:** a width x width matrix holds on the order of `width` distinct associations
+  cleanly; older ones remain as interference-prone superposition, not exact records.
+
+### 14.4 Open points for review
+Whether the backward exposes a history adjoint for the gates; RMS bound on traces (cap like
+`master_rms_cap`); behaviour at evaluation and completion (content traces can keep updating
+without a target, credit traces cannot); checkpoint format; whether traces replace the record
+list or coexist; MXFP4 treatment (traces stay FP32 unless measured otherwise).
+
+### 14.5 Pilot
+On the tile-order binary, FP32, seed 7, N = 32: record memory (T1) against trace memory, equal
+anchors and equal training seconds, plus `history: false` as the no-memory floor so the value of
+either memory is measured at all.
+
+### 14.6 Review verdict (2026-11-29) and design v2 — v2 overrides 14.2–14.5 where they differ
+Critic verdict: ACCEPT WITH CHANGES. Verified facts the design must respect:
+- Today's `history` is a similarity-weighted mean of other visits' **corrections**, unit-clipped
+  (`connected_retrieval.rs:109-112,132`); the tile refuses `||history||^2 > 1.000002`
+  (`tile.rs:283-284`). It feeds the pulse heads (`pulse.rs:33-36`), the router features
+  (`routing.rs:20`) and the FFN slice-mask hash (`ffn.rs:74,121`, only when `slice_mode != Full`).
+- The `Record` built in `observe` also feeds `predictor.fit`, the Lambert gain and restart
+  (`connected_step.rs:283-299`, `connected_predictor.rs:154-184`).
+- A history adjoint exists on the pulse path and is discarded (`pulse.rs:90-92`).
+- Evaluation runs on the live store and fails if tile metadata changes (`connected_eval.rs:81-110`).
+
+Decisions:
+1. **Update rule: delta rule, not a plain Hebbian sum.** `T <- T + b_k (v - T q) q^T` with q the
+   centred, unit-normalised tile input and v the centred value (Schlag et al. 2021, "Linear
+   Transformers Are Secretly Fast Weight Programmers"). It writes only what the trace does not
+   already predict, so it stores more and interferes less in the same fixed memory. Rates b_k are
+   set from the half-lives (8, 128, 2048, 32768 anchors).
+2. **Centring.** Each trace keeps running means of its keys and values and writes centred
+   quantities; without this the slow traces converge to a constant bias.
+3. **Read.** `history = unit_clip(sum_k g_k T_k q)`, gates start at 0.1, each trace RMS-capped.
+   This keeps the tile's unit bound.
+4. **Families.** Content traces (input -> output direction) at all four rates; credit traces
+   (input -> correction) at the two fast rates only, since a correction map goes stale as the
+   tile's weights move.
+5. **Gates** are trained from the pulse-path history adjoint (keep the `[d..2d]` tail in
+   `pulse.rs` and return it from `backward_with_cache`); router and slice hash receive no credit,
+   and the docs say so.
+6. **Records stay.** `observe` still builds the Record and feeds predictor, gain and restart;
+   only the tile's `history` input changes source. Lanes are refused under `trace`.
+7. **Slice hash.** Trace pilots require `slice_mode: full` so the history does not also decide
+   which FFN channels are active (the windowed-slice pilots are not directly comparable; the
+   record-memory arm is rerun at `full` as the reference).
+8. **Evaluation and completion never write traces to the store.** They work on a copy-on-read
+   overlay held by the replay and dropped at the end; content traces update after each scored
+   byte, credit traces only from post-score corrections (today's policy). Test: tile hashes
+   unchanged by an evaluation.
+9. **Storage.** Traces are FP32, in the tile bundle under a new format magic, covered by the tile
+   hash, refused on mismatch, exempt from MXFP4. 0.5 MiB per tile at K = 4 (6 traces: 0.4 MiB).
+10. **Writes** happen in pass 4 inside the tile's step lease, after the step, each position
+    applied in cursor order.
+11. **Honest limit, stated to the owner:** fixed memory cannot hold a separate record for every
+    anchor. Every anchor contributes to the traces, and what survives is a blended representation
+    weighted toward what was surprising; a per-tile reservoir sample of whole records
+    (Vitter's Algorithm R) is the alternative if exact records for a uniform sample of all
+    anchors are wanted instead.
+
+Pilots (tile order, FP32, seed 7, N = 32, `slice_mode: full`, equal anchors): M0 `history: false`
+(floor); M1 record memory; M2 content traces only; M3 content + credit traces. Log `||sum T q||`
+before the clip and gate values.
+
+### 14.7 Chained traces and compression as the chain step (owner direction 2026-11-29)
+Owner's idea: carry forward the Merkle-Damgard / Davies-Meyer shape
+(`H_i = E_{M_i}(H_{i-1}) xor H_{i-1}`: fixed-size state, one block absorbed per step, old state
+fed forward), and when the traces are quantized let compression take the place of the hash.
+
+**Chain 1, across anchors (built in 14.6).** The delta rule is already this fold:
+`T_i = T_{i-1} + b (v_i - T_{i-1} q_i) q_i^T`.
+
+**Chain 2, across retention levels (cascade).** Instead of every level reading the raw record,
+level k+1 absorbs level k: every `stride_k` anchors (stride = the level's half-life ratio, 16),
+level k+1 takes one delta-rule step toward what level k currently holds, on the keys level k has
+seen since the last merge (their running mean and top directions, or simply
+`T_{k+1} <- T_{k+1} + b (T_k - T_{k+1})` as the first version). Every anchor then passes through
+every level in turn, fast to slow, as in a log-structured merge. Slow levels are written rarely
+and with large consolidated steps.
+
+**Chain 3, compression as the step (for the MXFP4 twin).** The stored trace is 4-bit: rotate
+(Walsh-Hadamard), quantize in blocks of 32 with a shared scale (`quantize_block32`), store.
+The chain step becomes `T_i = Q(T_{i-1} + delta_i + e_{i-1})`,
+`e_i = (T_{i-1} + delta_i + e_{i-1}) - T_i`: the quantizer is the lossy compression function and
+the carried residual e is the Davies-Meyer feed-forward. Two facts make this workable:
+- A step of size 1/32768 never crosses a 4-bit quantization step, so slow levels cannot be
+  updated per anchor in 4 bits. The cascade (chain 2) fixes that: slow levels receive rare, large
+  merges that survive rounding. Fast levels use unbiased stochastic rounding
+  (`stochastic_round_e2m1`) or keep e in FP32 for the one or two fastest levels only.
+- Size: 6 traces of 128 x 128 at 4 bits is about 49 KiB per tile (0.4 MiB in FP32), so the same
+  budget holds eight times as many traces or wider keys.
+
+**Addressing by code, not by hash.** The quantized code of the rotated key is itself a
+similarity-preserving code. If a slotted store is added (exact records for a sample of anchors),
+its slot address is the leading bits of that code; no separate hash function is needed.
+
+Order of work: 14.6 traces in FP32 (in progress) -> cascade as an option on the same binary,
+measured against independent levels -> 4-bit chained traces with the MXFP4 twin.
+
+## 15. Rotations between tiles and branching experts (owner direction 2026-11-29)
+
+### 15.0 Owner's statement
+Treat cross-anchor training steps as rotations. Each tile is a subset of the weights of its own
+larger model (grow a tile far enough and it is a standard transformer); the mesh uses
+mixture-of-experts thinking to branch across them. Source: "Plato's Key" (Hazy Research,
+2026-11-25; notes in `hexweave/.omc/research/platos-key-hybrid-20261127.md`).
+
+### 15.1 What the source measured, and what is extrapolation here
+Measured there: between separately trained large LLMs, an orthogonal rotation plus one global
+scale, fit in closed form (orthogonal Procrustes) on under 5,000 paired facts, lets one model use
+the other's hidden state; rotation retained a median 73% of self-swap accuracy (range 60-93%).
+Not measured anywhere: the same property between width-128 tiles of one small model. Everything
+below is a hypothesis to test.
+
+### 15.2 Three uses of rotation
+1. **Tile-to-tile handoff.** If tiles are slices of different larger models, each has its own
+   coordinate frame and the handoff along the path is a change of frame. Per path edge A -> B keep
+   a width x width orthogonal R_AB, fit in closed form, no gradient:
+   `R_AB = polar(sum target (x) source)`, source = A's output, target = the input B would have
+   preferred = B's input minus a step along B's exact input adjoint (already computed in pass 4).
+   The sum is a running cross-covariance, which is the same object as a section-14 trace.
+2. **Trace read as a rotation.** `history = polar(T_k) q`. A rotation of a unit vector is a unit
+   vector, so the tile's unit bound holds without clipping, and a chain of rotations neither
+   decays nor blows up across anchors (the orthogonal-recurrence result, Arjovsky et al. 2016).
+3. **Chain step as a rotation.** With 14.7: the carried state is updated by a rotation chosen by
+   the incoming record, then compressed. Norm is conserved, so information is mixed, not lost,
+   until compression.
+Polar factor by Newton-Schulz iteration on a 128 x 128 matrix (no SVD dependency), refreshed once
+per wave for the loaded tile.
+
+### 15.3 Branching (experts)
+The learned router concentrated half of all visits on two tiles; the sweep fixed coverage by
+removing choice. Branching returns choice without that collapse:
+- **Trunk and wedges.** Every position walks the inner 7 tiles (rings 0-1), then one of the six
+  outer wedges (2 tiles each). 9 visits per position instead of 19.
+- **Address by code, not a learned gate.** The wedge is chosen by the leading bits of the
+  compressed code of the trunk output (14.7), balanced by construction (rotate the code's
+  projection so wedges receive equal traffic, re-estimated per wave). Similar contexts reach the
+  same wedge, so wedges specialise.
+- **Rotation at the branch.** Each wedge has an entry rotation (15.2.1), so wedges need not be
+  co-adapted with the trunk through gradients; the closed-form fit restores alignment. This is
+  what would allow wedges to be trained in separate waves, or grown separately.
+- **Tile order still applies:** within a wave, positions are grouped by wedge; trunk tiles see
+  all N positions, each wedge tile sees its share.
+
+### 15.4 Tests of the hypothesis, cheapest first
+R0. Offline, on an existing checkpoint, no training: for each path edge fit R_AB by Procrustes on
+    saved (output, next input) pairs from a few thousand positions and report how much of the
+    variance a rotation plus scale explains against an unconstrained linear map. If rotations
+    explain little between tiles of this model, record it as a failed experiment under 16.5.
+R1. Trace read as rotation (15.2.2) against the clipped read, on the section-14 binary.
+R2. Trunk-and-wedge branching with code addressing against the full sweep, equal training
+    seconds and equal anchors.
+
+## 16. Research queue (owner direction 2026-11-29: run this as an autonomous research loop)
+Owner's thesis: the recipe is close and is missing one to three critical components, all about
+capturing backpropagation's thoroughness by folding it, through the geometry, into local-first
+training. The loop: one written question per run, a reference on the same binary, read at equal
+anchors and equal training seconds, record here, pick the next item. No check-ins needed between
+items; decisions that change the charter (goal, memory rule, data) still go to the owner.
+
+### 16.1 Results so far (FP32, seed 7, held-out bits per byte, full 4,096-byte evaluations)
+| Run | What | 16,384 | 32,768 | end |
+|---|---|---|---|---|
+| s0 control | learned routes, 4 visits | 4.472 | – | stopped |
+| s1 sweep | all 19 tiles, all loaded | 4.039 | 3.879 | 3.488 at 106,496 |
+| s2 tail K=8 | control + 8 queries per window | 4.473 | – | stopped |
+| T1 tile order N=32 | strict memory rule, rate scaling on | 4.450 | pending | running |
+T1 training loss lags the sweep from 8k to 16k anchors and closes most of the gap by 32k
+(3.32 against 3.24). Suspect: curriculum rate scaling (13.9 H2). Not isolated.
+
+### 16.2 Queue, in order
+1. **T1, T2** (running / queued): tile order at N = 32 and N = 128 x K = 8.
+2. **T1s**: T1 with the curriculum rate scaling switched off, to isolate the early lag.
+3. **Memory arms** (after trace review fixes; `slice_mode: full`): M0 no history, M1 records,
+   M3 traces.
+4. **R0** rotation fit between path tiles on a tile-order checkpoint, offline (15.4).
+5. **D1 depth through the wave** (hypothesis for the main missing component, 16.3).
+6. **R1** trace read as a rotation. **R2** trunk-and-wedge branching addressed by code.
+7. Cascade and 4-bit chained traces (14.7); MXFP4 twin of the best arm; `wide256`.
+
+### 16.3 D1: the wave as a layer-wise pass over consecutive positions (hypothesis)
+What backpropagation in a standard transformer has that this recipe lacks: at layer k, position t
+attends to layer k-1's outputs at every earlier position, and credit flows back across positions
+as well as down the layers. Here every tile attends only to the shallow window rows (embeddings,
+conv, pooled spans); no tile ever sees another position's tile output, so depth exists along the
+path but not across bytes. Exact credit is already taken along the path for one position
+(`anchor_exact`); it is the cross-position half that is missing.
+
+Tile order makes the fix geometric and local. A wave's N positions are consecutive bytes, and in
+pass 2 tile k holds all N outputs of tile k-1. Give tile k, for position t, those outputs for
+positions < t in the wave as extra attended rows (causal). In pass 4 the adjoints on those rows
+are added to the upstream of the earlier positions at tile k-1, which the reverse pass reaches
+next. Still one tile loaded at a time; held activations unchanged in order (N x 19 frames).
+The wave becomes a 19-layer causal transformer pass over an N-byte span on top of the long
+log-span window, with every position scored. Design and critique before code.
+
+### 16.4 D1 review verdict (2026-11-29) and design v2
+Critic verdict: SOUND WITH CHANGES. Verified: tiles attend only to window rows (`tile.rs:294`);
+no admitted run gives a tile another position's deep state. The existing `context_rows` adds each
+older position's *final* routed output, detached, into its window row (`connected_context.rs:139-151`):
+one state per position, not per depth, no credit to the tiles that wrote it; its pilot stalled
+0.65 bits per byte worse (CONNECTED.md:1667-1669) and it cannot run with `prefix_conv`. The
+backward already returns per-row adjoints (`tile.rs:185-186`) and the reverse tile order makes
+them available in time.
+
+Design v2 (`connected.deep_rows: R`, tile order only):
+1. **Rows.** Tile at path depth k >= 1, position t, attends to the window rows plus the outputs of
+   tile k-1 for the R most recent earlier positions (R <= 32). Depth 0 keeps window rows only.
+2. **Position encoding.** Rope distance is the row index from the newest (`attention.rs:42`), and
+   under `log_spans` the newest 32 rows are single bytes (`connected_landmark.rs:95`), so a deep
+   row for position t-j takes rope distance j, the same as that byte's shallow row. This is why
+   R is capped at 32.
+3. **Marker and gate.** Deep rows carry a learned per-tile type vector and pass through a learned
+   scalar gate starting at 0 (the lesson of the `context_rows` stall); log the deep/shallow RMS
+   ratio.
+4. **Rolling cache.** Each tile keeps its last R outputs across waves (detached), so every
+   position sees exactly R deep rows in training, evaluation and completion alike; rows from the
+   same wave carry exact credit. 19 x 32 x 128 floats, about 0.3 MiB, session state cleared at
+   stream start and refilled on resume.
+5. **Credit.** In pass 4 the adjoint on a deep row of position s (same wave) is added to
+   `adjoints[s].upstream` before depth k-1 is processed. `deep_rows_credit: false` drops those
+   adjoints (the detached arm).
+6. **Admission.** Refuses `context_rows`; first pilots run `history: false`; the activation
+   estimate counts the extra rows.
+
+Pilots (N = 32, seed 7, `history: false`, about 16k-32k anchors, loss logged by `t mod N`):
+D0 no deep rows; Dd deep rows detached; De deep rows with credit. Dd about equal to D0 is a failed
+experiment for deep states as configured (handled under 16.5, not a refutation); De better than Dd
+shows cross-position credit itself is what helps. Also log
+the share of attention mass on deep rows per depth.
+
+### 16.5 How a negative result is handled (owner direction 2026-11-29)
+A run that does not help is a **failed experiment**, not a refutation of the idea. For each one
+record: (1) what was measured; (2) a hypothesis for why it failed; (3) what could have changed the
+outcome; (4) tuning arms that test that. An idea is dropped only by the owner.
+
+**Ledger**
+
+| Experiment | Measured | Failure hypothesis | What could change it | Tuning arms |
+|---|---|---|---|---|
+| Learned routing, 4 visits (25 h runs, s0) | two tiles took half of all visits; 4.472 at 16k against the sweep's 4.039 | router and tiles train each other: early winners get more credit and more traffic; twelve tiles shared 17% | traffic made equal by construction, choice kept | R2 trunk-and-wedge with balanced code addressing; visit-balance bonus with a hard floor per tile; route temperature annealed from uniform |
+| Visit balance q2 | 3.814 against controls 3.822 / 3.840 (inside the 0.018 band) | bonus too weak against the routing gradient; only 4 visits per anchor so most tiles still starved | stronger or hard constraint; more visits | balance weight x4 and x16; visits 8; balance as a constraint (round-robin entry tile) |
+| Batch 128, q3 | 4.075 (+0.25), text worse, about 2x faster | one mean step per 128 anchors with the rate unchanged: 4x fewer tile steps at the same step size | rate scaled with the batch; warm-up | rate x2 and x4 at batch 128; batch grown 32 -> 128 during the run |
+| Multi-query tail K = 8, s2 | 4.473 against control 4.472 at 16k | K does not add targets per wave (N counts scored positions); it only shares the window build, which was 7% of time | a setting where the window build dominates, or K used to raise targets per second | T2 (N = 128, K = 8 in tile order); K with N raised in proportion |
+| `context_rows` (earlier pilot) | 0.65 bits per byte worse (CONNECTED.md:1667-1669) | final-output states added into rows at full scale with no credit to their writers; positions disturbed | gate from zero, per-depth states, credit, aligned positions | D1 arms Dd / De (16.4); `context_rows` with gate at 0 as a fourth arm if D1 helps |
+| Tile order T1, early phase | 4.450 at 16k against 4.039; 3.970 against 3.879 at 32k | curriculum rate scaling shrinks early tile steps; shared weights step once per wave; memory reads lag a wave | scaling off; shared steps more often | T1s (scaling off); shared steps every 8 positions; N = 16 |
+| Record memory under tile order | all positions read the same 32 records, about two positions old | capacity 32 and 64-epoch expiry bound what a wave can see | memory sized to the wave; traces | M0 / M1 / M3 (section 14); capacity and expiry raised together |
+
+### 16.6 R0 result (2026-11-29): rotation probe on T1 at 49,152 anchors
+`work/probes/r0-t1-a49152.json`; 1,024 training-stream positions, fit on 512, reported on 512.
+Unskipped loss 2.4268 nats (3.50 bits).
+- **Representation, next tile's output explained by the previous tile's output** (mean over 18
+  path steps): identity 98.2%, rotation + scale 99.4%, unrestricted linear 99.6%. A rotation
+  captures almost everything a linear map does (0.2 points short); the frames of consecutive
+  tiles differ by close to a rotation. But identity already explains 98%: each tile changes the
+  state very little.
+- **Function, skipping one tile:** loss moves by between -0.020 and +0.020 nats (mean +0.0005
+  with identity, -0.0027 with the fitted rotation). On the first five path steps a rotation skip
+  costs less than an identity skip (for example step 2: +0.0197 against +0.0068); on later steps
+  both are within noise and often below the unskipped loss.
+- **Reading:** supports "consecutive tiles are related by a rotation". It also shows that at this
+  stage no single tile matters measurably, and tiles late on the path contribute nothing
+  detectable. 512 report positions make differences of 0.01 nats noise-level.
+- **Follow-up measurements:** a depth curve (loss when the path stops after j tiles, j = 0..19),
+  to learn how much the 19 tiles add in total, and the same probe on the stage-A sweep at 106,496
+  anchors and on a 25 h checkpoint, to see whether tiles differentiate with training.
+- **Hypotheses for near-identity tiles (16.5 style):** (a) too little supervision so far (49,152
+  scored bytes in total); (b) post-visit RMS normalisation plus a residual path keeps each tile's
+  contribution small unless its rate is higher (`local_rate` 0.0008 against shared 0.0015);
+  (c) credit through 19 near-identity tiles divides one position's error thinly across them.
+  Arms: `local_rate` x2 and x4; fewer tiles on the path (trunk of 7); the depth build (D1), which
+  gives each tile something no other tile supplies.
+
+### 15.5 Lambert inversion routing (owner direction 2026-11-29)
+Owner's statement: smart (learned) routing is what gives non-monotonic routing; for collapses
+caused by training, lean on the Lambert vortex method: invert the selected tile's weight, forcing
+new selections.
+
+**What exists.** The Lambert law today acts on learning rates only: a per-tile plasticity dial
+scales the tile step (`connected_restart.rs:148`, `Law::Lambert => entry.plasticity.max(floor)`).
+Routing has a separate additive balance bonus on route logits (`connected_balance.rs:224`), which
+measured inside the noise band (q2). Nothing inverts a route preference.
+
+**Design.** Each tile carries a traffic charge u = its recent share of selections divided by its
+fair share (an average over waves). The router's learned preference for a tile is multiplied by
+`s(u) = 2 u e^(1-u) - 1` for u >= 1 and by 1 for u < 1. `u e^(1-u)` is the curve whose inverse is
+Lambert W: it peaks at fair share and falls beyond it. At fair share the learned preference is
+honoured in full; as a tile becomes overused the factor passes through zero and turns negative,
+so the more the router wants that tile the less likely it is chosen, and traffic is forced onto
+new tiles. As the charge decays the preference returns. The response is non-monotonic in the
+router's own logit, which an additive bonus cannot be. Lambert W gives the dwell in closed form:
+the charge at which the factor crosses a chosen level, hence how long a tile can hold traffic.
+
+**Fit with tile order.** A wave's positions are consecutive bytes, so the route is chosen once
+per wave from the wave's mean entry state: a walk of V tiles on the hex mesh from the centre. All
+positions of the wave take that walk, so the wave stays tile-major with V tile loads, and V < 19
+makes each position cheaper than the sweep (V = 7: about 2.7 times fewer tile visits).
+Inversion makes successive waves circulate over the mesh; coverage is logged per tile.
+
+**Why now.** R0 (16.6) shows every tile near identity and the late path tiles contributing
+nothing detectable under the fixed 19-tile sweep. Shorter, chosen walks give tiles distinct work.
+
+**Arms** (tile order, FP32, seed 7, N = 32, equal training seconds and equal anchors):
+L0 sweep (reference); L1 learned walk V = 7 without inversion (expected to collapse; measures the
+collapse on this binary); L2 learned walk V = 7 with Lambert inversion; L3 as L2 with V = 4.
+Log per-tile traffic share, the inversion factor, and how often inversion changed the choice.
+This is the routing rule for the branching item R2; code addressing remains an alternative arm.
+
+**R0 on the stage-A sweep at 106,496 anchors** (`work/probes/r0-sweep-a106496.json`, same
+protocol): unskipped loss 1.9577 nats. Identity 97.9%, rotation + scale 99.2%, linear 99.3%.
+Skipping one tile: identity +0.0092 nats on average, fitted rotation +0.0113; 14 of 17 identity
+skips now cost something (largest +0.026) where at 49k on T1 they were split around zero. With
+about twice the training, single tiles matter slightly more but each is still within 0.03 nats,
+and the fitted rotation no longer beats a plain skip. T1 held-out at 65,536: 3.747 (sweep 3.698).
+
+### 15.6 Lambert inversion routing: review verdict (2026-11-29) and design v2
+Critic verdict: ACCEPT WITH CHANGES. Verified constraints:
+- Tile order knows only the sweep path: admission (`connected_tile_wave_admit.rs:49-51`), forward
+  (`connected_tile_wave_forward.rs:101`), backward (`connected_tile_wave.rs:131-132`), evaluation
+  (`connected_eval_tile.rs:49,100`); route training is off under sweep (`connected_lane_apply.rs:219`).
+- A walk may return to a visited tile (`execution.rs:60-66`), which breaks "a tile is stepped once
+  per wave".
+- Route probabilities are a softmax over neighbour moves plus halt (`routing.rs:21-25`,
+  `geometry.rs:107`); multiplying a raw logit has no fixed meaning.
+- The router reads a tile's output and history, one decision per step (`routing.rs:19-21`).
+- Evaluation takes the raw argmax (`connected_route.rs:129-134`).
+- The policy gradient uses the unadjusted probabilities (`routing.rs:79-87`).
+- Plasticity is `W(e d / bar)` of gradient drift (`connected_plasticity.rs:12-23`): how fast a
+  tile's gradient is changing, not how much traffic it gets.
+
+Design v2 (`route_training: "walk"`, `walk_visits: V`, `route_inversion: true`, tile order):
+1. **Wave route.** Built step by step in pass 2: run tile k for all N positions, then choose the
+   next move from the mean of their outputs and histories. Passes 4, evaluation and completion
+   iterate over that route.
+2. **No revisits.** Visited tiles are masked at each decision; if no neighbour is free the walk
+   ends.
+3. **Inversion, well defined.** Per decision, centre the logits over legal moves. For the move to
+   tile `next` with centred logit l: use `l * s(u_next)` if l > 0, else l (a tile the router
+   dislikes is not flipped into a favourite). `s(u) = 2 u e^(1-u) - kappa` for u >= 1, 1 below;
+   kappa = 1 puts the zero crossing at u about 2.68, kappa = 1.5 earlier.
+4. **Charges.** Per tile, share of walks over an averaging horizon tau waves divided by fair
+   share (V-1)/18; the centre tile is exempt; stored in state and checkpointed.
+5. **Gradient on the executed distribution**, so inversion is not hidden from the router; the
+   raw-argmax tile share is logged as the collapse indicator inversion cannot mask.
+6. **Evaluation and completion** use the inversion with charges frozen at the checkpoint; charges
+   never update there. Evaluation is deterministic.
+7. **Traffic charge and plasticity stay separate quantities.** One later arm scales the dwell by
+   plasticity.
+Tests: no repeated tile and length V; inversion invariant to adding a constant to all logits;
+s = 1 for u <= 1 and sign change at the crossing; evaluation deterministic across two runs; each
+route tile stepped once; with inversion off the gradient equals the existing policy gradient.
+
+Pre-registered failure hypothesis: inversion stops the traffic collapse, but with near-identity
+tiles (16.6) the router has little real advantage signal, so walks circulate close to at random
+and each tile is trained on about a third of waves. Tuning arms: tau 32 / 128; kappa 1 / 1.5;
+V = 10; importance-corrected gradient; uniform temperature annealed into inversion; tile rate x2
+for less-visited tiles. Logged per tile: steps, waves since last visit, mean update size.
+
+### 15.7 Rotation as the anti-collapse step, alone or with inversion (owner direction 2026-11-29)
+Owner's statement: the mechanism need not be inversion; it could be a rotation step that turns
+the routing, or both, evened across the grouping strategy.
+
+**The geometric fact.** The hex mesh has a six-fold rotation about the centre tile that maps
+tiles to tiles and neighbours to neighbours (a mesh automorphism `rot`): the centre is fixed, each
+ring is carried onto itself, and the six wedge groups are permuted cyclically. Any legal walk
+mapped through `rot^k` is a legal walk.
+
+**Rotation step.** The router chooses its walk as it does today, in its own frame. The executed
+walk is that walk mapped through `rot^k`, with the turn k (0..5) chosen from the wedge charges:
+keep k while the wedge receiving the traffic is at or below fair share, advance k by one when its
+charge passes the Lambert dwell level. Traffic then swirls around the centre, one wedge after
+another, without changing what the router prefers.
+
+**Why rotation is different from inversion.**
+- It is a bijection on moves. The executed distribution is the learned one, relabelled, so the
+  policy gradient is exact after mapping the taken move back through `rot^-k`; inversion needs an
+  executed-distribution gradient (15.6 item 5).
+- It keeps the shape of the router's preference; inversion reverses it for the overused tile.
+- It works between groups (which wedge), where inversion works on single tiles.
+- It makes the six wedges play the same role in turn. Their weights differ, so the same role is
+  met in six frames; the closed-form entry rotations of 15.2.1 are what align those frames.
+
+**Both, evened across the grouping.** Rotation evens traffic across the six wedge groups;
+inversion evens it among the tiles inside a group and on the trunk ring. Two charges are kept:
+one per wedge (fair share 1/6) driving the turn, one per tile driving inversion.
+
+**Arms added to 15.5 / 15.6** (same protocol): L4 learned walk with the rotation step only;
+L5 rotation across wedges plus inversion within. L1 (neither) and L2 (inversion only) stay.
+Logged: turn k per wave, traffic share per wedge and per tile, raw first-choice share.
+Pre-registered failure hypothesis for L4: rotation equalises wedges but the router's walk in its
+own frame still collapses onto one shape, so within a wedge the same two tiles take the traffic;
+that is the case L5 exists for.
+
+## 17. Execution and test plan (2026-11-29)
+One place for what is built, how it is checked, and how it is measured. Sections 13-16 hold the
+designs; this section is the order of work.
+
+### 17.1 Measurement protocol (applies to every arm)
+- FP32, seed 7, tile order, N = 32 unless the arm changes it; one variable per arm against a named
+  reference on the same binary (the reference is rerun when the binary's behaviour for it changes).
+- **Screening arm:** anchor-bound at 49,152 positions (about 50 minutes), evaluations at 16,384,
+  32,768 and 49,152, each over the full 4,096 held-out bytes (`partial: false` required).
+- **Confirmation arm:** the best screening arm of a family, 2.5 h wall, plus a second seed.
+- Read at equal anchors first, then equal training seconds. A difference inside the noise band is
+  "no difference". The noise band for tile order at 49,152 is measured by T1n (seed 8 against
+  T1); until then the older 0.018 band is a placeholder.
+- Every run logs: full-evaluation flag, anchors per second, peak loaded tiles, saved-activation
+  bytes, memory reach, and the signals listed for the arm in 17.3.
+- A sampled-text check (real-word rate, repeats) on the final checkpoint of each confirmation arm.
+- A negative result is entered in the 16.5 ledger with hypothesis and tuning arms.
+
+### 17.2 Build slices, in order (one author at a time in the wave code)
+Each slice: design in this file -> independent critique -> build -> independent code review ->
+fixes -> one test sweep on both builds (`cargo test --release`, and with `--features tiles19`)
+-> binary built only when green -> arms queued. The shared binary is not replaced while red.
+
+| # | Slice | Design | State | Tests that must pass |
+|---|---|---|---|---|
+| 1 | Tile-order wave and tile-major evaluation | 13.9 | built, reviewed, in use | bitwise identity with the position-order wave; peak loaded tiles within cap; exact resume; 19 GPU flushes per wave; evaluation equals position order with bounded checkouts |
+| 2 | Trace memory | 14.6 | built, reviewed, fixes applied; fix round not yet re-reviewed | delta-rule recall and idempotent rewrite; unit bound and RMS cap; evaluation leaves stored traces unchanged; exact resume; records checkpoints still load; admission |
+| 3 | Rotation probe (R0) | 15.4 | built, used; depth curve being added | Procrustes recovers a known rotation; probe leaves the store unchanged; depth curve's last entry equals the loss |
+| 4 | Deep rows (D1) | 16.4 | being built | off-equivalence bitwise; finite-difference gradient check through the deep-row path, and zero when credit is off; shallow-row positions unchanged; training, evaluation and completion see the same rows; resume; admission |
+| 5 | Learned walk, inversion, rotation step | 15.6, 15.7 | designed, critiqued | no repeated tile, length V; inversion invariant to a logit shift; factor 1 below fair share and sign change at the crossing; turned walk is legal and the gradient maps back exactly; evaluation deterministic; each route tile stepped once |
+| 6 | Trace read as rotation (R1), cascade, 4-bit chained traces | 15.2, 14.7 | designed | rotation read keeps unit norm without clipping; cascade equals independent levels when the merge rate is zero; error-feedback quantiser conserves the sum of state and carried error |
+| 7 | `wide256` geometry | 13.6, 13.9 M4 | scoped | checkpoint format refuses a width mismatch; GPU path engages at the new width |
+| 8 | Batched GPU forward for tile order | 13.9 L1 | not designed | match with the host forward to a stated tolerance; written against the CUDA documentation |
+
+Outstanding review debt: slice 2's fix round and slice 3 have had no independent review; they are
+reviewed together with slice 4.
+
+### 17.3 Arms, in queue order
+| Arm | Question | Reference | Signals to read first |
+|---|---|---|---|
+| T1 (running) | does tile order match the sweep under the strict memory rule | s1 sweep | gap by evaluation so far: 0.41, 0.09, 0.05, 0.05, 0.05 |
+| T2 | does N = 128, K = 8 help at equal training seconds | T1 | anchors per second; if worse, first tuning arm is the rate (16.5) |
+| T1n | seed noise for tile order | T1 | absolute difference at 16k / 32k / 49k |
+| T1s | is the early lag the curriculum rate scaling | T1 | held-out at 16,384 |
+| M0, M1, M3 | does any memory help; do traces beat records | each other (`slice_mode: full`) | history strength, gate values, trace size |
+| D0, Dd, De | do deep rows help; does cross-position credit add to them | D0 (`history: false`) | gate value, attention share on deep rows, loss by position in wave |
+| L1, L2, L4, L5 | does a learned walk with inversion, rotation or both hold traffic even and learn | sweep on that binary | traffic share per tile and wedge, raw first-choice share, turn k |
+| R1 | trace read as rotation against clipped read | M3 | history norm, clip rate |
+| Depth curve | how much the 19 tiles add in total | none | loss after 0..19 tiles, on T1 and sweep checkpoints |
+
+After each family: a confirmation arm for its best member, then the MXFP4 twin of the best overall.
+
+### 17.4 Stop and escalate rules
+- A launch failure is retried three times, then the queue halts and writes `FAILED`.
+- An arm whose training loss is not finite, or whose evaluation is partial, is stopped and logged.
+- Compiles run only with at least 6 GiB free; pilots keep running during builds.
+- To the owner: changes to goal, memory rule, data, installs, commits, and dropping any idea.

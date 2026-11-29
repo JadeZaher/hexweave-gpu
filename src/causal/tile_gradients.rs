@@ -60,6 +60,10 @@ pub(super) fn add_outer(output: &mut [f32], left: &[f32], right: &[f32], scale: 
     norm::finite(left)?;
     norm::finite(right)?;
     ensure!(scale.is_finite(), "nonfinite outer scale");
-    super::connected_simd::add_outer(output, left, right, scale);
+    for (row, &l) in output.chunks_exact_mut(right.len()).zip(left) {
+        for (value, &r) in row.iter_mut().zip(right) {
+            *value += (l * scale) * r;
+        }
+    }
     norm::finite(output)
 }

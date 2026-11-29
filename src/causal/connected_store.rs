@@ -14,8 +14,12 @@ mod access;
 mod cache;
 #[path = "connected_store_fingerprint.rs"]
 mod fingerprint;
+#[path = "connected_store_paging.rs"]
+mod paging;
 #[path = "connected_store_tracking.rs"]
 mod tracking;
+
+pub(super) use paging::{Stats, MAX_WRITE_BEHIND};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,36 +62,22 @@ impl Lease {
     }
 }
 
-#[derive(Clone, Default, Debug, Serialize)]
-/// Session counters reset on resume; persisted per-coefficient directions do not.
-pub(super) struct Stats {
-    pub current_view_bytes: usize,
-    pub peak_view_bytes: usize,
-    pub peak_live: usize,
-    pub current_live: usize,
-    pub peak_resident: usize,
-    pub current_resident: usize,
-    pub cache_hits: u64,
-    pub cache_misses: u64,
-    pub evictions: u64,
-    pub dirty_flushes: u64,
-    pub reads: u64,
-    pub writes: u64,
-    pub read_bytes: u64,
-    pub written_bytes: u64,
-    pub read_seconds: f64,
-    pub write_seconds: f64,
-    pub trit_transitions: u64,
-    pub trit_reversals: u64,
-}
-
 pub(super) struct Store {
     pub geometry: Geometry,
+    /// Refuse bundles carrying trace memory (a `memory_kind: records` run).
+    pub refuse_traces: bool,
+    /// Refuse bundles carrying a deep-row gate (a run without `deep_rows`).
+    pub refuse_deep: bool,
     pub precision: super::connected_precision::Precision,
     pub view: super::connected_precision::View,
     pub slots: Vec<Slot>,
     root: PathBuf,
     workers: usize,
+    /// Decoded-bundle cap (leased plus idle cached), `workers` unless `set_paging` raises it.
+    resident: usize,
+    write_behind: usize,
+    pending: Vec<paging::Pending>,
+    heat: [f64; TILES],
     leased: [bool; TILES],
     cached: Vec<Lease>,
     eager: bool,
@@ -117,6 +107,7 @@ impl Store {
         ensure!(!root.exists(), "connected tile store already exists");
         let mut store = Self::empty(root, geometry, workers)?;
         store.precision = precision;
+        store.view = precision.forward_view();
         for id in 0..TILES {
             let mut tile = Tile::new(geometry, id, seed)?;
             let values = if precision.is_ternary() {
@@ -149,16 +140,25 @@ impl Store {
         std::fs::create_dir_all(root)?;
         Ok(Self {
             geometry,
+            refuse_traces: false,
+            refuse_deep: false,
             precision: super::connected_precision::Precision::Ternary,
             view: super::connected_precision::View::Fp32,
             slots: Vec::new(),
             root: root.into(),
             workers,
+            resident: workers,
+            write_behind: 0,
+            pending: Vec::new(),
+            heat: [0.0; TILES],
             leased: [false; TILES],
             cached: Vec::new(),
             eager: false,
             poisoned: false,
-            stats: Stats::default(),
+            stats: Stats {
+                resident_cap: workers,
+                ..Stats::default()
+            },
         })
     }
 
@@ -250,25 +250,44 @@ impl Store {
             if !self.precision.is_ternary() {
                 super::connected_precision::validate_masters(&lease.tile, &lease.latents)?;
                 ensure!(
-                    self.view == super::connected_precision::View::Fp32,
+                    self.view == self.precision.forward_view(),
                     "cannot train a quantized diagnostic view"
                 );
                 let weights = lease
                     .tile
                     .weights
                     .as_ref()
-                    .context("missing FP32 committed view")?;
+                    .context("missing float committed view")?;
                 ensure!(
                     weights.mode == self.view
                         && weights.version == lease.tile.version
-                        && weights.matrices.len() == super::geometry::MATRIX_COUNT
-                        && weights
-                            .matrices
-                            .iter()
-                            .zip(&lease.latents)
-                            .all(|(view, (_, master))| *view == master.weights),
-                    "stale FP32 committed view"
+                        && weights.matrices.len() == super::geometry::MATRIX_COUNT,
+                    "stale float committed view"
                 );
+                for (view, (_, master)) in weights.matrices.iter().zip(&lease.latents) {
+                    match self.view {
+                        super::connected_precision::View::Fp32 => {
+                            ensure!(*view == master.weights, "stale float committed view");
+                        }
+                        super::connected_precision::View::Fp4 => {
+                            ensure!(
+                                view.len() == master.weights.len(),
+                                "stale float committed view"
+                            );
+                            super::norm::finite(view)?;
+                        }
+                        _ => {
+                            ensure!(
+                                *view
+                                    == super::connected_precision::rounded(
+                                        &master.weights,
+                                        self.view
+                                    )?,
+                                "stale float committed view"
+                            );
+                        }
+                    }
+                }
             }
             let steps = lease
                 .latents

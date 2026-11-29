@@ -111,7 +111,8 @@ observed corrections, predicted corrections and generated-byte observations.
 Only observed actual corrections may fit the predictor or calibrate gains.
 
 Retrieval rejects future records, event age over 64, source-tile revision lag
-over eight, or embedding Adam revision lag over one. Packed-trit versions alone
+over eight, or embedding Adam revision lag over `connected.memory_lag` (default one;
+see [memory reach](#memory-reach-and-visit-normalization-switches)). Packed-trit versions alone
 are insufficient because latent weights can change without changing a trit.
 For eligible records its weight is
 
@@ -299,7 +300,9 @@ design statements, not evidence that v3 trains better.
 
 ## Residual normalization and readout prior (v4)
 
-Protocol v4 adds two behaviors, neither with a configuration option. Under the
+Protocol v4 adds two behaviors, neither with a configuration option (the normalization later
+became switchable through `connected.visit_norm`; see
+[memory reach and visit normalization](#memory-reach-and-visit-normalization-switches)). Under the
 connected protocol each tile's output, the residual sum of its attention and FFN
 branches, is RMS-normalized before it leaves the visit (post-visit RMS
 normalization of the residual stream). This is the existing `norm::rms`, an
@@ -524,10 +527,958 @@ run identity):
 
 These are design statements, not evidence that v5 or v5.4 trains better.
 
+## Write-behind paging, visit-frequency eviction and resident cap
+
+Three store controls trade RAM for SSD writes. `write_behind_tiles` and
+`resident_tiles` are optional `connected` fields that are never serialized: they
+are outside run identity and the checkpointed state, and a resume takes them from
+the resuming config (`Options::with_paging`), so they may change between segments.
+None changes numerics:
+a bundle decoded from disk, from RAM bytes or kept cached is bit-identical
+(`connected_paging_contracts` compares losses and every tile's hash/version/steps/
+revision after a checkpoint).
+
+- `write_behind_tiles` (default 0, admitted 0..=64): on eviction, a dirty bundle is
+  encoded with the unchanged codec into RAM (`connected_store_paging::Pending`)
+  instead of written. Its slot hash stays blank (still dirty). A later checkout
+  decodes and hash-checks those bytes (a cache miss and `pending_hits`, not a disk
+  read) and drops them; the lease is again the authoritative copy. When the buffer
+  holds `write_behind_tiles` entries, the least recently evicted one is published
+  through the existing partial-file, fsync, content-addressed rename path.
+  `Store::flush` drains every pending entry first, so checkpoint save (copy, hash
+  and manifest), evaluation's flushed-state snapshot, `fingerprint` and `set_view`
+  see exactly today's on-disk invariants. A failed publication keeps the entry
+  pending and poisons the store, as an eviction write failure always did. Pending
+  bytes are session RAM, not checkpointed: a crash loses them exactly as it loses
+  dirty cached bundles; resume always starts from a published checkpoint. Bound:
+  `write_behind_tiles x ~3.7 MB` (64 is about 238 MB at the current candidate,
+  inside the 512 MiB Job commit cap only with little else; size it to the owner's
+  measured headroom). Stats: `writes_deferred`, `pending_hits`, `pending_peak`,
+  `pending_bytes_peak`; `writes` still counts actual disk writes.
+- Eviction (always on): the idle cached bundle with the least visit heat is
+  evicted, heat being an exponentially decayed checkout count (half-life about 16
+  checkouts), ties to the oldest cached entry. It replaces oldest-first and changes
+  only paging statistics.
+- `resident_tiles` (default absent, meaning `workers`; admitted `workers..=7`):
+  the decoded bundle cap (leased plus idle cached). `workers` keeps its meaning
+  (concurrent leases, 1..=4). This is an explicit memory-for-writes trade: each
+  extra slot holds another ~3.7 MB decoded bundle plus view, and at 7 nothing is
+  ever evicted, so paging is not exercised at all. `peak_resident` reports against
+  `resident_cap` in the paging stats.
+
+Each runtime publication still fsyncs its own partial before the rename. Runtime
+blobs are not a recovery source (restore always copies from a checkpoint, which is
+written with its own fsyncs), and a torn blob reused by name is rejected by its
+hash, so batching those syncs would be safe; it is not done yet.
+
+## History ablation and prioritized replay
+
+`connected.history` (default true, serialized only when false) is the connected
+forward-input ablation; the older top-level `history` knob stays refused by
+connected admission. When false, every tile visit's retrieved-memory history input
+is replaced by zeros of the same width at every reader: the training anchor,
+replayed anchors, local lanes, and frozen evaluation/generation/completion replay
+(`Options::history_input`). Memory is still queried and records (with that zero
+history) are still published and fitted, so counters and logs stay comparable.
+
+`connected.replay` = `{capacity 1..=4096, per_anchor 1..=8}` (absent is off;
+admitted only with `credit_mode = anchor_exact`) keeps a session-only buffer of past
+training positions (`connected_replay::Buffer`): the corpus target index, re-read
+through `TrainingSource::replay_cursor` (a train-file cursor for `Corpus`; other
+sources refuse), so held-out spans are never replayed. Priority is the position's
+most recent loss. Right after the live anchor's forward and gather, the
+`per_anchor` highest-priority entries (ties: oldest position) are re-run under the
+same weights: forward with route sampling seeded by (seed, anchor, position), then
+`connected_anchor::gather`. Its memory reads use `Memory::query_before` with the
+replayed position as both the shared revision and the cutoff, so a replay sees only
+records published by anchors strictly before it. Records from that anchor onward
+carry corrections derived from its own or later targets; reading them would leak
+the label. With the default eligibility (shared lag at most one, `memory_lag` 1) and capacity, a
+replay therefore sees at most the previous anchor's surviving records and usually
+none: replayed anchors generally run with zero history, a distribution mismatch
+against live anchors that read the newest memory. Their per-frame tile gradients join the live anchor's
+exact gradients in one `Accumulator`, so each touched tile takes a single
+`local_rate` step on the mean over live plus replayed visits; a tile only a replay
+visited is also stepped. Replays do not step E or the readout bias (their Adam
+clocks stay equal to `anchors`), publish memory, fit the predictor, update routes,
+advance the cursor or anchors, or enter `loss_sum`. Each replayed entry's priority
+becomes its new loss; the live anchor is then inserted with its loss, and over
+capacity the lowest-priority entry (ties: oldest) is forgotten. State validation
+bounds `local_updates` by `7 x anchors` when replay is configured, and the
+`anchor_exact` apply path refuses (non-persisted, per anchor) any phase that takes
+more mean steps than tiles holding a gradient sum. Log rows and the
+report carry `replay` session counters (`replay_anchors`, `replay_visits`, loss sum
+and mean, `buffer_size`). Limits: the buffer is not checkpointed, so a resumed run
+starts it empty and its replay schedule differs from an uninterrupted run; replay
+costs `per_anchor` extra forward-plus-backward passes per anchor. Prioritization is
+greedy on the last loss, after prioritized experience replay
+([Schaul et al. 2015](https://arxiv.org/abs/1511.05952)) but without its stochastic
+sampling, importance-sampling correction or any recency term, so replayed credit is
+biased toward high-loss positions and can fixate on irreducibly hard ones (rare
+bytes, story boundaries) whose loss never falls.
+
+## Warm restarts and per-tile rate floor
+
+Motivation: in the 24-hour inverse-sqrt run the local tile rate (2e-3, 500 anchors)
+had decayed to about 3.5e-5 when held-out loss plateaued, while E and the readout
+bias kept stepping every anchor at the constant anchor `rate`. A tile's inputs kept
+moving while the tile itself was effectively frozen.
+
+`connected.restart` = `{floor, threshold?, adapt}` (absent is off; part of run
+identity when present, omitted from it when absent, so every earlier run and
+checkpoint is unchanged). Admission: `floor` in [0, 1]; `threshold` positive and
+finite when present; `adapt` in [0, 1) (default 0) and nonzero only with a
+threshold. `connected_restart::factor` is the single local-rate factor of every
+tile step (`connected_lane_apply`, all credit modes and replay):
+`max(floor, local_decay.factor(anchor - origin[tile]))`; without `restart` it is the
+plain `local_decay.factor(anchor)`, bit for bit. Route steps keep `rate`.
+
+Change: each anchor yields one scalar, the sum of E's applied Adam step norm
+relative to E's master norm after commit, plus, for every local tile step that
+anchor, its applied norm relative to the L2 norm of the master regions it updated
+(after decay, step and RMS-cap projection; `UpdateMetrics::weight_norm`, derived
+from the RMS `commit` already computes, so no extra pass over the weights). The
+readout bias and route steps are excluded. On the fixture (anchor-exact, `rate`
+0.003, `local_rate` 3e-4) one anchor's change is about 2.3e-3, of which about
+2.1e-3 is E: the signal mostly measures how far a tile's inputs moved.
+`Counters::change_sum` accumulates it always (restart or not); logs report its
+interval mean as `change_per_anchor` (the report: lifetime mean), so thresholds can
+be chosen from a run's data. `connected.json` `counters` and the report `mechanism`
+therefore gain `change_sum`: binaries built before this change refuse checkpoints
+written after it (`deny_unknown_fields`), and a checkpoint written before it resumes
+with `change_sum` 0, so that run's lifetime `change_per_anchor` understates.
+
+Restart: a tile counts as visited on an anchor when its live anchor visits or local
+visits advanced or it took a local step (replay-only steps included). Each visited
+tile adds the anchor's change to its `drift`, and its loss to the cycle's loss sum.
+After the whole anchor commits (`connected_step::step`, before the ready
+validation), every visited tile whose `drift >= bar` restarts: `origin` becomes the
+completed-anchor count, so its next step runs at the full `local_rate` and decays
+again toward the floor; `drift` returns to 0; its records leave the shared memory
+FIFO (`Memory::forget`, publication counters unchanged) and a configured replay
+buffer is emptied (session counters kept, `buffer_clears` counted), so stale
+corrections are neither retrieved nor replayed. Any one tile's restart clears the
+whole replay buffer, so a threshold low enough to restart some tile most anchors
+effectively disables replay. With `adapt > 0`, from the second restart on, the finished
+cycle's mean anchor loss is compared with the previous cycle's: lower multiplies
+`bar` by `1 - adapt` (restart sooner), otherwise by `1 + adapt`, clamped to
+`[threshold / clamp, clamp x threshold]` (`clamp` default 8). Adam moments, E/bias clocks and tile step counts are
+never reset; per-tile gains, predictor trust and tile revisions also carry across
+a restart. This is warm restarts after SGDR
+([Loshchilov & Hutter 2017](https://arxiv.org/abs/1608.03983)), triggered by
+accumulated change instead of a fixed period.
+
+Per-tile state (`TileRestart`: origin, drift, bar, restarts, cycle loss and count,
+previous cycle mean) lives in `State.restarts` exactly when `restart` is configured,
+is checkpointed in `connected.json` (omitted when absent) and is validated at every
+boundary: origin and cycle within the anchor count, finite nonnegative accounting,
+restarts zero exactly when origin is zero and no cycle mean exists, `bar` equal to
+`threshold` without adaptation and inside the clamp with it, `drift < bar`. Log rows
+and the report carry `restart`: per-tile `restarts`, `bar`, `drift`,
+`forgotten_records` and the `rate_factor` the next anchor would use. `factor`
+refuses options and per-tile state that disagree rather than falling back. The
+relative change divides by the master norm floored at `sqrt(f64::MIN_POSITIVE)`.
+Limits: change is a relative norm of
+optimizer steps, not a measure of functional change in a tile's inputs; a tile is
+credited every visited anchor's whole change, including other tiles' steps; the
+adaptation rule compares noisy single-cycle means, and a cycle's mean loss depends
+on which anchors visited the tile. No convergence or quality effect is established.
+
+### Per-tile training state
+
+`TileRestart` (one per tile, `State.restarts`, in `connected.json`) is the tile's
+training-side artifact. It is kept apart from the model: never inside the paged
+tile/Adam bundles, so it is read and updated without a checkout. Inference never
+uses it: `connected_completion` only deserializes and validates it as part of `State`
+and hashes it inside the immutability fingerprint, and `connected_store*` has no
+reference to it. Its three roles:
+
+1. Fast operations: restart, stagger, restart-replay and Lambert decisions read only
+   this struct (`connected_restart::finish`, `connected_restart_due`), never a tile
+   bundle.
+2. Tile training memory surface: the restart clock (`origin`, `drift`, `bar`,
+   `restarts`, cycle loss, `due_since`), the `TileSignal` (`connected_tile_signal`:
+   input EMA, reference, gradient-norm EMA, loss EMA), the restart-replay accounting
+   and the session-only ring of recent positions.
+3. Plasticity dial: `plasticity` is multiplied into the single tile-rate helper
+   `connected_restart::factor`: `local_rate x plasticity x max(floor, decay(anchor -
+   origin))`. Under discrete restarts it equals its configured value (the optional
+   `restart.plasticity: [f64; 7]`, each in (0, 4], else 1.0) and validation enforces
+   that; only the Lambert law below moves it. At 1.0 the product is exact, so numerics
+   are bit-identical. `validate_run` uses `local_rate x max(1, largest plasticity)` (4
+   under Lambert) in its decay-safety bound. A zero entry is refused: it would hand
+   Adam a zero rate.
+
+The existing fields moved nowhere: new fields were added beside them, each
+`#[serde(default)]` and skipped while unused (plasticity 1, zero sums, no `due_since`,
+an unused signal), so earlier `connected.json` records load (a contract deserializes
+a literal eight-key record with restarts and validates it) and a fresh record
+serializes the earlier keys exactly. Once a restart run takes a visit its record
+gains `signal`, so a binary built before this change refuses checkpoints written
+after it.
+
+`TileSignal` definition (live anchor visits only, every credit mode; replayed and
+lane visits are not observed). Each visit's input vector is the tile's forward
+`input` (width d) concatenated with its retrieved `history` input (width d; zeros
+under `history: false`); the prefix window is excluded. Every EMA uses weight
+`max(1/n, 1/256)` for its n-th sample, a running mean for the first 256 samples
+(no zero-start bias) and a 256-sample horizon after. Warm-up: the first reference is
+taken at the tile's 256th visit (`WARMUP`, one horizon), so it is a many-sample mean;
+before that the reference is empty, the distance is 0, a `signal: tile` drift cannot
+reach a positive bar, and restarts (possible under the shared signal) do not
+snapshot. After warm-up every restart re-snapshots it. Distance =
+`||ema - reference|| / max(||reference||, sqrt(f64::MIN_POSITIVE))`; it can fall as
+well as rise. Two f64 vectors of width 2d per tile (2 x 7 x 2d values) are
+checkpointed. The gradient-norm EMA folds the L2 norm of each tile's mean local
+gradient before rate and gain (computed in `Accumulator::apply_with_trust`, only
+when `restart` is configured); the loss EMA folds the anchor loss of each visited
+anchor. Both are reported, not used. Logs and the report add per tile `distance`,
+`gradient_norm_ema`, `loss_ema`, `plasticity`, `plasticity_mean`,
+`restart_replays`, `restart_replay_steps`, `restart_replay_loss_mean`, `due_since`;
+a rate-factor error fails the log line or report instead of dropping the block.
+
+Fixture magnitudes (anchor-exact FP32, `abacabad` corpus, 2,400 anchors, release
+build): only the start tile (visited every anchor) warms at anchor 256; the others
+took about 1,550-2,100 anchors, and four tiles never reached 256 visits. Without
+restarts the start tile's distance grew by a mean 1.2e-4 per visit with per-visit
+standard deviation 2.7e-4 (largest single step 2.9e-3), reaching 0.26 after about
+2,150 warm visits; two later-warming tiles grew 0.7e-4 and 2.4e-4 per visit with
+standard deviation 2.0e-4 to 2.7e-4. With `threshold` 0.01 the start tile restarted
+27 times (about every 80 visits). These are a repetitive fixture's numbers; real
+text will be noisier. Per-anchor time was about 2.0 ms with or without the signal.
+
+### Restart options
+
+All under `connected.restart`, each omitted from serialization and run identity at
+its default, so `{"floor":0.25,"threshold":2.0,"adapt":0.25}` keeps its identity.
+`forget`, `signal: "tile"`, `stagger` and `replay` act only on restarts and are
+refused without a `threshold`.
+
+- `forget` (default true): false skips `Memory::forget` and the replay-buffer clear on
+  a restart.
+- `signal` (`"shared"` default, `"tile"`): with `"tile"` a visited tile's `drift` is
+  its `TileSignal` distance (a level, not a sum); a restart snapshots the reference,
+  so drift is exactly 0 after it. The distance is reported under either signal.
+- `stagger` (default 0 = off): at least `stagger` anchors between any two restarts
+  (a restart exactly `stagger` anchors after the last is allowed). The last restart's
+  anchor is the newest `origin` of any restarted tile (already persisted). Once the
+  window has passed, one due tile restarts: the one due longest (`due_since`, the
+  anchor it was first left waiting, persisted and omitted when unset), ties to the
+  larger `drift / bar`, then the lowest id. Ranking by wait prevents starvation under
+  `signal: tile`, where a waiting tile's drift can stay just above its bar while
+  others score higher ratios. Validation admits `drift >= bar` under stagger and
+  requires `due_since` to be set exactly while a tile is due. A due tile need not be
+  visited on the anchor it restarts.
+- `clamp` (default 8, admitted [1, 1024]): the adaptive bar range.
+- `replay` (default 0, admitted 0..=6, `anchor_exact` only): replay on restart.
+  Each tile keeps a session-only ring of its last `replay` live-visit positions
+  (empty after resume). After the anchor's own commits and the restart (and forget),
+  each ring position, oldest first, is re-run through `connected_replay::replay_salted`
+  (memory read with `Memory::query_before`, so records published at or after the
+  position are never retrieved; route sampling uses its own salt, distinct from
+  prioritized replay's), and the restarted tile alone takes one unit-gain Adam step at
+  its fresh post-restart rate on that replay's mean gradient. A replay whose sampled
+  route skips the tile takes no step. E, bias, routes, cursor, anchors, the predictor,
+  the gains' stored state, memory contents and the prioritized buffer are untouched.
+  Each step does commit the tile and so advances its store revision, which ages the
+  tile's newest memory records and its gain: both expire past a revision lag of 8
+  (`connected_signal::eligible`, `Gain::value_at`). A visited tile already takes two
+  commits per anchor after those were recorded (its route step and its one local
+  step), so at most 8 - 2 = 6 replay steps keep them usable at the next anchor; that
+  is the admission cap. Steps count in `local_updates` (checked per replay) and
+  `change_sum` (not in any tile's drift), and per tile in `replay_steps`, which
+  extends the validated `local_updates` bound. Cost: `replay` forward-plus-backward
+  passes per restart. Independent of `connected.replay`.
+
+Untested: replaying more than one ring position per restart in a flow test (the
+contract uses `replay: 1`), `signal: tile` under `lanes`/`hybrid` credit, stagger
+with `signal: tile` in a flow test (the ranking is table-tested), and any quality
+effect of any option.
+
+### Greedy training routes
+
+`connected.route_training` is `"sampled"` (default, omitted from serialization and
+identity) or `"greedy"`. Training passes otherwise sample each route action from
+the router's softmax, while evaluation and completion take the argmax, so the
+routes a sampled run learns on are not the ones it is scored on; the reference
+path trains greedy. With `"greedy"`, every training-time route draw passes no
+generator and takes the argmax, except that with probability
+`connected.route_explore` (in [0, 1), default 0, admitted only with greedy) a pass
+samples as before. The draw is `tuning::hash(seed, key + [EXPL])`: the live anchor
+and its lanes share key `[anchors]`; each prioritized or restart replay pass uses
+`[anchors, position, salt]`. The route update, baseline and everything else are
+unchanged, and credit goes to the action actually taken. Every credit mode routes
+only through those draws (anchor_predicted reuses the anchor's trace), so all four
+modes honour the option. Under greedy routes the score-function update scores the
+argmax action rather than a sampled one, so it is a biased policy gradient, not an
+unbiased REINFORCE estimate (exploration passes excepted). Implementation:
+`connected_route.rs`.
+
+### Sweep routes
+
+`connected.route_training: "sweep"` (stage A of docs/HONEY-GROUPS.md section 12.1) sends
+every anchor through all `TILES` tiles once along one fixed Hamiltonian path of the
+mesh, instead of a learned route of at most `visits` tiles. `connected_sweep.rs`
+builds the path by backtracking from the centre, finishing ring k before ring k + 1
+(every step between mesh neighbours); `Step.action` is the neighbour index that
+`destination` maps to the next tile. The 19-tile path is centre, the inner ring, then
+the outer ring walked 3 0 1 2 6 11 15 18 17 16 12 7 (the reverse direction of the
+spec's example, equally valid).
+
+- `forward_from` walks the path when `Draw.sweep` is set: frames = `TILES`, `steer`
+  None, `visits` ignored (it keeps its configured value and its 1..=4 admission).
+  `Draw::greedy(options)` carries the flag to `frozen_forward` (evaluation,
+  completion) and `connected_route::anchor`/`draw` to training and context refill, so
+  every forward follows the run's options, not a global.
+- Frames still record `action`, but `routed(options, ..)` is false under sweep, so
+  neither the wave path nor batch 1 accumulates route gradients or takes route steps.
+- Admission (`connected_route::validate`): requires `credit_mode: anchor_exact` and
+  `visit_norm`; refuses `route_explore`, `balance`, `shared`, `replay`,
+  `restart.replay` and `tail_queries` above 1 (admitted under `wave_order: tile`). Works with
+  `anchor_batch` above 1.
+- Frame-count sites: the telemetry/ledger `VISITS` constants and `max_visits` belong
+  to the legacy path, not connected; the local-update bound counts observed records
+  (now `TILES` per anchor), and `state.epoch` advances per frame (so epoch windows
+  cover fewer anchors, accepted in section 12.1).
+
+### Anchor waves
+
+`connected.anchor_batch` (u32, admitted 1..=128, 512 under tile order, default 1, omitted from serialization
+and identity at 1, run identity above 1) is the number of anchors whose tile credit
+is averaged into one tile update; it targets difference 1 of
+`.omc/plans/connected-v58-update-quality-loop-2026-11-18.md` (the reference path
+averages 32 positions per optimizer step). At 1 the training loop calls
+`connected_step::step` unchanged. Above 1 it requires `credit_mode: anchor_exact` and
+refuses `connected.replay` and `restart.replay` (both assume one update per tile per
+anchor), and run admission requires `anchors`, `checkpoint_every` and `eval_every` to
+be multiples of it. Implementation: `connected_wave.rs`.
+
+Waves are aligned: wave k covers anchors `[k b, (k + 1) b)`, so the numerics are a
+function of the anchor index alone and do not depend on `checkpoint_every`,
+`eval_every` or `connected_eval`, which are not identity. STOP, the wall-clock
+deadline, log rows, checkpoints and evaluations are checked only between waves, so
+they always see a ready, validated state at a wave end, and any wave-end checkpoint
+(including a STOP or deadline one) resumes bit-exactly. Retention probes due inside
+a wave run at its end (a few anchors later; still post-exposure).
+
+Within a wave the tiles (transformations and routes) are frozen: one revision
+snapshot serves every anchor's memory reads. Per anchor, as at batch 1: forward with
+the route draw keyed by `[anchors]` (`route_training` honoured), gather, the route
+gradient at that anchor's advantage `loss - baseline`, E and readout-bias Adam steps
+(their clocks stay equal to `anchors`), predictor fit, gain observation,
+`observe_visit`, memory publication, visit counters, loss and scale counters, the
+cursor and the baseline. Tile credit is summed in two `Accumulator`s outside the
+tile bundles. At the boundary, before the last anchor advances (so the local rate's
+anchor index is that anchor's, as at batch 1): each tile with a route sum takes one
+`RouteOnly` step on its mean (divided by the number of anchors in which it routed) at
+`rate` and the route gain recorded at its last routing anchor of the wave, evaluated
+as batch 1 evaluates it (before that anchor's observations). The gain at the boundary
+itself would be wrong in long waves: `epoch` advances once per published frame, so a
+tile last observed early in the wave would be past the 64-epoch gain expiry and step
+at a neutral 1.0. Then each visited tile takes one
+unit-gain local step on its mean exact gradient at
+`local_rate x restart::factor(...)`, both checked out one tile at a time, so the
+resident cap holds however many tiles the wave touched. The two accumulators live
+outside that cap: up to `2 x TILES` full tile-gradient sets during a wave (route and
+local; §Memory scaling). Means divide by visit count
+(a tile visited twice in one anchor counts twice), as at batch 1; the reference path
+instead divides its batch sum by the batch size. The per-anchor guard becomes a
+per-wave guard: at most one local step per touched tile per wave, so a tile commits
+at most twice per wave (route, local) and memory/gain revision lags are unaffected.
+
+Per-tile training state: the loss EMA and cycle loss fold every anchor that visited
+the tile; the gradient-norm EMA folds once per wave (it is observed by the one local
+step); drift, the Lambert dial and chase, due restarts and forgetting settle once at
+the wave end (`restart::settle`). Under the shared change signal a touched tile adds
+`change x (anchors that visited it in the wave) / (wave length)`, where `change` is
+the whole wave's summed change, so a tile visited on one anchor of eight accrues an
+eighth of it (the factor is exactly 1.0 at batch 1). This is an approximation: it
+spreads the wave's change evenly over its anchors, whereas batch 1 credits each
+visited anchor its own change, and the boundary's local tile steps are part of the
+wave's sum.
+`plasticity_sum` adds the dial times the anchors that visited the tile, so
+`plasticity_mean` stays a per-visited-anchor mean; the reference chase runs once per
+wave rather than once per anchor, so under the Lambert law the realized chase per
+anchor is smaller than at batch 1.
+
+Errors: the wave clears `ready` first and sets it only after the boundary and a
+passing `State::validate`, so a failed anchor leaves the state poisoned rather than
+half applied. `Counters::waves` (`completed`, `tiles_stepped`; omitted while unused,
+validated against `anchors`) is in `connected.json` and the report `mechanism`; log
+rows and the report carry `anchor_batch` and, above 1, `waves` and `tiles_per_wave`
+(interval in rows, lifetime in the report). Untested: a wave error in flight, the
+retention-probe shift and any quality effect.
+
+### Tail queries
+`connected.tail_queries: K` (1..=16, default 1 and then skipped, so K=1 keeps the
+options identity and takes the unchanged wave path) serves K consecutive cursor
+positions as one group inside an anchor wave (`connected_tail.rs`; design in
+docs/HONEY-GROUPS.md §11.2). Groups start where `anchors` is a multiple of K; the
+wave, and so every checkpoint, evaluation and resume, is a multiple of K.
+
+Prefix exactness: the group reads each query's window from its own cursor and
+takes one curriculum fraction (first anchor's draw) applied to each window's own
+length. If every window is a suffix of one byte run (window 0 plus the targets of
+queries 0..K-2) the group shares; otherwise (the epoch wrap) the K positions run
+alone on the ordinary path. With `prefix_conv` and `rope`, pre-RMS rows are built
+once over the run, and each query re-pools `log_spans` (or landmark spans) over its
+slice. A window starting after run byte 0 rebuilds its first `max lag` rows (3 or
+16), whose conv taps fall outside the window; every other row is bit-equal. Without
+conv or under absolute positions a row depends on its window start, so each query
+gets a fresh build. Either way each prefix equals a fresh build at its position.
+
+Ordering: E, bias and conv are frozen across the group (so every gather passes the
+prefix version check). Each query advances the cursor, `anchors` and the baseline
+as at K=1 and keeps its own route draw, memory read, observation and tile credit
+into the wave's `pending`; the group's K shared steps then run in cursor order, one
+Adam tick each, before the last query advances. The wave boundary still precedes
+the wave's last advance. Records keep `shared_revision = anchors` although the
+weights they saw are the group start's. Group prefix time counts as `prefix`.
+Refused with K>1: `context_rows`, either replay, `connected.shared`. Evaluation and
+completion are single-query. Untested: any quality effect.
+
+### Tile-order waves
+`connected.wave_order: "tile"` (default `"position"`, then omitted from serialization so
+earlier identities hold; run identity when `"tile"`) runs an anchor wave of N positions as
+five passes (docs/HONEY-GROUPS.md §13.1 as revised by §13.9; `connected_tile_wave.rs`,
+`connected_tile_wave_forward.rs`, `connected_tile_wave_admit.rs`):
+
+1. Build (`prefix`): every window on a cursor copy under the wave-start shared weights; tail
+   groups of K use `connected_tail::prefixes_at` and one curriculum draw keyed by the group's
+   first anchor (`curriculum_at`), under the wave-start baseline.
+2. Forward (`route`): along `connected_sweep::path()`, each tile read once and run for all N
+   positions, frames kept. Memory reads see the wave-start epoch and shared revision.
+3. Readout (`gather`): `shared.task` per position.
+4. Backward and step (`gather`, then `boundary` per tile): along the reversed path, each tile
+   read once for all N backwards. The check is only `tile.version == frame.version` for that
+   frame (a new contract: `gather`'s all-versions check fails once any tile has stepped).
+   Gradients sum into that tile's `Accumulator` in cursor order; the frame caches are
+   dropped; the tile takes its one unit-gain mean local step at
+   `local_rate x (mean curriculum scale) x restart::factor(start + N - 1)`, the GPU wave
+   queue drained inside it (`flush_wave_tile`). Its counters wait for pass 5.
+5. Bookkeeping (`shared`): per position in cursor order the position-order sequence
+   (observe and publish, visits, advance, loss folds); before the last advance, the N
+   deferred shared steps, each at `rate x` its own curriculum scale, then the tile updates'
+   counters in tile-id order. Then `restart::settle` once.
+
+Equivalence: with K = N, history off and no curriculum, tile order is bitwise equal to the
+position-order wave (losses, tile bytes and revisions, every state payload): both freeze
+tiles and shared weights over the wave, step tiles from the same means, sum each tile's
+gradients and the float counters in the same order, and publish records with the same
+`shared_revision`. Restart signals stay equal because `TileSignal` keeps input, gradient
+and loss in separate EMAs (`connected_tile_signal.rs` `observe_input`/`observe_gradient`/
+`observe_loss`), each fed in the same order; `origin` and plasticity change only in
+`settle`; so restart is admitted. What changes with K < N or history on: shared weights
+step only at wave end, and memory reads see only earlier waves' records, so admission
+requires `memory_lag >= anchor_batch` (`memory_lag` admits up to 512 under tile order, 64
+otherwise). Records also age out after 64 epochs (19 per position under sweep), so only
+the last few positions of the previous wave are eligible; watch `memory_reach`.
+
+Under K > 1 (and for every position, whatever K) the shared weights and the curriculum
+baseline (`connected_landmark::curriculum_at`) stay at their wave-start values for the whole
+wave. Memory capacity also bounds what a wave can read: `publish` keeps at most
+`memory_capacity` records (admitted 8..=64), so with 19 records per position every position
+of a wave reads the same last ~capacity/19 positions of the previous wave; capacity, not
+`memory_lag`, is the binding limit. A read is a linear scan over the held records (two
+cosines and one correction add per record), so its cost grows linearly with capacity.
+`memory_reach` carries `records_per_read`, `mean_lag` and `lag_max` per interval and
+`session_lag_max`.
+
+Evaluation under tile order (`connected_eval_tile.rs`) scores each probe in batches of
+`anchor_batch` positions: one tile-major forward (each path tile read once), readout, then
+one tile-major backward without gradients for the observe corrections, published per
+position in order. Position-major evaluation lets position t read records published by
+t-1 (`Replay::observe` publishes after every scored byte); batched evaluation lets a batch
+read only records of earlier batches, so the report labels it `memory_policy:
+"isolated-observe-then-frozen-local-lanes-tile-batch-v1"`. With history off the two are
+bitwise equal. Completion and samples stay position-major (single-stream generation).
+
+Admission: `route_training: sweep`, `write_behind_tiles: 0`, `anchor_batch` 2..=512 (position order keeps 128),
+`resident_tiles == workers`, no `context_rows`, `context_gate` or `shared`, and K above 1
+is admitted with sweep only here. Run admission refuses an estimated wave activation above
+256 MiB: N x 4 bytes x (2 x rows x width + TILES x ((16 + heads) width + 6 ffn + heads x
+rows)) at the candidate geometry, rows = `log_spans(window)` rows or else the window (an
+upper bound under landmark spans). Logs and the report add `wave_order` and
+`wave_activation_bytes`, the measured peak bytes of windows, frames and window adjoints
+(process lifetime); `paging.peak_resident` is the store's loaded-tile peak. Untested: the
+GPU wave queue under tile order (19 flushes per wave) and any quality effect.
+
+### Trace memory
+`connected.memory_kind: "trace"` (default `"records"`, then omitted from serialization so
+earlier identities hold) replaces the source of every tile's `history` input with the tile's
+own fast-weight traces (docs/HONEY-GROUPS.md §14 as revised by §14.6 and its review;
+`connected_trace*.rs`). Each tile owns six width x width FP32 matrices: content traces
+(key -> unit output) with half-lives N x {1, 16, 256, 4096} anchors, N = `anchor_batch`
+(32, 512, 8192, 131072 at N = 32), and credit traces (key -> post-score correction) at the
+two fastest, since a correction map goes stale as the tile moves. Rates are
+`b = 1 - 2^(-1/half_life)`. Half-lives are wave multiples because reads see wave-start
+traces and writes land at wave end, so a trace faster than a wave is never read fresh.
+`connected.trace_credit: false` keeps content traces only (credit traces stay zero).
+
+- **Centring.** One shared key mean per tile and one value mean per family (content,
+  credit), all moving at the fastest rate; each is seeded with its first observation and
+  that write is skipped. Slow traces therefore centre with a mean that has converged,
+  instead of each crawling from zero at its own slow rate.
+- **Write (delta rule**, Schlag, Irie, Schmidhuber 2021, "Linear Transformers Are Secretly
+  Fast Weight Programmers", arXiv:2102.11174): `T <- T + b (v - T q) q^T`, q the centred
+  unit key, v the value minus its family mean. A pair already stored writes nothing; a
+  Hebbian sum would add it again. Each trace is then scaled down to RMS `1/sqrt(width)` (the
+  Frobenius norm of `width` unit associations) if above it.
+- **Read**: `history = unit_clip(sum_k g_k T_k q)`. Each `T_k q` predicts the **deviation
+  from its family's mean value**, not the value: the mean is never added back. Gates start
+  at 0.3 (two fast content traces and the credit traces) and 0.1 (slow content), and stay in
+  [-1, 1]. `unit_clip` keeps the tile's `||history||^2 <= 1.000002` refusal.
+- **Gates** are trained from the pulse-path history adjoint: `pulse::backward` keeps the
+  `[d..2d]` tail and `Tile::backward_with_cache` returns it beside the input adjoint. Per
+  read, `dL/dg_k = (J^T a) . T_k q` with J the unit-clip Jacobian (identity inside the
+  ball, `(I - h h^T)/|s|` outside). The router (`routing.rs`) and the FFN slice hash also
+  read `history` but give it **no credit**: route credit is detached and the hash is
+  discrete. Admission keeps `slice_mode: full` and sweep routes for this reason; loosening
+  either must revisit the gradient. The wave's mean gate gradient takes one Adam step
+  (Kingma & Ba 2014, arXiv:1412.6980) at the tile step's rate, moments stored with the
+  traces.
+- **Where**: reads in pass 2 from the tile already read for the forward (`read_tile`; a tile
+  without traces reads zero); in pass 4, inside the tile's step lease and after the step,
+  one gate step and then every position's write in cursor order (`connected_trace::train`).
+- **Records stay**: training's `observe` still builds and publishes the `Record` that feeds
+  the predictor fit, Lambert gain and restart; only the tile input changes source.
+
+Admission (`connected_trace::validate`): `wave_order: tile`, `route_training: sweep`,
+`slice_mode: full`, `credit_mode: anchor_exact` (lanes refused; already implied by sweep
+waves), `history` on, no `replay` and no restart replay. A `memory_kind: records` training
+run sets `Store::refuse_traces` and refuses any `HWCONN03` bundle it loads.
+
+Evaluation and completion never write the store: `Replay` copies every tile's traces into an
+`Overlay` when it begins, reads it instead of the store, writes it after each scored
+position (content from the frame output, credit from the post-score correction) and drops
+it with the replay. Gates are frozen there, and evaluation publishes no records under trace
+memory (nothing reads them). The tile-order activation estimate adds the overlay (19
+tiles' traces). `connected_eval::run`'s unchanged-tile check holds.
+
+Storage: a tile with traces is written as `HWCONN03`: the `HWCONN02` bundle followed by
+width, count, the six matrices, the key, content and credit means, the seed flags, gates,
+gate moments and gate step, all inside the bundle hash and refused on any shape, range or
+hash mismatch. Tiles without traces keep `HWCONN02` byte for byte, so record-memory
+checkpoints load and write as before. Traces are never part of an MXFP4 or other precision
+view. Traces start at zero on a tile's first trace step.
+
+Logs add `history_norm_mean` under both memory kinds (mean post-clip history norm over the
+interval's training reads, so records and traces compare directly) and, under trace,
+`trace_memory`: `read_norm_mean` (pre-clip), `anchor_batch`, `half_lives`, `trace_credit`,
+and per trace the mean over tiles of the latest gate and trace RMS (process-lifetime
+telemetry, never state). Honest limit: fixed matrices cannot hold a separate record per
+anchor; every anchor contributes, and what survives is a blend weighted toward what the
+traces did not already predict.
+
+`connected.wave_rate_scale: false` (default true) drops the curriculum rate scaling under
+tile order: the tile step uses `local_rate` and each deferred shared step `rate`, unscaled.
+
+### Deep rows
+EXPERIMENT, no measurements (docs/HONEY-GROUPS.md §16.3, design v2 in §16.4).
+`connected.deep_rows: R` (default 0, then omitted from serialization so earlier identities
+hold; admitted 1..=32) lets the tile at sweep-path depth k >= 1, for position t, attend the
+window rows **plus** the outputs of the path tile at depth k-1 for positions t-1 ... t-R.
+Depth 0 keeps window rows only. `connected.deep_rows_credit` (default true, omitted when
+true) sends deep-row adjoints to earlier same-wave positions; false detaches them (gate and
+type still train). Code: `connected_deep.rs` (gate, rolling cache, sources),
+`connected_deep_wave.rs` (batch rows, pass-4 credit), `connected_deep_admit.rs`,
+`connected_deep_telemetry.rs`, `tile_deep.rs`, `attention.rs` `forward_rows`/`distance`,
+`attention_reverse.rs` (deep-row sink), `connected_tile_wave_backward.rs` (pass 4).
+
+- **Row-to-byte mapping.** Training anchor at cursor offset t has the window
+  `pending_prefix` = bytes ..t-1 (with `[START]` first while t + 1 <= window,
+  `core_corpus.rs:255-262`) and target byte t; consecutive anchors advance one byte. Rows are
+  oldest first, so the newest row (the last, byte t-1) has rope distance 0
+  (`attention.rs:23` `distance`, used at `:68`), and under `log_spans` rows at distance < 32
+  are single bytes (`connected_landmark.rs:95`, width `max(1, dist/16)`), so window row j back
+  is byte t-1-j (`[START]` at j = t). That byte is the newest row of position t-j, whose tile
+  output is deep row j: **deep row j (position t-j) takes rope distance j**, exactly the
+  distance of the window row for that position's newest byte. The query is the tile input,
+  not a row. The window rows keep their own distances; deep rows are appended after them
+  with an explicit distance (`distance(shallow, pos) = pos - shallow + 1` for pos >= shallow)
+  rather than reordering the window. R <= 32 keeps every deep row on a single-byte row's
+  distance. Admission therefore requires `log_spans` and `rope`.
+- **Rows.** `row_j = g (o_{t-j} + tau)`, g a learned scalar gate and tau a learned type
+  vector per reading tile, both starting at exactly 0. Same-wave sources come from the held
+  frames (`frames[s][k-1].output`), older ones from the rolling cache. **Honest difference
+  from §16.4 item 3:** with g = 0 the rows are zero vectors, but each still takes softmax
+  mass (its logit is exactly 0), so the forward is *not* identical to `deep_rows: 0` at
+  initialisation; window rows' logits are unchanged (contract test). The gate still receives
+  gradient at 0 (`dL/dg = sum_j a_j . (o_j + tau)`), tau only once g moves (`dL/dtau = g sum
+  a_j`). Gate clamped to [-1, 1] after each step; tau unbounded.
+- **Gate training.** The wave's mean gate/type gradient takes one Adam step (Kingma & Ba
+  2014, as the trace gates, `connected_trace_gates.rs`) at the tile step's rate, inside the
+  tile's lease after its step (`connected_deep_wave.rs` `train`). A tile's gate is created at
+  0 on its first deep step.
+- **Credit.** In pass 4 (reverse path order) each position runs in cursor order through tile
+  k; `Tile::backward_deep` returns per-row adjoints a_j through the attention scores and
+  values. For a same-wave source s, `g a_j` is queued; after every position of depth k the
+  queue is added to `adjoints[s].upstream` in production order (reading position ascending,
+  then j ascending), so the sum is deterministic and lands before depth k-1 records its
+  correction and runs its backward. Cached rows are detached (no credit).
+- **Rolling cache** (`connected_deep::Cache`). The cache holds, per path depth 0..17, the
+  outputs of the last R positions keyed by position; tile k reads depth k-1 (equivalently,
+  each tile's own last R outputs for the next tile). It is independent of tile residency, so
+  one tile stays loaded at a time. Pushed after pass 4 with the wave's (pre-step) outputs.
+  Cleared at stream start (a window at cursor offset 0, `[START]`) and on any key gap; a
+  stream start inside a wave also cuts same-wave rows before it. **Checkpointed** in
+  `connected.json` (`deep`, absent without the option), so resume at a wave end is
+  **bitwise** (contract test). Size 18 x R x width x 4 bytes (288 KiB at R = 32, width 128).
+- **Evaluation and completion** build rows with the same `Batch`/`Cache` code. A `Replay`
+  owns a fresh empty cache (never the training cache); tile-major evaluation batches and
+  single positions (`score_at`, generation) read and push it, so a position sees the same
+  R rows (same positions, same distances) in training, in batches of any size and position
+  by position once warmed (contract test, losses equal bitwise). Position-major scoring
+  under deep rows runs as a tile-major batch of one. Evaluation corrections (overlay writes,
+  published records) do not include cross-position credit.
+- **Storage.** A tile with a gate is written as `HWCONN04`: the `HWCONN02` body, a flags
+  word (1 traces, 2 deep rows), the traces if flagged, then width, gate, type, gate/type
+  moments and step, inside the bundle hash and refused on any shape/range mismatch. Tiles
+  without a gate keep `HWCONN02`/`HWCONN03` byte for byte (the depth-0 tile never gets one).
+  A run without `deep_rows` sets `Store::refuse_deep`. FP32, outside any precision view.
+
+Admission (`connected_deep_admit.rs`): `wave_order: tile`, `route_training: sweep`,
+`log_spans` and `rope`; refuses `context_rows`/`context_gate`; admitted with either memory
+kind and with `history: false`. The tile-order activation estimate adds R rows, their head
+probabilities and adjoints per frame, plus the cache. The rotation probe refuses deep-row
+checkpoints. Logs add `deep_rows`: `gate` per tile and `gate_mean`, `deep_to_shallow_rms`
+(mean deep-row RMS / mean window-row RMS over deep visits), `deep_mass` (attention mass on
+deep rows, averaged over heads and over all deep visits, i.e. over depths 1..18), and
+`loss_by_wave_quarter` (training loss by `t mod N` in four buckets); process-lifetime
+telemetry, never state.
+
+### Rotation probe
+`hexweave probe-rotation --config <run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 4096]`
+(`connected_completion_rotation.rs`, `connected_rotation_math.rs`) loads a checkpoint
+snapshot as `reach` does, runs frozen sweep-path forwards over `positions` consecutive
+training-stream positions from the checkpoint cursor in tile-major batches of 32 (each path
+tile read once per batch, within the residency cap), and refuses any change to the store
+fingerprint or snapshot. Memory reads go to a scratch copy of the state; nothing is written.
+The first half fits, the second half reports.
+
+- Representation: for each consecutive path pair (k, k+1), with X and Y the two tiles'
+  outputs, the fraction of Y's variance (about its fit-half mean) explained by the identity,
+  by orthogonal Procrustes with one scale (Schönemann 1966; polar factor of `X^T Y` from the
+  cyclic Jacobi eigenvalue algorithm on `M^T M`), and by ridge least squares (ridge 1e-4 x
+  the mean diagonal of `X^T X`, Cholesky).
+- Function: for each interior step j, the mean readout loss on the report half when tile j's
+  output is replaced by its input (identity skip) or by the rotation+scale fitted from its
+  input to its output; later tiles see the unskipped pass's histories. Reported with the
+  unskipped loss, per j and as means.
+- Depth curve: `depth_curve` lists, for j = 0..=19, the mean report-half readout loss
+  (`shared.task`) of the state after j path tiles: frame j's input, and for j = 19 the final
+  output, so its last entry equals `loss`. `all_skipped_loss` is the j = 0 value (the route
+  entry state, the window's newest row, with no tile). Intermediate states are post-visit
+  normalized exactly as the final one. The probe refuses `deep_rows` checkpoints (its skip
+  continuations do not rebuild deep rows).
+
+### Lambert plasticity (experimental)
+
+EXPERIMENT, may be removed or changed; a hypothesis with no measurements.
+`restart.law: "lambert"` (default `"restart"`, `connected_plasticity`) replaces
+discrete restarts with a continuous dial. It requires `signal: "tile"`, a
+`threshold` (the bar), `floor > 0` and a constant `local_decay` (which it ignores),
+and refuses `adapt`, `stagger`, a non-default `clamp`, `replay` and `forget: false`
+(an explicit default value is indistinguishable from absent and is accepted). On
+each visited anchor, after its commits: `drift` = the tile distance d; before the
+signal's warm-up the dial holds at 1 (full rate), after it `plasticity = W(e d / bar)`
+with the principal [Lambert W](https://dlmf.nist.gov/4.13)
+(`connected_gain::lambert_w`), so d = 0 gives 0, d = bar gives 1 and larger d grows
+logarithmically; then the reference chases the EMA,
+`reference += min(1, plasticity / 64) (ema - reference)`, so drift raises
+plasticity, which pulls the reference in and lowers drift. The tile rate is
+`local_rate x max(floor, plasticity)`; `origin` is not used. The dial caps at 4
+(W(4 e^4) = 4, reached at d >= 4 e^3 bar, about 80 bars); inputs past the cap skip
+`lambert_w`, so its 1e6 input bound is never reached. `plasticity_sum` (reported as
+`plasticity_mean`) gives the realized average dial, including warm-up anchors at 1.
+Fixture, 2,400 anchors, warmed tiles only (end-of-run distance in brackets): bar
+0.05 gave dials 0.24-0.44 (d 0.006-0.013), bar 0.2 gave 0.13-0.19 (d 0.010-0.017; a tile warmed 40 anchors before the end read 0.015)
+and bar 1 gave 0.04-0.07 (d 0.015-0.027); lifetime means including warm-up were
+0.50-0.83, 0.32-0.75 and 0.21-0.78. The loop settles where the chase balances input
+drift, at distances well below the bar, so these dials sit below 1.
+
+### Visit balance
+
+EXPERIMENT (test F of `.omc/plans/connected-v58-update-quality-loop-2026-11-18.md`, extended):
+"learn faster where visited less", applied to the tile rate, training route choice and
+shared-memory retention. `connected.balance` = `{horizon, rate, route, memory}` (absent is
+today's behaviour and omitted from identity; present is run identity, with defaults inside the
+block omitted). Admission: `horizon` 64..=65536 (default 1024), `rate` [0, 1] (default 0),
+`route` [0, 2] (default 0), `memory` (default false); a block enabling none of the three is
+refused, and `rate > 0` or `route > 0` requires `credit_mode: anchor_exact` (the estimate counts
+live-route visits, which equal the local steps only there; under lanes the steps follow lane
+routes). `memory` is admitted in every mode. Implementation: `connected_balance.rs` (validation and report in
+`connected_balance_check.rs`).
+
+Estimate (`State.balance`, `connected_balance::Estimate`, in `connected.json`, omitted when
+absent; training-side only, never in tile bundles, never read by evaluation or completion).
+Each completed anchor folds, in `connected_step::advance` (per anchor under waves), the
+indicator "the live anchor route visited tile k" into `share[k]` with weight
+`max(1/n, 1/horizon)` for the n-th anchor: a running mean for the first `horizon` anchors, then
+an EMA of that horizon (the `TileSignal` warm start, so there is no zero-start bias). Replayed
+and lane routes are not observed. Every route enters at `START_TILE`, so its share is pinned at
+1 and says nothing about whether the router chose it; it is excluded from the ratio. With `mean`
+the average share of the other `TILES - 1` tiles, `r_k = mean / max(share_k, 1e-6)` for those
+tiles and `r = 1` for the start tile, so its rate multiplier is exactly 1 and a route to it gets
+bonus exactly 0; its share and advantage statistics are still tracked and reported. Every ratio
+is 1 (multiplier exactly 1.0, bonus exactly 0.0) until the estimate has seen `horizon` anchors,
+which removes the clamp-sized swings of the first anchors' running mean, and while the outer mean
+share is at most 1e-6 (for example when the first anchors all halted at the start tile), which
+would otherwise push every neighbour to the +2 clamp. An all-zero bonus takes the untilted route
+path bit for bit.
+
+- `rate`: every local tile step multiplies its rate by `clamp(r_k ^ rate, 1/4, 4)`
+  (exactly 1 at `rate` 0). `connected_balance::rate_factor` = `restart::factor` (floor, decay,
+  plasticity dial, Lambert law) times this multiplier, and is the one helper every tile step
+  uses (`connected_lane_apply`, restart replay, the restart report's `rate_factor`), evaluated
+  when the step is applied, so it composes with waves. The restart report's `rate_factor`
+  therefore includes the balance multiplier. When the uniform `max_update_norm` cap binds, the
+  realized step and its decay are rate-independent, so the multiplier (like any rate factor)
+  has no effect on that step. `validate_run`'s decay-safety bound uses
+  `local_rate x max(1, plasticity) x 4` whenever `rate > 0`.
+- `route`: every training-time route draw built by `connected_route::draw` (live anchor,
+  prioritized and restart replay) adds
+  `clamp(route x ln r_j, -2, 2)` to the logit of each neighbour action whose destination is
+  tile j; halt gets 0. Implemented as `p_a e^{b_a}` renormalized (equal to the softmax of the
+  adjusted logits), then sampled with the pass's generator or, under greedy training routes,
+  argmax. The route update credits the action taken but its score-function gradient uses the
+  model's own unadjusted policy (`routing::policy` recomputes it), so the update is off-policy:
+  a biased gradient whose bias is bounded by the ±2 logit clamp (at most a factor e^4 between
+  two actions' sampling odds) and not corrected by importance weights. Lane draws
+  (`connected_route::lane`) are never tilted, by construction: evaluation and completion replay
+  reuse the lane path, so a relaxed admission rule still could not tilt them; evaluation's own
+  anchor forward passes `Draw::GREEDY`.
+- `memory`: when the FIFO is full, `Memory::publish` evicts the oldest record of the tile
+  holding the most records (ties: the globally oldest of those) instead of the globally oldest
+  (`Memory.balanced`, serialized only when true). Removal from the middle keeps the vector in
+  publication order, so the epoch-monotonicity checks, `query`/`query_before` eligibility (a
+  per-record test), `forget(tile)` and the publication counters are unchanged. Evaluation and
+  completion build their isolated memory through the same `connected_balance::memory`, so they
+  use balanced eviction exactly when training does.
+
+Limits of `memory` (at the default `memory_lag` of 1; a larger lag lets eviction change what
+anchor-exact training reads, see
+[memory reach](#memory-reach-and-visit-normalization-switches)): a training read accepts only
+records whose shared revision lags by at most one anchor (`eligible`) and that are at most 64
+epochs old. With `anchor_exact` credit, four
+visits and capacity 32, eviction never reaches the current or previous anchor's at most eight
+records, so the policy changes which stale records are kept but not what training retrieves; the
+flow test asserts the same routes and losses with different held records. It can matter in training only when one or two anchors
+publish more than the capacity (lanes or hybrid credit), and in evaluation and completion, where
+the shared revision is frozen and every record within 64 epochs is eligible. So a `memory: true`
+arm mostly changes how it is scored, not how it trains. Balanced eviction counts every held
+record, eligible or not, so under lanes it can evict a still-eligible record of a tile that holds
+many stale ones and reduce usable retrieval. Under `anchor_exact` it does not affect
+training at all, only evaluation scoring, so it must not be used in a pilot whose held-out scores
+are compared with runs without it.
+
+Reporting (log rows and the report, `balance`): per tile `visit_share`, `rate_multiplier`,
+`route_bonus` (the current per-destination bonus, null without `route`), lifetime
+`route_decisions` (live-anchor decisions under a nonzero bonus) and `route_changed` (those whose
+adjusted argmax differs from the unadjusted one: for greedy routes, choices the bonus changed; in
+sampled mode a proxy) and `route_bonus_mean` (mean absolute neighbour bonus per decision), and `memory_records` held.
+The estimate also keeps, with the same horizon and warm start, an average of the anchor
+advantage `loss - baseline` (the baseline before `advance` updates it, as the route update uses)
+over anchors that visited the tile (`advantage_visited`, 0 until a visit) and over those that did
+not (`advantage_unvisited`); `worth` = unvisited minus visited (positive: anchors through the
+tile do better), null until both sides have a sample (always for the start tile, which is never
+unvisited). This is a correlational estimate, not an
+ablation: the model chooses its routes, so visited and unvisited anchors differ in content.
+
+Fixture magnitudes (`the cat sat on the mat.`, 80 anchors, horizon 64, so 16 live anchors after
+warm-up, debug build): `rate` 1 gave outer-tile multipliers 0.83-1.35 (outer shares 0.18-0.30) and
+exactly 1 on the start tile; it changed E and the tiles, though the summed fixture loss over those
+16 anchors matched the run without balance to every printed digit. `route` 2 under greedy routes
+gave outer bonuses −0.51 to 0.89 (0 towards the centre), a mean absolute bonus of 0.33-0.80 per
+tilted decision, changed 23 of 45 tilted live-anchor decisions and lowered the largest outer
+tile's share of outer visits from 0.32 to 0.21. Untested: `memory` under lanes, hybrid and
+anchor-predicted credit (the flow test runs in both the 7- and 19-tile builds),
+`route` under prioritized or restart replay, and any quality effect.
+
+### Memory reach and visit normalization switches
+
+EXPERIMENT (`.omc/plans/connected-v58-update-quality-loop-2026-11-18.md`, differences 5 and 6):
+two switches for the last untested differences from the reference path. Both are omitted from
+identity and serialization at their defaults, so existing configs, checkpoints and the golden
+trajectories are unchanged; a non-default value is run identity.
+
+`connected.memory_lag` (1..=64, default 1) is the largest shared-revision lag a memory read
+admits (`connected_retrieval::eligible`, `Memory.lag`, serialized only when not 1 and checked
+against the options by state validation). Every reader goes through the one `Memory`: the live
+anchor (`connected_reach::anchor_read`), lanes, prioritized and restart replay (`query_before`)
+and frozen evaluation/completion replay, whose memory `connected_balance::memory` builds from
+the checkpointed options.
+
+Causality does not depend on the lag. A record's shared revision is fixed at publication: an
+observed record carries the index of the anchor whose label produced it; a lane (predicted)
+record carries E's Adam step after that anchor's E step, its index plus one. A record's shared
+revision is therefore never below the index of the label it derives from. A replay of position
+`p` admits only shared revisions strictly below `p` (`query_before`'s cutoff), so only labels of
+earlier anchors; the lag only lowers the floor to `p - memory_lag`. A live anchor reads during
+its forward pass, before its own gather and publication, so memory then holds only records of
+earlier anchors (its lag-0 records are the previous anchor's lane records). Evaluation and
+completion freeze the shared revision, so every record there has lag 0 and `memory_lag` does
+not change them: they already read every record within 64 epochs, the train/evaluation read
+mismatch that a larger lag narrows.
+
+Effective reach. The lag is one of four limits, and the other three are unchanged:
+- Event age 64 epochs: one epoch per published record, so about 16 anchors at four visits per
+  anchor (fewer under lanes, which also publish predicted records).
+- Capacity (default 32, at most 64): FIFO keeps about 8 anchors at four records per anchor, 16
+  at capacity 64. At the default capacity a lag above about 8 has no effect.
+- Source-tile revision lag 8: a tile that both routes and takes a local step commits twice per
+  anchor, so the always-visited start tile's records expire after 4 anchors whatever the lag; a
+  rarely visited tile's records are bounded by the other limits instead.
+- `balance.memory`: at lag 1 it changes only which stale records are held; with a larger lag
+  those records become readable, so balanced eviction changes anchor-exact training too.
+
+Logs carry `memory_reach` per row: `memory_lag`, `reads` (live training-anchor reads in the
+interval), `records_per_read`, `mean_lag` (mean shared-revision lag of the averaged records) and
+`session_lag_max`; the report carries session totals. The tally (`State.reach`) is session-only,
+so a resumed run restarts it; lane, replay and evaluation reads are not counted.
+
+`connected.visit_norm` (default true) gates v4's post-visit RMS normalization. It is a `Knobs`
+field (serialized only when false) set from the options by `Config::knobs`, and by
+`tuning::set_connected` at every training step, wave and frozen replay, so evaluation and
+completion use the checkpoint's setting whatever the thread held. Off, `tile_cache` keeps no
+`output_norm`: the visible output is the raw residual sum, `raw_adjoint` is the identity and
+`raw_rms` is measured, in the one cache every forward, gather, local backward and lane uses, so
+forward and reverse stay consistent (the central-difference row in `connected_curve_contracts`).
+The readout, routing and predictor features RMS-normalize their own inputs and are unchanged;
+the returned correction scales with the inverse RMS at the readout, as before v4. The 1e3 visit
+bound still applies, now to the stream itself: a run whose stream outgrows it stops with an
+error rather than being stabilized. Tile bundles and the paged store hold no setting.
+
+Fixture magnitudes (debug build, two visits, anchor-exact FP32, 48 anchors): without
+normalization raw visit RMS stays near 1 (interval mean 1.008, maximum 1.10, against 1.007 and
+1.12 with it), losses differ only in the third decimal and neither arm's loss falls, so the
+fixture shows neither divergence nor benefit. Untested: whether the stream grows over a long run
+without normalization (the v3 pilot's alignment growth is the risk), any quality effect of either
+switch, and `memory_lag` under lanes, hybrid or waves.
+
+### Shared sections
+
+EXPERIMENT, a hypothesis with no measurements. `connected.shared` =
+`{sections, wave, queue, teach, credit}` (absent is today's behaviour and omitted from identity;
+present is run identity, defaults inside the block omitted). Admission: `sections` 1..=4
+(required), `wave` 1..=64 (default 8) and a multiple of `anchor_batch`, `queue` (default true),
+`teach` in [0, 0.5] (default 0), `credit` `"mix"` (default) or `"entry"`; `credit_mode:
+anchor_exact` only; `connected.replay` and `restart.replay` are refused (replays do not read the
+sections). Run admission requires `anchors`, `checkpoint_every` and `eval_every` to be multiples
+of `wave`. Implementation: `connected_sections.rs` (storage), `connected_sections_config.rs`
+(options), `connected_sections_check.rs` (validation, report), `connected_sections_read.rs` (read,
+write credit, teaching), `connected_sections_write.rs` (wave loop, queue, write).
+
+Storage. Each section is a `Tile` of the centre tile's shape (`Tile::new(geometry, START_TILE,
+seed')`, so `tile.id` is `START_TILE` and slice-mode hashing treats it like the centre) with its
+own Adam `Latents`, initialized exactly as a tile (FP32 masters from the trits under FP32). Its
+seed block is the one a tile with id `TILES + k` would get, disjoint from every tile's and from
+E's. Sections live in `State.sections`, not in the paged `Store`: the store's slots, heat, lease
+flags, versions arrays and `quiescent` check are all sized `TILES`, and `geometry.shapes` refuses
+ids >= `TILES`, so extending it would touch every paging path for four never-evicted bundles.
+They are pinned (never paged or evicted), outside `resident_tiles`, and checkpointed as common
+payloads `section-<k>.bin` in the unchanged tile codec (direction history all zero: sections
+never track trit reversals), bound by the manifest and hash-checked on load; their hash,
+version and steps sit in `connected.json` under `shared.bundles`. The report's `resident_bytes`
+counts packed trits, masters, moments and the FP32 view. `causal plan`'s ledger has no
+connected options and is unchanged.
+
+Read (every anchor, training, evaluation and completion alike). With x the prefix's last row (the
+state that entered the route before), r = mean over sections of `section.forward(x, prefix,
+zeros)` (zero history: sections read no memory), and the route starts at `N(x + r)`, N the
+post-visit RMS normalization when `visit_norm` is on (the identity otherwise), the convention a
+visit's output gets. A section is an ordinary residual tile: its output is `s_k = N(x + delta_k)`,
+close to x because x already has RMS 1 and delta_k is small, so r is close to x and the entry is
+close to `N(x + mean(delta_k) / 2)`. The read therefore mostly re-adds x; what the sections
+contribute is about half their mean residual change, which `read_delta` measures. The read is
+detached in the reverse pass: the adjoint reaching x (and so E's last prefix row) is N's backward
+of the route's input adjoint; no adjoint flows into the sections or through their attention over
+the prefix. The full derivative is `d entry / dx = Nback (I + dr/dx)` with dr/dx close to the
+projection orthogonal to x, so detaching roughly halves E's direct last-row gradient compared
+with the true one. Sections commit only at shared-wave ends, so every anchor of a wave reads the
+same frozen weights.
+
+Write credit (per anchor, after `gather`). `credit: "mix"`: w_i = W(e x_i) / Σ_j W(e x_j) over
+the route's visits, x_i = the visited tile's `TileSignal` distance / its `bar` (the Lambert law's
+input), W the plasticity dial `connected_plasticity::dial` (principal Lambert W, capped at 4, so
+x_i past about 80 bars ties). Equal weights 1/n when any visited tile's signal is unwarmed, its
+bar is 0 (no `threshold`), `restart` is absent, or every W is 0; `lambert_share` reports how often
+the Lambert weights applied. "Mix of local credit" is read as the mix of the visited tiles'
+output corrections c_i (the unit-clipped adjoints at their outputs, the vectors memory records
+and the predictor already treat as local credit): u = Σ w_i c_i is taken as the section's output
+adjoint, and the section's gradient is its own backward from u at (x, prefix, zero history).
+Mixing the visited tiles' parameter gradients instead is ill-posed (route rows differ in shape by
+tile). `credit: "entry"`: the section's output adjoint is `unit_clip(g_r / K)`, g_r the exact
+adjoint at the read (`Credit::read_adjoint`, the vector `gather` adds to the last prefix row) and
+K the section count, since r averages the K outputs: the section's true gradient through the
+read, up to the clip. In both modes `credit_alignment` is the lifetime mean of cos(u, g_r) (0 when
+either is zero): a mix that does not point where the loss gradient points reads near 0. Each
+anchor queues (x, prefix memory, the chosen adjoint); the queue is session-only and empty at
+every wave end, which is where checkpoints, evaluations, STOP and the deadline fall
+(`connected_wave::step` runs a whole shared wave).
+
+Write (wave end, `connected_sections_write::finish`). m = the wave's mean x and c the queue's
+`centre`, an EMA of earlier waves' m (weight `max(1/n, 1/16)` for the n-th wave, folded in after
+the match; absent before the first wave, when no section has a key). Wave means share a large
+common component (position `window - 1`, normalized rows), so uncentred cosines are all near 1.
+match_k = `clamp((cos(m - c, key_k - c) + 1) / 2, 0.05, 1)`, 1 without a key, 0.5 when either
+centred vector is zero; each section's last `match` is reported. With `queue`: every priority
+gains its match, the highest priority wins (ties within relative 1e-9 go to the section written
+longest ago, never-written first, then the lowest index), the winner pays `Σ_k match_k x r`,
+`r = clamp(size / EMA(size), 0.5, 2)` (1 on its first write), size the L2 norm of its applied
+Adam steps this wave, and then the mean priority is subtracted from every section, which keeps
+them centred without changing any selection. Without `queue` the highest match wins, same ties,
+priorities stay exactly 0. The winner takes one unit-gain `Mode::Local` Adam step per anchor of
+the wave, each gradient computed against a clone of its wave-start weights, at `local_rate x
+local_decay.factor(last anchor)` (no per-tile restart, plasticity or balance factor: sections
+have none). Then the winner's key (stored uncentred) and size EMA fold m and size with weight
+`max(1/writes, 1/16)`. `update_rms` is size / sqrt(locally updated coefficients). Queue state
+lives in `connected.json` (`shared.queue`), never in a bundle; resume is bit-exact.
+
+Teach (`teach` = tau > 0). A visited tile's exact gradient G(g) comes from its raw output adjoint
+g: `gather` seeds the tile's backward with the unclipped upstream (`connected_anchor::gather`);
+the stored correction is only its unit-clipped copy. The pull direction is `p = (y - s) |g| /
+max(|y - s|, 1e-12)`, y the visit's output and s the anchor's frozen read r: `y - s` rescaled to
+the visit's own adjoint norm (`Credit::adjoint_norms`), so tau is a true share of the update
+instead of a raw `y - s` about 100 times the real credit. The local target `y - g` is blended to
+`(1 - tau)(y - g) + tau (y - p)`, whose adjoint is `(1 - tau) g + tau p`; by linearity of the
+backward in its seed the tile's credit becomes `(1 - tau) G(g) + tau G(p)`, one extra
+parameter-only backward per visit. The adjoint propagated to earlier tiles and E is unchanged.
+At tau 0 the blend is skipped, so updates are bit-identical to `teach` absent.
+
+Monitors (`shared` in log rows and the report; lifetime values in both): per section `writes`,
+`priority`, `match`, `last_write_wave`, `update_rms` of its last write and `weight_rms` (RMS over
+its tile-matrix masters, null before a ternary section's first write); `mean_tile_weight` per
+tile (mean w_i over its visits; collapse onto one tile shows as one tile near 1); `read_delta`
+(mean RMS(r - x) / RMS(x), how far the read moves from the state it is added to; RMS(r) / RMS(x)
+would read about 1 by the residual identity); `credit_alignment`; `lambert_share`;
+`resident_bytes`. Each full evaluation adds `eval.shared`: `heldout_without_shared`, the same
+held-out probes scored with the read skipped (route entry x, the no-shared path), with its own
+`heldout_without_shared_partial`, and `tile_similarity`, the mean pairwise cosine of every tile's
+residual change (output - input; the outputs themselves all sit close to the input) on the same 8
+post-read route-entry states (round-robin first scored positions of the held-out probes, zero
+history; `tile_similarity_positions`). The ordinary held-out score keeps its full budget share;
+the read-free score runs after it under the same cumulative deadline and gets what is left (its
+time counts against the later retention and sample shares too).
+
+Cost per anchor: `sections` extra tile forwards (the read); amortized over a wave, one section
+backward and one Adam step over one section (the write); with teach, one extra tile backward per
+visit. Evaluation scores the held-out probes twice and runs 8 x `TILES` tile forwards. Memory:
+4 pinned sections at width 128 under FP32 are about 4 x 4.6 MB (masters, two moments, view,
+trits); the wave queue holds `wave` prefix copies (L x d x 4 bytes, 256 KiB at a 512-byte
+window, so up to 16 MiB at wave 64); the write holds one cloned section and one gradient.
+
+Limits: sections read no memory and receive no route-dependent input; under `mix` the write
+credit is a proxy (other tiles' adjoints), not the section's own gradient; the read is detached,
+so E learns nothing about it; the quantize audit rounds sections with the tiles. Tested: an
+`entry` write on a fixed fixture input lowers that input's loss; Lambert weights on hand-warmed
+signals (the flow fixture never warms one). Untested: any quality effect.
+
 ## Persistence and measurements
 
-The store retains slot metadata and at most four decoded tile/optimizer bundles,
-counting idle LRU cache entries and uniquely owned worker leases together.
+The store retains slot metadata and at most `resident_tiles` (default `workers`,
+at most four) decoded tile/optimizer bundles, counting idle cache entries and
+uniquely owned worker leases together.
 Read-only access exposes immutable references. Mutable lease access captures the
 pre-update trits for transition tracking and prevents return as a read-only lease.
 Runtime revisions advance even when trits do not change. Dirty bundles remain
@@ -568,10 +1519,11 @@ it cannot establish convergence, better routing or long-term language ability.
 
 At fixed tile dimensions, context, worker count and global-state sizes, adding
 more tiles is intended to keep the dominant resident tile/optimizer working set
-approximately fixed. Cached entries and worker leases share the same four-bundle
+approximately fixed. Cached entries and worker leases share the same resident
 cap. Total parameter count is not the same quantity as resident parameter count.
-Current production code fixes seven tiles and radius-one routing; a larger or
-growing tile bank has not been implemented or measured.
+The tile count is a compile-time constant (§Tile count): seven by default,
+nineteen under the `tiles19` feature. A growing tile bank has not been
+implemented, and no 19-tile run has been measured.
 
 A useful accounting model is `resident_bundles * tile_bundle_bytes + bounded
 worker_scratch + shared_state + per_tile_metadata`. The metadata term grows with
@@ -591,7 +1543,10 @@ than packed weights alone, dominates these bundles.
 
 Four decoded bundles (about 14.26 MiB of array payload) are read-only during
 lane jobs in v3; four job gradients add about 4.30 MiB and the per-tile gradient
-sums held until all lanes finish add up to seven times 1.07 MiB (7.51 MiB); Adam
+sums held until all lanes finish add up to seven times 1.07 MiB (7.51 MiB); anchor
+waves (§Anchor waves) hold a route and a local sum per touched tile outside the
+resident cap, at most 2 x 7.51 MiB (15.03 MiB) at 7 tiles and 2 x 20.42 MiB (40.84
+MiB) at 19 (`4 x` the tile coefficients of §Tile count, per set); Adam
 proposals and one before-update trit snapshot exist only for the single tile
 being updated. This arithmetic excludes other allocations and is not an RSS
 guarantee. The main always-resident arrays at width 128 are embedding plus Adam
@@ -607,6 +1562,42 @@ are outside the explicit bundle count. The earlier 52.48 MiB measured peak
 working set and host-memory stop do not establish a parameter-capacity limit:
 that stop observes system-wide available memory, independently of the trainer's
 512 MiB Job commit cap.
+
+## Tile count
+
+`geometry::RADIUS` is 1 by default and 2 under the Cargo feature `tiles19`;
+`TILES = 1 + 3 * RADIUS * (RADIUS + 1)` (7 or 19). It stays a constant because
+about 66 fixed-size per-tile arrays live in state, reports and serialized records;
+a run-time tile count is the growth spec's Phase 2. One process-wide `Mesh`
+(`geometry::mesh()`) holds axial coordinates in increasing `q`, then `r`, so the
+order is point-symmetric and the centre `(0, 0)` is the middle id,
+`START_TILE = TILES / 2` (3 or 9). Radius 2 ids: `q = -2`: 0-2; `q = -1`: 3-6;
+`q = 0`: 7-11 (`r = -2..2`, centre 9); `q = 1`: 12-15; `q = 2`: 16-18. A tile's
+route actions are its neighbours in ascending id order plus halt: 7 for the
+centre and inner ring, 5 for an outer-edge tile, 4 for an outer corner (radius 1:
+7 at the centre, 4 elsewhere). Tile seeds stay `seed + 16 + 16 * id`; eleven
+matrices fit in each 16-wide block, so no tile's seeds collide at any id.
+
+At width 128 (m 384) a tile has `279,680 + 384 * r` coefficients: 19 tiles hold
+5,353,472, plus 82,176 shared (E and the predictor), 5,435,648 in all (7 tiles:
+2,051,840). `causal plan` prints `tiles`, `radius` and `start_tile`, and its ledger
+uses the centre tile as the largest.
+
+Identity: a run identity gains `"tiles": TILES` only when the count is not seven,
+so every seven-tile identity and checkpoint is unchanged and a 19-tile run with an
+otherwise equal config has a different identity. A run config may state its build
+with a top-level `"tiles": 19` (absent means 7); train and the `complete` command
+refuse a config whose count differs from the binary's, naming the build to use.
+The field is checked, never identity, so existing configs keep their bytes and
+identities. Checkpoint loading compares the manifest's tile count first: another
+build's count (7 or 19) is refused as a foreign checkpoint that names the needed
+build, before any array is decoded, and is left in place, never quarantined.
+Completion runs the same check on the source manifest before copying anything.
+Any other length is plain corruption and takes the integrity path (quarantined,
+then fallback to an older checkpoint). Changing the feature changes the binary,
+so resumes run under the pinned build that started the run (`scripts/AGENTS.md`). `resident_tiles` admits `workers..=TILES`, and
+`restart.plasticity` takes exactly `TILES` values. The core v2 path also builds at
+19 tiles but has no 19-tile goldens; only the connected path is a Phase 1 target.
 
 ## Read-only checkpoint completion
 
@@ -682,6 +1673,145 @@ Comparing these modes tests dependence on generated feedback; it is not a change
 to training or an isolated test of a single evidence weight. Repetition alone
 does not identify a decoder bug: the reported logits must establish whether the
 selected byte is the model's actual maximum.
+
+### Context reach
+
+`hexweave reach --config <run.json> --checkpoint <aNNNNNNNNNNNN> [--spans 32]` is a read-only
+diagnostic on the same snapshot path as completion (`connected_completion_reach`,
+`connected_eval_reach`). For each retained length k in 1, 2, 3, 4, 8, 16, 32, 64, 128, 256 below
+the window, then the full window, it rescores the standard held-out probes with only the newest k
+bytes of every window left true; each older position holds a byte of another held-out span
+(Khandelwal et al. 2018, arXiv:1805.04623, perturb distant context). The window stays full
+length, so the newest byte keeps its trained position. Rows report bits per byte overall and by
+target class: the first, second, third and later bytes of a run of ASCII letters, and every other
+byte. The full-window row must equal the standard held-out score or the command fails.
+
+Scope: only the prefix rows are perturbed. The replay's event memory still carries records of the
+preceding scored positions, so a row measures what the prefix beyond k bytes adds, not the
+model's total reach; small-k rows are therefore a lower bound on the loss at truly k bytes. The
+replacement text comes from a span at least half the probes away that fills a whole window, so
+it is never cycled when one exists.
+
+### Contextual rows
+
+EXPERIMENT, a hypothesis with no measurements (`.omc/plans/connected-v6-growth-gpu-2026-11-16.md`,
+"Context plan" step 1: contextual rows with no writer credit). Context reach showed trained
+checkpoints take 94% of their benefit from the newest 4 bytes, because a window row is only a
+byte plus its position (`Shared::prefix`) and only the newest position is routed.
+`connected.context_rows` (bool, default false) lets older rows carry what the routed stream
+computed there. Off is omitted from serialization and identity, so existing configs,
+checkpoints and golden trajectories are unchanged; `true` is run identity. Admission:
+`credit_mode: anchor_exact` and `anchor_batch` 1; refused with `connected.shared` (keeps the
+first pilot attributable) and with `connected.replay` or a nonzero `restart.replay` (a replayed
+anchor would read its rows without the states it trained with). Implementation:
+`connected_context.rs` (buffer, rows, fill, refill, admission, monitors), `Shared::prefix_with`.
+
+Definition. Position k of a stream is the prefix whose newest byte is the k-th visible byte:
+training anchor a (keyed by its anchor index; its newest byte is train byte a-1, or `[START]` at
+an epoch's first anchor), evaluation index t of `window_before(bytes, t, window)`, generation
+index t of `recent_window(text[..t], window)`. Its state s_k is that position's routed final
+output (`Trace::output`, the vector the readout consumes, width d). For a prefix of L bytes whose
+newest byte is position k, row i (i < L-1) is position `k - (L-1-i)`, and
+`row_i = RMS((E[:, b_i] + p_i) + s_{k-(L-1-i)})` when that state is buffered; the newest row
+(no state yet) and rows without a buffered state are built exactly as before. s is a detached
+constant: no adjoint reaches it or the tiles that produced it (no writer credit). E's gradient
+is unchanged in form: `add_prefix_gradient` differentiates the RMS at the stored row values and
+inverse, which is the exact derivative with respect to the pre-normalization sum, and that sum's
+derivative with respect to `E[:, b_i]` is the identity whatever constant s adds (pinned by a
+finite-difference oracle in `connected_context_contracts`).
+
+Buffer (`Context`, session-only, never checkpointed). States of consecutive positions, capacity
+`geometry.context`; a pushed key that does not follow the newest restarts it. Training pushes
+the live anchor's output right after its forward pass (`connected_step::forward`); nothing reads
+the buffer between that push and the anchor's end, since lanes, sections, waves and both replays
+are refused. Stream restart: at an epoch's first anchor (cursor offset 0, prefix `[START]`) the
+buffer is emptied before the push. Rows never reach across the wrap anyway (the prefix clips at
+`[START]`, so row keys stay at or after that anchor); the clear makes the rule explicit.
+
+Warm-up (frozen replays: held-out and retention probes, context reach, evaluation samples,
+`hexweave complete`). With the option on, a replay starts observing a full window earlier:
+`Replay::observed_from` moves the first observed position from `start` (two before the first
+scored byte, or the prompt's last two bytes in generation) to `start - (L-1)`, L the length of
+`start`'s prefix. Every warm-up position runs over true context bytes exactly like a scored
+one (forward, push its state, observe its true next byte and publish records into the replay's
+scratch memory) but is not counted in the loss or in `prompt_observations`; the two existing
+observed positions are part of this range, never observed twice. When the first counted byte is
+scored, buffer and scratch memory look like a replay that had been running for a window. The
+earliest warm-up positions still see partly empty buffers and memory (a span far from its
+stream start is never reproduced exactly). Generation then pushes every generated position
+(also under `--feedback prompt-only`, which freezes memory, not this buffer). Off, the replay
+observes from `start` exactly as before.
+
+Remaining train/evaluation difference. Replays use greedy routes; training states used the
+training routes, `route_training: sampled` by default, which visit other tiles than the argmax.
+Replays also read their own scratch memory with every record at lag 0, while training reads
+under `memory_lag`. Training states were therefore produced by a noisier route distribution
+than the greedy states evaluation adds; the likely direction is that evaluation rows are
+slightly cleaner than the rows the model was trained on, so the measured benefit can be
+mildly optimistic for sampled-route runs and exact in kind for `route_training: greedy`.
+
+Context reach. Warm-up positions read true bytes (no splice); from `start` on, rows older than
+the newest k are raw foreign rows (their state dropped) and each spliced pass pushes its own
+state. Kept rows carry states that were computed from true older context during the warm-up and
+through the chain of earlier kept rows, so with the option on a small-k row no longer isolates
+raw-byte reach: read it as "loss when the distant rows' bytes are foreign but the newest k rows
+keep whatever their states learned from further back", an upper bound on what the raw newest k
+bytes alone could give, and compare k rows across checkpoints rather than against an
+option-off run. The full-window row still equals the held-out score (no splice, same warm-up).
+
+Tile similarity. The shared-section `tile_similarity` probe (`connected_eval_probe::similarity`)
+builds raw rows; it only runs with `connected.shared`, which this option refuses.
+
+Resume (`connected_context::refill`, called by `connected_train::run` after loading, through
+the forward-only `connected_context::fill`). The buffer is refilled for the positions the next
+anchor's rows read, under the restored weights, each with its own anchor's training route draw
+(`connected_route::anchor`, the live anchor's salted draw) and memory cut off before its label
+(`query_before`). Refilled states see only the restored memory, i.e. the newest records the
+checkpoint kept, so the oldest refilled rows are built on less retrieval than training had
+when it computed them; and training had computed them under their own anchors' weights. A
+resume under `context_rows` is therefore not bit-exact against an uninterrupted run; every run
+with the option off keeps its bit-exact resume contract.
+
+Monitors: each `log.jsonl` line carries `context` = {`rows` (older prefix rows of live training
+anchors in the interval), `filled_share` (share of them with a state), `state_to_row_rms` (mean
+RMS(s) / RMS(E[:, b] + p) over filled rows)}; fills are not counted. Staleness (distance between
+a cached state and one recomputed under current weights) is deferred: it needs recomputing old
+prefixes.
+
+Context gate. EXPERIMENT, no measurements. The first pilot failed the keep rule (loss matched the
+baseline early, then stalled 0.65 bits/byte worse, with `state_to_row_rms` at 1.0; recorded in
+`.omc/plans/connected-v6-growth-gpu-2026-11-16.md`), so `connected.context_gate` (bool, default
+false, refused unless `context_rows`; off is omitted from serialization and identity) scales the
+states by one learned FP32 scalar g that starts at exactly 0: `row_i = RMS(c_i + g * s_i)`, c_i =
+byte column plus position, s_i still a detached constant. Off keeps the unscaled add. At g = 0 the
+rows equal the raw rows, so a fresh run starts as the baseline. The hope is that the state enters
+only as far as the loss asks for it, but nothing bounds |g|; the pilot watches `context.gate`
+for drift. Gradient: `u_i = norm::backward(row_i, inverse_i, adjoint_i)` is dL/d of
+row i's pre-normalization sum, so `dL/dg = sum over gated rows of dot(u_i, s_i)`, computed by
+`connected_context_gate::gradient` from the full prefix adjoint `connected_anchor::gather` builds
+(`Prefix::gated_states` keeps the s_i; `Credit::gate_gradient`), pinned by a finite-difference
+oracle. g is the single weight of an Adam `Latent` (`State::gate`) stepped once per anchor beside
+the readout bias, with decoupled decay and the update bound (`apply_gate`) but at one tenth of the
+anchor rate (`RATE_SCALE` 0.1): Adam moves g by about the rate per step whatever the gradient's
+size, so at the full rate (0.003 in the pilot) noise alone could random-walk g to full strength
+within a few thousand anchors (a reviewer's rough calculation, not a measurement); its clock
+tracks `anchors`. The checkpoint record carries it as an optional `gate` Adam record (absent
+without the option, so other runs' records and old checkpoints are byte-identical); restore
+validates presence against the option and step against `anchors`. Every row reader uses the
+checkpoint's g: training, resume refill and frozen replays (probes, context reach, samples,
+`hexweave complete`). Log: `context.gate` is g, and `state_to_row_rms` becomes the effective
+`|g| * RMS(s) / RMS(c)`.
+
+Cost. Training: one d-vector clone per anchor and two RMS reductions per filled row (the prefix
+build was already L x d). Buffer: up to `geometry.context` x d x 4 bytes (512 KiB at width 128).
+Evaluation: a held-out probe processes up to `window - 1` warm-up positions before its 130
+previously observed ones (each a forward, a gather and a memory publication): 641 instead of 130
+at a 512-byte window, about 4.9x the probe's scoring time (estimated, not measured), so more
+`partial` scores inside the same budget. Retention probes (window + 2 bytes of left context)
+and evaluation samples add the same warm-up; context reach repeats it for every k row.
+Untested: any quality effect, whether
+states grow stale enough to matter between their push and their last read (up to `window - 1`
+anchors), and the resume discontinuity's effect on loss.
 
 ## Full-run measurements
 

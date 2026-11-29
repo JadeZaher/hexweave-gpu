@@ -22,7 +22,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use std::path::Path;
 
 /// A pinned byte corpus over `train` in `root`, its window cut to the fixture context.
-fn corpus(root: &Path, train: &[u8]) -> Result<Corpus> {
+pub(super) fn corpus(root: &Path, train: &[u8]) -> Result<Corpus> {
     let heldout = b"A small story.";
     let entry = |bytes: &[u8]| json!({"bytes":bytes.len(),"sha256":digest(bytes)});
     let manifest = serde_json::to_vec(&json!({"schema":1,"kind":"byte-corpus",

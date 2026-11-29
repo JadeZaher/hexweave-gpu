@@ -1,18 +1,18 @@
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, Context, Result};
 use hexweave::causal::Decoder;
 use hexweave::config::Config;
 use std::path::Path;
 
 mod causal_cli;
 
-const USAGE: &str = "hexweave plan --config <path>\nhexweave smoke [--steps 4] [--seed 7]\nhexweave gpu-bench [--waves 14] [--wave-size 64] [--slice windowed|full|hybrid]\nhexweave causal plan\nhexweave train --config <core-run.json>\nhexweave complete --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --prompt <text> [--max-new-bytes 160] [--top-p P [--temperature 1.0] [--seed 0]] [--trace-bytes 0..16] [--feedback generated|prompt-only] [--quantize-audit]";
+const USAGE: &str = "hexweave plan --config <path>\nhexweave smoke [--steps 4] [--seed 7]\nhexweave causal plan\nhexweave train --config <core-run.json>\nhexweave complete --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --prompt <text> [--max-new-bytes 160] [--top-p P [--temperature 1.0] [--seed 0]] [--trace-bytes 0..16] [--feedback generated|prompt-only] [--quantize-audit]\nhexweave reach --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--spans 32]
+hexweave probe-rotation --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 4096]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = match args.first().map(String::as_str) {
         Some("plan") => plan(&args[1..])?,
         Some("smoke") => smoke(&args[1..])?,
-        Some("gpu-bench") => gpu_bench(&args[1..])?,
         Some("causal") => causal_cli::execute(&args[1..])?,
         Some("help" | "--help" | "-h") | None => {
             println!("{USAGE}");
@@ -20,6 +20,8 @@ fn main() -> Result<()> {
         }
         Some("train") => train(&args[1..])?,
         Some("complete") => complete(&args[1..])?,
+        Some("reach") => reach(&args[1..])?,
+        Some("probe-rotation") => probe_rotation(&args[1..])?,
         Some(command) => bail!("unknown command {command:?}\n{USAGE}"),
     };
     println!("{}", serde_json::to_string_pretty(&value)?);
@@ -116,6 +118,42 @@ fn complete(args: &[String]) -> Result<serde_json::Value> {
     )
 }
 
+fn reach(args: &[String]) -> Result<serde_json::Value> {
+    let (mut config, mut checkpoint, mut spans) = (None, None, None);
+    for pair in args.chunks(2) {
+        match (pair[0].as_str(), pair.get(1)) {
+            ("--config", Some(value)) if config.is_none() => config = Some(value),
+            ("--checkpoint", Some(value)) if checkpoint.is_none() => checkpoint = Some(value),
+            ("--spans", Some(value)) if spans.is_none() => {
+                spans = Some(value.parse().context("invalid spans")?)
+            }
+            _ => bail!("expected reach --config <path> --checkpoint <name> [--spans N]"),
+        }
+    }
+    let config = config.context("reach needs --config")?;
+    let checkpoint = checkpoint.context("reach needs --checkpoint")?;
+    hexweave::causal::context_reach(Path::new(config), checkpoint, spans.unwrap_or(32))
+}
+
+fn probe_rotation(args: &[String]) -> Result<serde_json::Value> {
+    let (mut config, mut checkpoint, mut positions) = (None, None, None);
+    for pair in args.chunks(2) {
+        match (pair[0].as_str(), pair.get(1)) {
+            ("--config", Some(value)) if config.is_none() => config = Some(value),
+            ("--checkpoint", Some(value)) if checkpoint.is_none() => checkpoint = Some(value),
+            ("--positions", Some(value)) if positions.is_none() => {
+                positions = Some(value.parse().context("invalid positions")?)
+            }
+            _ => {
+                bail!("expected probe-rotation --config <path> --checkpoint <name> [--positions N]")
+            }
+        }
+    }
+    let config = config.context("probe-rotation needs --config")?;
+    let checkpoint = checkpoint.context("probe-rotation needs --checkpoint")?;
+    hexweave::causal::probe_rotation(Path::new(config), checkpoint, positions.unwrap_or(4096))
+}
+
 fn train(args: &[String]) -> Result<serde_json::Value> {
     if args.len() != 2 || args[0] != "--config" {
         bail!("expected train --config <path>");
@@ -158,38 +196,4 @@ fn smoke(args: &[String]) -> Result<serde_json::Value> {
         bail!("smoke steps must be in 1..=16");
     }
     hexweave::smoke::run_smoke(steps, seed)
-}
-
-fn gpu_bench(args: &[String]) -> Result<serde_json::Value> {
-    let (mut waves, mut wave_size, mut slice) = (14_usize, 64_usize, "windowed");
-    let (mut seen_w, mut seen_ws, mut seen_s) = (false, false, false);
-    for pair in args.chunks(2) {
-        if pair.len() != 2 {
-            bail!("each gpu-bench option needs a value");
-        }
-        match pair[0].as_str() {
-            "--waves" if !seen_w => {
-                waves = pair[1]
-                    .parse()
-                    .context("waves must be a positive integer")?;
-                seen_w = true;
-            }
-            "--wave-size" if !seen_ws => {
-                wave_size = pair[1]
-                    .parse()
-                    .context("wave-size must be a positive integer")?;
-                seen_ws = true;
-            }
-            "--slice" if !seen_s => {
-                slice = pair[1].as_str();
-                seen_s = true;
-            }
-            flag => bail!("unknown or duplicate gpu-bench option {flag:?}"),
-        }
-    }
-    ensure!(
-        waves > 0 && wave_size > 0,
-        "waves and wave-size must be positive"
-    );
-    hexweave::causal::gpu_bench(waves, wave_size, slice)
 }

@@ -6,7 +6,6 @@ use super::shared::{Prefix, Shared};
 use super::store_api::TileStore;
 use super::tile_gradients::TileGradients;
 use super::{norm, routing};
-use crate::topology::Mesh;
 use anyhow::{ensure, Result};
 
 pub(super) struct Frame {
@@ -21,12 +20,38 @@ pub(super) struct Frame {
     pub knot_overflow: f32,
     /// RMS of the visit's raw output before post-visit normalization.
     pub raw_rms: f32,
+    /// The visit-balance bonus's effect on this frame's route choice; None without one.
+    pub steer: Option<super::connected_balance::Steer>,
+    /// Saved forward activation cache so `gather` skips recomputing forward in backward.
+    pub cache: super::tile::Cache,
 }
 
 pub(super) struct Trace {
     pub frames: Vec<Frame>,
     pub output: Vec<f32>,
     pub versions: [u64; TILES],
+    /// The shared-section read at route entry; None without `connected.shared`.
+    pub read: Option<super::connected_sections_read::Read>,
+}
+
+impl Trace {
+    /// Mean fraction of FFN preactivations beyond the outer knots over the frames.
+    pub fn knot_overflow(&self) -> f64 {
+        let total: f64 = self
+            .frames
+            .iter()
+            .map(|frame| f64::from(frame.knot_overflow))
+            .sum();
+        total / self.frames.len().max(1) as f64
+    }
+
+    /// Mean and maximum raw (pre-normalization) visit RMS over the frames.
+    pub fn visit_rms(&self) -> (f64, f64) {
+        let values = self.frames.iter().map(|frame| f64::from(frame.raw_rms));
+        let maximum = values.clone().fold(0.0, f64::max);
+        let mean = values.sum::<f64>() / self.frames.len().max(1) as f64;
+        (mean, maximum)
+    }
 }
 
 pub(super) struct Credit {
@@ -36,34 +61,68 @@ pub(super) struct Credit {
     pub embedding: Vec<f32>,
     pub bias_gradient: Option<Vec<f32>>,
     pub output_rms: f32,
+    /// L2 norm of each frame's raw output adjoint, the seed of its exact gradient.
+    pub adjoint_norms: Vec<f64>,
+    /// The exact adjoint at the shared read (route entry); None without a read.
+    pub read_adjoint: Option<Vec<f32>>,
+    /// dL/dg of the context gate (CONNECTED.md §Contextual rows); None without the option.
+    pub gate_gradient: Option<f32>,
+    /// dL/dconv of the causal prefix conv (`LAGS * width`); None without `prefix_conv`.
+    pub conv_gradient: Option<Vec<f32>>,
 }
 
-/// Execute a target-free route; each frame retains its exact detached memory input.
+/// Execute a target-free route from the prefix's last row; each frame retains its exact detached
+/// memory input.
 pub(super) fn forward<S: TileStore>(
     store: &mut S,
     geometry: Geometry,
     prefix: &Prefix,
     visits: usize,
-    mut random: Option<u64>,
+    draw: super::connected_route::Draw,
+    memory: impl FnMut(usize, &[f32]) -> Result<Vec<f32>>,
+) -> Result<Trace> {
+    let entry = (prefix.initial(geometry).to_vec(), None);
+    forward_from(store, geometry, prefix, entry, visits, draw, memory)
+}
+
+/// `forward` from an explicit route-entry state and its shared read (`connected_sections_read`).
+pub(super) fn forward_from<S: TileStore>(
+    store: &mut S,
+    geometry: Geometry,
+    prefix: &Prefix,
+    entry: (Vec<f32>, Option<super::connected_sections_read::Read>),
+    visits: usize,
+    mut draw: super::connected_route::Draw,
     mut memory: impl FnMut(usize, &[f32]) -> Result<Vec<f32>>,
 ) -> Result<Trace> {
-    ensure!((1..=4).contains(&visits), "invalid connected visit bound");
-    let mesh = Mesh::new(1)?;
+    // A sweep ignores `visits` and walks every tile (CONNECTED.md §Sweep routes).
+    let sweep = draw.sweep;
+    ensure!(
+        sweep || (1..=4).contains(&visits),
+        "invalid connected visit bound"
+    );
+    let visits = if sweep { TILES } else { visits };
+    let mesh = super::geometry::mesh();
     let versions = store.versions()?;
-    let (mut tile_id, mut input) = (START_TILE, prefix.initial(geometry).to_vec());
+    let (input, read) = entry;
+    ensure!(input.len() == geometry.width, "connected route entry width");
+    let (mut tile_id, mut input) = (START_TILE, input);
     let mut frames = Vec::with_capacity(visits);
     for depth in 0..visits {
         let history = memory(tile_id, &input)?;
-        let (forward, action) = store.read(tile_id, |tile| {
+        let (forward, cache, choice) = store.read(tile_id, |tile| {
             ensure!(tile.version == versions[tile_id], "anchor tile changed");
-            let forward = tile.forward(&input, &prefix.memory, &history)?;
-            let action = if depth + 1 == visits {
+            let (forward, cache) = tile.forward_cached(&input, &prefix.memory, &history)?;
+            let choice = if depth + 1 == visits {
                 None
+            } else if sweep {
+                super::connected_sweep::path()[depth].action.map(|action| (action, None))
             } else {
-                Some(tile.route(&forward, &history, &mut random)?)
+                Some(draw.route(tile, &forward, &history)?)
             };
-            Ok((forward, action))
+            Ok((forward, cache, choice))
         })?;
+        let (action, steer) = choice.map_or((None, None), |(action, steer)| (Some(action), steer));
         let next_input = forward.output.clone();
         frames.push(Frame {
             tile: tile_id,
@@ -76,9 +135,11 @@ pub(super) fn forward<S: TileStore>(
             action,
             knot_overflow: forward.knot_overflow,
             raw_rms: forward.raw_rms,
+            steer,
+            cache,
         });
         input = next_input;
-        match destination(&mesh, tile_id, action)? {
+        match destination(mesh, tile_id, action)? {
             Some(next) => tile_id = next,
             None => break,
         }
@@ -87,6 +148,7 @@ pub(super) fn forward<S: TileStore>(
         frames,
         output: input,
         versions,
+        read,
     })
 }
 
@@ -107,16 +169,19 @@ pub(super) fn gather<S: TileStore>(
     let mut upstream = task.input_correction;
     let mut corrections = Vec::with_capacity(trace.frames.len());
     let mut gradients = Vec::with_capacity(trace.frames.len());
+    let mut adjoint_norms = Vec::with_capacity(trace.frames.len());
     let mut prefix_adjoint = vec![0.0; prefix.memory.len()];
     for frame in trace.frames.iter().rev() {
         corrections.push(norm::unit_clip(&upstream)?);
+        adjoint_norms.push(super::connected_signal::length(&upstream));
         let mut gradient = TileGradients::zeros(shared.geometry, frame.tile)?;
         upstream = store.read(frame.tile, |tile| {
             ensure!(
                 tile.version == frame.version,
                 "stale connected anchor frame"
             );
-            tile.backward(
+            tile.backward_with_cache(
+                &frame.cache,
                 &frame.input,
                 &prefix.memory,
                 &frame.history,
@@ -125,15 +190,22 @@ pub(super) fn gather<S: TileStore>(
                 Some(&mut gradient),
                 None,
             )
+            .map(|(adjoint, _)| adjoint)
         })?;
         gradients.push(gradient);
     }
     corrections.reverse();
     gradients.reverse();
+    adjoint_norms.reverse();
     let final_row = prefix_adjoint.len() - shared.geometry.width;
+    let upstream = super::connected_sections_read::entry_adjoint(trace.read.as_ref(), upstream)?;
     norm::add(&mut prefix_adjoint[final_row..], &upstream)?;
+    let read_adjoint = trace.read.as_ref().map(|_| upstream);
     let mut embedding = task.embedding_gradient;
-    shared.add_prefix_gradient(prefix, &prefix_adjoint, &mut embedding)?;
+    let conv_gradient =
+        shared.add_prefix_gradient_with_conv(prefix, &prefix_adjoint, &mut embedding)?;
+    let gate_gradient =
+        super::connected_context_gate::gradient(prefix, &prefix_adjoint, shared.geometry.width)?;
     Ok(Credit {
         loss: task.loss,
         corrections,
@@ -141,6 +213,10 @@ pub(super) fn gather<S: TileStore>(
         embedding,
         bias_gradient: task.bias_gradient,
         output_rms: task.output_rms,
+        adjoint_norms,
+        read_adjoint,
+        gate_gradient,
+        conv_gradient,
     })
 }
 

@@ -3,7 +3,9 @@
 use super::connected_config::Options;
 use super::connected_gain::Gain;
 use super::connected_predictor::Predictor;
+use super::connected_sections;
 use super::connected_signal::Memory;
+use super::connected_wave::Waves;
 use super::cursor::Cursor;
 use super::geometry::{Geometry, TILES, VOCAB};
 use super::shared::Shared;
@@ -55,6 +57,12 @@ pub(super) struct Counters {
     /// Running per-tile maximum of `UpdateMetrics::max_rms`.
     #[serde(default)]
     pub master_rms_max: [f64; TILES],
+    /// Sum over anchors of their relative E-plus-local-tile change (CONNECTED.md §Warm restarts).
+    #[serde(default)]
+    pub change_sum: f64,
+    /// Anchor waves completed and tiles they stepped (CONNECTED.md §Anchor waves); omitted at 0.
+    #[serde(default, skip_serializing_if = "Waves::is_unused")]
+    pub waves: Waves,
 }
 
 pub(super) struct State {
@@ -74,6 +82,24 @@ pub(super) struct State {
     pub baseline: f32,
     pub counters: Counters,
     pub ready: bool,
+    /// Session-only prioritized replay buffer; never checkpointed (CONNECTED.md §Replay).
+    pub replay: super::connected_replay::Buffer,
+    /// Session-only live memory-read tally for the logs (CONNECTED.md §Memory reach).
+    pub reach: super::connected_reach::Reach,
+    /// Per-tile warm-restart state, present exactly when `options.restart` is.
+    pub restarts: Option<Vec<super::connected_restart::TileRestart>>,
+    /// Per-tile visit-balance estimates, present exactly when `options.balance` is.
+    pub balance: Option<super::connected_balance::Estimate>,
+    /// Shared sections and their queue, present exactly when `options.shared` is.
+    pub sections: Option<super::connected_sections::Sections>,
+    /// Session-only contextual-row buffer, present exactly when `options.context_rows` is.
+    pub context: Option<super::connected_context::Context>,
+    /// Context gate master (`weights[0]` is g), present exactly when `options.context_gate` is.
+    pub gate: Option<Latent>,
+    /// Depthwise causal prefix conv master (`LAGS * width`), present when `options.prefix_conv` is.
+    pub prefix_conv: Option<Latent>,
+    /// Deep-row rolling cache, present exactly when `options.deep_rows` is; checkpointed.
+    pub deep: Option<super::connected_deep::Cache>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,6 +129,18 @@ struct Record {
     gains: Vec<Gain>,
     baseline: f32,
     counters: Counters,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restarts: Option<Vec<super::connected_restart::TileRestart>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    balance: Option<super::connected_balance::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared: Option<super::connected_sections::Saved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gate: Option<AdamRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefix_conv: Option<AdamRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deep: Option<super::connected_deep::Cache>,
 }
 
 impl AdamRecord {
@@ -138,55 +176,46 @@ impl State {
             shared_latent: None,
             bias_latent: None,
             predictor: Predictor::new(geometry, seed)?,
-            memory: Memory::new(geometry, options.memory_capacity)?,
+            memory: super::connected_balance::memory(geometry, options)?,
             gains: (0..TILES).map(|_| Gain::new()).collect(),
             baseline: (VOCAB as f32).ln(),
             counters: Counters::default(),
             ready: true,
+            replay: Default::default(),
+            reach: Default::default(),
+            restarts: super::connected_restart::fresh(options),
+            balance: super::connected_balance::fresh(options),
+            sections: super::connected_sections::fresh(geometry, seed, options)?,
+            context: super::connected_context::fresh(geometry, options),
+            gate: super::connected_context_gate::fresh(options),
+            prefix_conv: super::connected_prefix_conv::fresh(geometry, options),
+            deep: super::connected_deep::fresh(options),
         };
-        if options.precision == super::connected_precision::Precision::Fp32 {
+        if options.precision.uses_float_forward() {
             state.shared_latent = Some(super::connected_adam::fresh(
                 &state.shared.embedding,
                 0,
                 state.shared.embedding.len(),
             )?);
-            state.attach_view(super::connected_precision::View::Fp32)?;
+            state.attach_view(options.precision.forward_view())?;
         }
         Ok(state)
     }
 
-    /// Set a fresh run's readout bias (VOCAB log-probabilities) and its entropy as the baseline.
-    pub fn install_readout_prior(&mut self, prior: &[f32]) -> Result<()> {
-        ensure!(
-            self.anchors == 0 && self.bias_latent.is_none(),
-            "connected readout prior after training began"
-        );
-        super::norm::vector(prior, VOCAB)?;
-        // -sum exp(p) p: the expected loss of predicting the prior itself; see CONNECTED.md v4.
-        let entropy: f64 = prior
-            .iter()
-            .map(|&p| -f64::from(p).exp() * f64::from(p))
-            .sum();
-        let baseline = entropy as f32;
-        ensure!(baseline.is_finite(), "nonfinite connected readout prior");
-        self.shared.bias = Some(prior.to_vec());
-        self.baseline = baseline;
-        Ok(())
-    }
-
     pub fn attach_view(&mut self, mode: super::connected_precision::View) -> Result<()> {
-        if self.options.precision == super::connected_precision::Precision::Fp32 {
+        if self.options.precision.uses_float_forward() {
             let latent = self
                 .shared_latent
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("missing FP32 shared master"))?;
             super::connected_precision::attach_shared(&mut self.shared, latent, mode)?;
         }
-        Ok(())
+        super::connected_sections::attach_view(&mut self.sections, self.options.precision, mode)
     }
 
     pub fn payloads(&self) -> Result<BTreeMap<String, Vec<u8>>> {
         self.validate()?;
+        let (sections, shared) = super::connected_sections::save(self)?;
         let record = Record {
             schema: 1,
             geometry: self.geometry,
@@ -204,11 +233,19 @@ impl State {
             gains: self.gains.clone(),
             baseline: self.baseline,
             counters: self.counters.clone(),
+            restarts: self.restarts.clone(),
+            balance: self.balance.clone(),
+            shared,
+            gate: self.gate.as_ref().map(AdamRecord::of),
+            prefix_conv: self.prefix_conv.as_ref().map(AdamRecord::of),
+            deep: self.deep.clone(),
         };
-        Ok(BTreeMap::from([
+        let mut payloads = BTreeMap::from([
             ("connected.json".into(), serde_json::to_vec(&record)?),
             ("shared.bin".into(), encode_shared(&self.shared)?),
-        ]))
+        ]);
+        payloads.extend(sections);
+        Ok(payloads)
     }
 
     pub fn restore(
@@ -216,14 +253,12 @@ impl State {
         geometry: Geometry,
         seed: u64,
     ) -> Result<Self> {
-        ensure!(
-            payloads.len() == 2,
-            "unexpected connected checkpoint payloads"
-        );
         let raw = payloads
             .get("connected.json")
             .ok_or_else(|| anyhow::anyhow!("missing connected state"))?;
         let record: Record = serde_json::from_slice(raw)?;
+        let expected = 2 + connected_sections::count(&record.options);
+        ensure!(payloads.len() == expected, "unexpected connected payloads");
         ensure!(
             record.schema == 1 && record.geometry == geometry && record.seed == seed,
             "connected state identity mismatch"
@@ -233,6 +268,8 @@ impl State {
             .ok_or_else(|| anyhow::anyhow!("missing connected embedding"))?;
         let mut shared = decode_shared(packed, geometry, record.shared_version)?;
         shared.bias = Some(record.bias);
+        let sections =
+            connected_sections::load(payloads, record.shared, geometry, &record.options)?;
         let mut state = Self {
             geometry,
             options: record.options,
@@ -249,34 +286,18 @@ impl State {
             baseline: record.baseline,
             counters: record.counters,
             ready: true,
+            replay: Default::default(),
+            reach: Default::default(),
+            restarts: record.restarts,
+            balance: record.balance,
+            sections,
+            context: super::connected_context::fresh(geometry, &record.options),
+            gate: record.gate.map(AdamRecord::latent),
+            prefix_conv: record.prefix_conv.map(AdamRecord::latent),
+            deep: record.deep,
         };
-        state.attach_view(super::connected_precision::View::Fp32)?;
+        state.attach_view(state.options.precision.forward_view())?;
         state.validate()?;
         Ok(state)
-    }
-
-    /// The FP32 bias equals its Adam master, which steps once per anchor; before that, any prior.
-    fn validate_bias(&self) -> Result<()> {
-        let bias = self
-            .shared
-            .bias
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("missing connected readout bias"))?;
-        super::norm::vector(bias, VOCAB)?;
-        match &self.bias_latent {
-            Some(latent) => {
-                super::connected_adam::validate(latent, VOCAB)?;
-                ensure!(
-                    latent.weights == *bias && latent.step == self.anchors,
-                    "connected readout bias master mismatch"
-                );
-            }
-            // Finite VOCAB length is checked above; a fresh run's bias may hold its prior.
-            None => ensure!(
-                self.anchors == 0,
-                "missing connected readout bias optimizer"
-            ),
-        }
-        Ok(())
     }
 }

@@ -1,19 +1,23 @@
 //! Adjoint of factored single-query attention; see STUDY.md.
 
-use super::attention::{dot, weighted_sum, Cache};
+use super::attention::{distance, dot, weighted_sum, Cache};
 use super::norm;
 use super::tile::Tile;
 use super::tile_gradients::{self as grad, TileGradients, K, O, Q, V};
 use anyhow::Result;
 
+/// Adjoint of `forward_rows`; `sinks` take the window rows' and the deep rows' adjoints.
 pub(super) fn backward(
     tile: &Tile,
     memory: &[f32],
     cache: &Cache,
     upstream: &[f32],
-    mut prefix: Option<&mut [f32]>,
+    (mut prefix, mut deep): (Option<&mut [f32]>, Option<&mut [f32]>),
     mut gradients: Option<&mut TileGradients>,
 ) -> Result<Vec<f32>> {
+    if let Some(deep) = deep.as_deref() {
+        anyhow::ensure!(deep.len() == cache.deep.len(), "deep row adjoint shape");
+    }
     let (d, h) = (tile.geometry.width, tile.geometry.heads);
     let (k, scale) = (d / h, (d as f32).sqrt().recip());
     let mix = super::tuning::current().attention_mix;
@@ -34,13 +38,16 @@ pub(super) fn backward(
             cache,
             &attended_adjoint,
             head,
-            prefix.as_deref_mut(),
+            (prefix.as_deref_mut(), deep.as_deref_mut()),
             gradients.as_deref_mut(),
         )?;
         query_adjoint[head * k..(head + 1) * k].copy_from_slice(&query);
     }
     if let Some(prefix) = prefix {
         norm::finite(prefix)?;
+    }
+    if let Some(deep) = deep {
+        norm::finite(deep)?;
     }
     grad::outer(
         gradients,
@@ -66,12 +73,13 @@ fn head_backward(
     cache: &Cache,
     attended_adjoint: &[f32],
     head: usize,
-    prefix: Option<&mut [f32]>,
+    (prefix, deep): (Option<&mut [f32]>, Option<&mut [f32]>),
     gradients: Option<&mut TileGradients>,
 ) -> Result<Vec<f32>> {
     let d = tile.geometry.width;
+    let shallow = memory.len() / d;
     let (length, k, scale) = (
-        memory.len() / d,
+        shallow + cache.deep.len() / d,
         d / tile.geometry.heads,
         (d as f32).sqrt().recip(),
     );
@@ -81,9 +89,19 @@ fn head_backward(
     let mut summary_adjoint = tile.transpose_rows(V, start, k, value_adjoint)?;
     norm::scale_in_place(&mut summary_adjoint, scale)?;
     let probabilities = &cache.probabilities[head * length..(head + 1) * length];
-    let scores = score_adjoint(memory, &summary_adjoint, probabilities)?;
+    let rows = || memory.chunks_exact(d).chain(cache.deep.chunks_exact(d));
+    let scores = score_adjoint(rows(), &summary_adjoint, probabilities)?;
     let mut score_vector_adjoint = vec![0.0; d];
-    weighted_sum(&mut score_vector_adjoint, memory, &scores);
+    let rope = super::tuning::current().rope;
+    if rope {
+        for (pos, (row, &score)) in rows().zip(&scores).enumerate() {
+            let dist = distance(shallow, pos) as isize;
+            super::positions::rope_add_scaled(&mut score_vector_adjoint, row, score, -dist);
+        }
+    } else {
+        weighted_sum(&mut score_vector_adjoint, memory, &scores[..shallow]);
+        weighted_sum(&mut score_vector_adjoint, &cache.deep, &scores[shallow..]);
+    }
     norm::finite(&score_vector_adjoint)?;
     let mut query = tile.project_rows(K, start, k, &score_vector_adjoint)?;
     norm::scale_in_place(&mut query, score_scale)?;
@@ -101,23 +119,36 @@ fn head_backward(
             scale,
         )?;
     }
+    let key = &cache.score_vectors[head * d..(head + 1) * d];
     if let Some(prefix) = prefix {
+        let (scores, probabilities) = (&scores[..shallow], &probabilities[..shallow]);
         add_prefix(
             prefix,
-            &scores,
-            probabilities,
-            &cache.score_vectors[head * d..(head + 1) * d],
+            (scores, probabilities),
+            key,
             &summary_adjoint,
+            |pos| shallow - 1 - pos,
+        );
+    }
+    if let Some(deep) = deep {
+        let (scores, probabilities) = (&scores[shallow..], &probabilities[shallow..]);
+        add_prefix(
+            deep,
+            (scores, probabilities),
+            key,
+            &summary_adjoint,
+            |pos| pos + 1,
         );
     }
     Ok(query)
 }
 
-fn score_adjoint(memory: &[f32], summary: &[f32], probabilities: &[f32]) -> Result<Vec<f32>> {
-    let mut scores: Vec<_> = memory
-        .chunks_exact(summary.len())
-        .map(|row| dot(row, summary))
-        .collect();
+fn score_adjoint<'a>(
+    rows: impl Iterator<Item = &'a [f32]>,
+    summary: &[f32],
+    probabilities: &[f32],
+) -> Result<Vec<f32>> {
+    let mut scores: Vec<_> = rows.map(|row| dot(row, summary)).collect();
     let mean = dot(probabilities, &scores);
     // Softmax adjoint: p_i * (dL/dp_i - sum_j p_j * dL/dp_j).
     for (score, &probability) in scores.iter_mut().zip(probabilities) {
@@ -127,12 +158,33 @@ fn score_adjoint(memory: &[f32], summary: &[f32], probabilities: &[f32]) -> Resu
     Ok(scores)
 }
 
+/// Row adjoints of one head; `distance_of(pos)` is row `pos`'s rope distance.
 fn add_prefix(
     prefix: &mut [f32],
-    scores: &[f32],
-    probabilities: &[f32],
+    (scores, probabilities): (&[f32], &[f32]),
     key: &[f32],
     value: &[f32],
+    distance_of: impl Fn(usize) -> usize,
 ) {
-    super::connected_simd::add_prefix(prefix, scores, probabilities, key, value);
+    let rope = super::tuning::current().rope;
+    for (pos, ((row, &score), &probability)) in prefix
+        .chunks_exact_mut(key.len())
+        .zip(scores)
+        .zip(probabilities)
+        .enumerate()
+    {
+        // A prefix row affects both its attention score and its weighted value.
+        if rope {
+            let dist = distance_of(pos) as isize;
+            super::positions::rope_add_scaled(row, key, score, dist);
+            for (out, &v) in row.iter_mut().zip(value) {
+                *out += probability * v;
+            }
+        } else {
+            for ((out, &k), &v) in row.iter_mut().zip(key).zip(value) {
+                *out += score * k;
+                *out += probability * v;
+            }
+        }
+    }
 }

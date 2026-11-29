@@ -3,25 +3,29 @@
 use super::super::{connected_config, connected_step};
 use super::*;
 
-struct Fixture {
-    config: Config,
+pub(super) struct Fixture {
+    pub(super) config: Config,
     root: io::Scratch,
-    name: String,
+    pub(super) name: String,
 }
 
-fn fixture() -> Result<Fixture> {
+pub(super) fn fixture() -> Result<Fixture> {
     fixture_precision(super::super::connected_precision::Precision::Ternary)
 }
 
 fn fixture_precision(precision: super::super::connected_precision::Precision) -> Result<Fixture> {
-    let root = io::Scratch::new()?;
-    let options = connected_config::Options {
+    fixture_with(connected_config::Options {
         precision,
         lanes: 2,
         workers: 2,
         visits: 2,
         ..connected_config::Options::default()
-    };
+    })
+}
+
+/// One trained anchor checkpointed under `options`; the config carries its paging controls too.
+fn fixture_with(options: connected_config::Options) -> Result<Fixture> {
+    let root = io::Scratch::new()?;
     let corpus = root.path.join("corpus");
     std::fs::create_dir(&corpus)?;
     let heldout = b"a held-out story\x03tail";
@@ -37,6 +41,9 @@ fn fixture_precision(precision: super::super::connected_precision::Precision) ->
         "manifest_sha256":manifest,"window":8},"seed":7,"rate":0.003,
         "anchors":8,"wall_seconds":60,"checkpoint_every":8,"eval_every":8,
         "eval_cases":1,"resume":false,"connected":options}))?;
+    let mut config = config;
+    // Paging keys are never serialized, so they reach the config only directly.
+    config.connected = Some(options);
     tuning::install(config.knobs());
     let source = fixture::Source::new();
     let mut state = State::new(Geometry::fixture(), 7, source.cursor(), &options)?;
@@ -45,7 +52,7 @@ fn fixture_precision(precision: super::super::connected_precision::Precision) ->
         Geometry::fixture(),
         7,
         2,
-        precision,
+        options.precision,
     )?;
     connected_step::step(&mut state, &mut store, &source, options, 0.003, false)?;
     state.cursor.data.schema = "byte-corpus-v1".into();
@@ -215,6 +222,8 @@ fn fp32_quantization_comparison_preserves_masters_and_resumes_the_named_precisio
             .iter()
             .all(|trace| trace["scalar_readout_max_abs_error"].as_f64().unwrap() < 1e-6));
         let matrices = variants[i]["quantization"]["matrices"].as_array().unwrap();
+        // Seven tiles of eleven matrices plus the tied embedding.
+        #[cfg(not(feature = "tiles19"))]
         assert_eq!(matrices.len(), 78);
         if i == 0 {
             assert!(matrices.iter().all(|matrix| matrix["mse"] == 0.0));
@@ -225,10 +234,8 @@ fn fp32_quantization_comparison_preserves_masters_and_resumes_the_named_precisio
         }
     }
     assert!(result["paging"]["peak_resident"].as_u64().unwrap() <= 2);
-    assert!(
-        result["paging"]["peak_view_bytes"].as_u64().unwrap()
-            <= (2 * Geometry::fixture().tile_coefficients(3)? * 4) as u64
-    );
+    let largest = Geometry::fixture().tile_coefficients(super::super::geometry::START_TILE)?;
+    assert!(result["paging"]["peak_view_bytes"].as_u64().unwrap() <= (2 * largest * 4) as u64);
     assert_eq!(std::fs::read(fixture.root.path.join("STOP"))?, stop);
     reject_partial_masters(&fixture, &checkpoint)?;
     fixture.config.connected.as_mut().unwrap().precision =
@@ -240,6 +247,29 @@ fn fp32_quantization_comparison_preserves_masters_and_resumes_the_named_precisio
         io::checkpoint_hash(&checkpoint, Geometry::fixture())?,
         before
     );
+    Ok(())
+}
+
+#[test]
+fn connected_completion_accepts_a_checkpoint_trained_with_paging_controls() -> Result<()> {
+    let _guard = tuning::scoped(tuning::Knobs::core(0.003, 7));
+    // The checkpoint omits paging keys; completion must compare options without them.
+    let fixture = fixture_with(connected_config::Options {
+        lanes: 2,
+        workers: 2,
+        visits: 2,
+        resident_tiles: Some(3),
+        write_behind_tiles: 2,
+        ..connected_config::Options::default()
+    })?;
+    let result = complete_geometry(&fixture.config, &fixture.name, "X", 3, Geometry::fixture())?;
+    assert_eq!(result["before_sha256"], result["after_sha256"]);
+    // Separate case: contextual rows' observed warm-up leaves the snapshot unchanged too.
+    let mut options = fixture.config.connected.context("connected")?;
+    (options.credit_mode, options.context_rows) = (connected_config::CreditMode::AnchorExact, true);
+    let rows = fixture_with(options)?;
+    let result = complete_geometry(&rows.config, &rows.name, "X", 3, Geometry::fixture())?;
+    assert_eq!(result["before_sha256"], result["after_sha256"]);
     Ok(())
 }
 

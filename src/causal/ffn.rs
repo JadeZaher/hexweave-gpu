@@ -97,13 +97,7 @@ pub(super) fn forward_visit(
 }
 
 /// Deterministic context/state signature: last 4 prefix rows, routed state signs, history and tile ID.
-pub(super) fn seed(
-    tile_id: usize,
-    width: usize,
-    input: &[f32],
-    memory: &[f32],
-    history: &[f32],
-) -> u64 {
+pub(super) fn seed(tile_id: usize, width: usize, input: &[f32], memory: &[f32], history: &[f32]) -> u64 {
     let bucket = |slice: &[f32]| -> u64 {
         slice
             .iter()
@@ -172,13 +166,6 @@ pub(super) fn backward(
     let (d, m) = (tile.geometry.width, tile.geometry.ffn);
     let scale = (d as f32).sqrt().recip();
     let down_scale = cache.down_scale;
-    grad::outer(
-        gradients.as_deref_mut(),
-        DOWN,
-        upstream,
-        &cache.product,
-        down_scale,
-    )?;
     let product_adjoint = tile.transpose(DOWN, upstream, down_scale)?;
     let mut gate_adjoint = vec![0.0; m];
     let mut preactivation_adjoint = vec![0.0; m];
@@ -198,14 +185,34 @@ pub(super) fn backward(
             gradient.values[CURVE][(segment + 1) * m + j] += curve_adjoint * fraction * 0.25;
         }
     }
-    grad::outer(
-        gradients.as_deref_mut(),
-        G,
-        &gate_adjoint,
-        normalized,
-        scale,
-    )?;
-    grad::outer(gradients, A, &preactivation_adjoint, normalized, scale)?;
+    let queued = gradients.is_some()
+        && super::gpu_live::try_queue_backward(
+            tile,
+            normalized,
+            &cache.product,
+            down_scale,
+            upstream,
+            &gate_adjoint,
+            &preactivation_adjoint,
+            scale,
+        )?;
+    if !queued {
+        grad::outer(
+            gradients.as_deref_mut(),
+            DOWN,
+            upstream,
+            &cache.product,
+            down_scale,
+        )?;
+        grad::outer(
+            gradients.as_deref_mut(),
+            G,
+            &gate_adjoint,
+            normalized,
+            scale,
+        )?;
+        grad::outer(gradients, A, &preactivation_adjoint, normalized, scale)?;
+    }
     let mut result = tile.transpose(G, &gate_adjoint, scale)?;
     let extra = tile.transpose(A, &preactivation_adjoint, scale)?;
     norm::add(&mut result, &extra)?;

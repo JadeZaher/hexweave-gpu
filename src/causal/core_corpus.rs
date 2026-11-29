@@ -136,8 +136,8 @@ impl Corpus {
             "empty corpus file"
         );
         ensure!(
-            (32..=1023).contains(&window),
-            "corpus window must be in 32..=1023"
+            (32..=16383).contains(&window),
+            "corpus window must be in 32..=16383"
         );
         let identity = DataIdentity {
             schema: "byte-corpus-v1".into(),
@@ -274,5 +274,10 @@ impl TrainingSource for Corpus {
         self.validate(cursor)?;
         *cursor = self.cursor(cursor.supervised_targets + 1)?;
         Ok(())
+    }
+
+    /// A train-file cursor only: replay never addresses held-out bytes.
+    fn replay_cursor(&self, supervised_targets: u64) -> Result<Cursor> {
+        self.cursor(supervised_targets)
     }
 }

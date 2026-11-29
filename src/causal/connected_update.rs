@@ -13,7 +13,7 @@ use super::{connected_simd, norm};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub(super) use super::connected_update_scale::apply_bias;
+pub(super) use super::connected_update_scale::{apply_bias, apply_gate, apply_vector};
 
 pub(super) const ROUTE_P_SLOT: usize = MATRIX_COUNT;
 
@@ -32,6 +32,8 @@ pub(super) struct UpdateMetrics {
     pub opposed_momentum: usize,
     /// Largest master RMS over the regions this call updated, after the RMS-cap projection.
     pub max_rms: f64,
+    /// L2 norm of the updated master regions after commit, from their committed RMS.
+    pub weight_norm: f64,
 }
 
 struct Proposal {
@@ -57,7 +59,7 @@ pub(super) fn apply(
     ensure!(
         tile.weights
             .as_ref()
-            .is_none_or(|w| w.mode == super::connected_precision::View::Fp32),
+            .is_none_or(|w| w.mode == options.precision.forward_view()),
         "cannot update a quantized diagnostic view"
     );
     let max_norm = options.max_update_norm;
@@ -88,11 +90,13 @@ pub(super) fn apply(
         )?;
         metrics.transitions += committed.transitions;
         metrics.max_rms = metrics.max_rms.max(committed.rms);
+        metrics.weight_norm += committed.rms.powi(2) * proposal.delta.len() as f64;
         changed |= committed.changed;
     }
     sync_p(latents, tile);
     latents.sort_by_key(|(key, _)| *key);
     metrics.applied_norm = metrics.applied_norm.sqrt();
+    metrics.weight_norm = metrics.weight_norm.sqrt();
     if metrics.transitions > 0 || (tile.weights.is_some() && changed) {
         tile.version = tile
             .version
@@ -103,7 +107,7 @@ pub(super) fn apply(
         super::connected_precision::attach_tile(
             tile,
             latents,
-            super::connected_precision::View::Fp32,
+            options.precision.forward_view(),
         )?;
     }
     Ok(metrics)
@@ -195,7 +199,7 @@ pub(super) fn apply_embedding(
         shared
             .weights
             .as_ref()
-            .is_none_or(|w| w.mode == super::connected_precision::View::Fp32),
+            .is_none_or(|w| w.mode == options.precision.forward_view()),
         "cannot update a quantized diagnostic view"
     );
     let max_norm = options.max_update_norm;
@@ -230,7 +234,7 @@ pub(super) fn apply_embedding(
         super::connected_precision::attach_shared(
             shared,
             latent,
-            super::connected_precision::View::Fp32,
+            options.precision.forward_view(),
         )?;
     }
     Ok(UpdateMetrics {
@@ -240,6 +244,7 @@ pub(super) fn apply_embedding(
         gain: 1.0,
         opposed_momentum,
         max_rms: committed.rms,
+        weight_norm: committed.rms * (delta.len() as f64).sqrt(),
     })
 }
 
