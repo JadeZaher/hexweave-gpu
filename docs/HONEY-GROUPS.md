@@ -1274,3 +1274,24 @@ score and is used to check that the reasoning score and the samples agree.
 **Repeat measure (changed 2026-11-29).** `no_repeats` is now the share of bytes outside runs of
 three or more identical characters, on an absolute scale (0 when a tenth of the bytes are in
 such runs), because bigram text and real text both sit near 1 and cannot anchor it.
+
+### 15.8 Walk routing: build and review (2026-11-29)
+Built in worktree `routing` (`exp/routing`, `d0416c7`; 207 library and 28 integration tests pass on
+both builds). Review: APPROVE WITH FIXES; training pass, rotation bijection, masking, slot mapping,
+short-route mechanics and frozen evaluation charges verified. Fixes required before arms run:
+- **Routes must be decided the same way in training, evaluation and completion.** Completion chose
+  a route per byte from one position (`connected_anchor.rs:43`), training one per wave from the
+  mean of 32; rubric samples would have run routes the router never trained on. Decision: one
+  route per block of `anchor_batch` stream positions, from the mean over the most recent observed
+  positions, in all three.
+- Charges start at fair share (they started at zero, so the second wave inverted hard).
+- Inversion cannot flip a preference when V >= 8 at kappa 1 (charge is bounded by 18/(V-1), below
+  the crossing at about 2.68); admission refuses that combination unless marked soft, and the
+  minimum reachable factor is logged.
+- The advantage gets its own once-per-wave baseline; the per-position baseline tracked the
+  previous wave's data difficulty.
+Kept as built: the inversion gradient on the adjusted distribution. Deep-row fix round reviewed
+at `64081a2`: gate mathematics, gradient at zero, clamp and warm-up verified correct; with `rope`
+on, GPU attention is off in every arm, so the zero-gate arm and the no-deep arm take the same
+host path. One low numerical item (softmax shift when the gate is tiny) is queued with the next
+main-tree change; the depth arms are pinned to `work/bins/main-45a7f2b274a6.exe`.
