@@ -1,7 +1,6 @@
 //! Interval telemetry of deep rows (gates, row RMS ratio, attention mass, loss by position in
 //! wave); process-lifetime, never state. See CONNECTED.md §Deep rows.
 
-use super::super::geometry::TILES;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
@@ -17,7 +16,7 @@ struct Interval {
     visits: u64,
     loss: [f64; BUCKETS],
     count: [u64; BUCKETS],
-    gates: [Option<f32>; TILES],
+    gates: Vec<Option<f32>>,
 }
 
 const EMPTY: Interval = Interval {
@@ -28,7 +27,7 @@ const EMPTY: Interval = Interval {
     visits: 0,
     loss: [0.0; BUCKETS],
     count: [0; BUCKETS],
-    gates: [None; TILES],
+    gates: Vec::new(),
 };
 
 static INTERVAL: Mutex<Interval> = Mutex::new(EMPTY);
@@ -69,15 +68,22 @@ pub(in crate::causal) fn observe_loss(index: usize, length: usize, loss: f32) {
 /// Records `tile`'s gate after its step.
 pub(in crate::causal) fn observe_tile(tile: usize, gate: f32) {
     if let Ok(mut interval) = INTERVAL.lock() {
+        if interval.gates.len() <= tile {
+            interval.gates.resize(tile + 1, None);
+        }
         interval.gates[tile] = Some(gate);
     }
 }
 
 /// The interval's deep-row report; resets the sums (latest gates persist).
-pub(in crate::causal) fn report(options: &super::super::connected_config::Options) -> Value {
+pub(in crate::causal) fn report(
+    options: &super::super::connected_config::Options,
+    tiles: usize,
+) -> Value {
     let Ok(mut interval) = INTERVAL.lock() else {
         return Value::Null;
     };
+    interval.gates.resize(tiles, None);
     let seen: Vec<f64> = interval
         .gates
         .iter()
@@ -98,9 +104,7 @@ pub(in crate::causal) fn report(options: &super::super::connected_config::Option
         "deep_mass": mean(interval.mass, interval.visits),
         "loss_by_wave_quarter": losses,
     });
-    *interval = Interval {
-        gates: interval.gates,
-        ..EMPTY
-    };
+    let gates = std::mem::take(&mut interval.gates);
+    *interval = Interval { gates, ..EMPTY };
     result
 }

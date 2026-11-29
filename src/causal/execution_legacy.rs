@@ -1,9 +1,7 @@
 //! Legacy single-anchor/local execution retained for numerical reference contracts.
 
 use super::credit;
-use super::execution::{
-    checked_tile, destination, forward_path, Step, Trace, TrainingSource, START_TILE,
-};
+use super::execution::{checked_tile, destination, forward_path, Step, Trace, TrainingSource};
 use super::geometry::VISITS;
 use super::shared::Prefix;
 use super::state::{count, Boundary, State};
@@ -68,7 +66,7 @@ fn complete<S: TileStore, D: TrainingSource>(
         } else {
             vec![0.0; state.geometry.width]
         };
-        let versions = state.tile_versions;
+        let versions = state.tile_versions.clone();
         let trace = telemetry::time(Phase::Forward, || {
             forward_path(
                 store,
@@ -139,8 +137,13 @@ fn local<S: TileStore>(
         let update = state.predictor.train_joint(&pairs)?;
         state.counters.predictor(update, true)?;
     }
-    let mesh = super::geometry::mesh();
-    let (mut id, mut input, mut seen) = (START_TILE, prefix.initial(state.geometry).to_vec(), 0u32);
+    let topology = state.topology;
+    let mesh = topology.mesh();
+    let (mut id, mut input, mut seen) = (
+        topology.start(),
+        prefix.initial(state.geometry).to_vec(),
+        0u64,
+    );
     for depth in 0..VISITS {
         prune(state)?;
         let history = state.history.mean(state.geometry)?;
@@ -158,7 +161,7 @@ fn local<S: TileStore>(
                     .predictor
                     .features(&input, &forward.output, &history, point.q, point.r)?;
             let correction = state.predictor.correction(&features)?;
-            let mut gradient = TileGradients::zeros(state.geometry, id)?;
+            let mut gradient = TileGradients::zeros(state.geometry, topology, id)?;
             tile.backward(
                 &input,
                 &prefix.memory,
@@ -176,7 +179,7 @@ fn local<S: TileStore>(
         count(&mut state.counters.local_tile_updates, 1)?;
         state
             .counters
-            .visit(state.geometry, id, action, depth, &mut seen)?;
+            .visit(topology, id, action, depth, &mut seen)?;
         input = output;
         match destination(mesh, id, action)? {
             Some(next) => id = next,
@@ -187,10 +190,10 @@ fn local<S: TileStore>(
 }
 
 fn record_trace(state: &mut State, trace: &Trace) -> Result<()> {
-    let mut seen = 0u32;
+    let mut seen = 0u64;
     for frame in &trace.frames {
         state.counters.visit(
-            state.geometry,
+            state.topology,
             frame.tile_id,
             frame.action,
             frame.depth,

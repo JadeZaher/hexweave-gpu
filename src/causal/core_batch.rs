@@ -3,7 +3,6 @@
 use super::credit::{self, Credit};
 use super::cursor::Cursor;
 use super::execution::{Step, Trace, TrainingSource};
-use super::geometry::TILES;
 use super::shared::Prefix;
 use super::state::{count, Boundary, State};
 use super::store_api::TileStore;
@@ -126,7 +125,7 @@ fn commit<T: TileStore>(
     positions: &[Position],
     threaded: bool,
 ) -> Result<()> {
-    for id in 0..TILES {
+    for id in 0..state.topology.tiles() {
         if !positions
             .iter()
             .any(|p| p.trace.frames.iter().any(|frame| frame.tile_id == id))
@@ -184,7 +183,7 @@ fn complete<S: TrainingSource, T: TileStore>(
         let mut seen = 0;
         for frame in &position.trace.frames {
             state.counters.visit(
-                state.geometry,
+                state.topology,
                 frame.tile_id,
                 frame.action,
                 frame.depth,

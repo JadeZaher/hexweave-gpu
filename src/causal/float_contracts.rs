@@ -5,6 +5,7 @@ use super::geometry::{Geometry, TILES};
 use super::shared::Shared;
 use super::tile::Tile;
 use super::tuning::{self, Knobs, Scoped};
+use crate::causal::geometry::Topology;
 use anyhow::{ensure, Result};
 
 /// Float knobs plus off-lattice latents for the fixture tile 3 and E built from `seed`.
@@ -14,7 +15,10 @@ fn float_fixture(seed: u64) -> Result<Scoped> {
         ..Knobs::ORACLE
     });
     let geometry = Geometry::fixture();
-    let (shared, tile) = (Shared::new(geometry, seed)?, Tile::new(geometry, 3, seed)?);
+    let (shared, tile) = (
+        Shared::new(geometry, seed)?,
+        Tile::new(geometry, Topology::built(), 3, seed)?,
+    );
     let mut keys: Vec<_> = (0..tile.matrices.len())
         .map(|index| ((3, index), &tile.matrices[index]))
         .collect();

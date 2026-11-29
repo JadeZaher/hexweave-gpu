@@ -1,6 +1,6 @@
 //! A bounded, detached correction memory, not token activations or a KV cache; see STUDY.md.
 
-use super::geometry::{Geometry, TILES};
+use super::geometry::Geometry;
 use super::norm;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ pub(super) struct Record {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<f32>,
     pub correction: Vec<f32>,
-    pub tile_versions: [u64; TILES],
+    pub tile_versions: Vec<u64>,
     pub shared_version: u64,
     pub opportunity: u64,
     pub tile_id: usize,
@@ -27,8 +27,11 @@ pub(super) struct History {
 }
 
 impl Record {
-    pub fn validate(&self, geometry: Geometry) -> Result<()> {
-        ensure!(self.tile_id < TILES, "invalid history tile");
+    pub fn validate(&self, geometry: Geometry, tiles: usize) -> Result<()> {
+        ensure!(
+            self.tile_id < tiles && self.tile_versions.len() == tiles,
+            "invalid history tile"
+        );
         if super::tuning::current().fit_predictor {
             norm::vector(&self.features, geometry.features())?;
         } else {
@@ -44,7 +47,7 @@ impl Record {
     }
 
     /// Keep age-bounded records only while every tile and E are at most one version ahead.
-    pub fn compatible(&self, opportunity: u64, versions: &[u64; TILES], shared: u64) -> bool {
+    pub fn compatible(&self, opportunity: u64, versions: &[u64], shared: u64) -> bool {
         fn near(old: u64, current: u64) -> bool {
             current.checked_sub(old).is_some_and(|lag| lag <= 1)
         }
@@ -70,7 +73,7 @@ impl History {
         &self,
         geometry: Geometry,
         opportunity: u64,
-        versions: &[u64; TILES],
+        versions: &[u64],
         shared: u64,
     ) -> Result<()> {
         ensure!(
@@ -79,7 +82,7 @@ impl History {
         );
         let mut previous = None;
         for record in &self.records {
-            record.validate(geometry)?;
+            record.validate(geometry, versions.len())?;
             ensure!(
                 record.opportunity < opportunity,
                 "history record is not a completed anchor"
@@ -106,7 +109,7 @@ impl History {
         Ok(())
     }
 
-    pub fn prune(&mut self, opportunity: u64, versions: &[u64; TILES], shared: u64) -> usize {
+    pub fn prune(&mut self, opportunity: u64, versions: &[u64], shared: u64) -> usize {
         let before = self.records.len();
         self.records
             .retain(|record| record.compatible(opportunity, versions, shared));
@@ -120,7 +123,7 @@ impl History {
             return Ok(mean);
         }
         for record in &self.records {
-            record.validate(geometry)?;
+            record.validate(geometry, record.tile_versions.len())?;
             for (value, correction) in mean.iter_mut().zip(&record.correction) {
                 *value += correction / self.records.len() as f32;
             }
@@ -130,7 +133,7 @@ impl History {
     }
 
     pub fn push(&mut self, record: Record, geometry: Geometry) -> Result<()> {
-        record.validate(geometry)?;
+        record.validate(geometry, record.tile_versions.len())?;
         ensure!(
             self.records.len() <= HISTORY_CAP,
             "history exceeds capacity"

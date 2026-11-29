@@ -10,6 +10,7 @@ use super::resident::ResidentStore;
 use super::state::State;
 use super::tuning::{self, Knobs};
 use super::{core_batch, core_checkpoint};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 #[path = "execution_fixture.rs"]
@@ -27,9 +28,9 @@ fn v2(batch: u32) -> Knobs {
 
 fn fresh(drill: &Drill) -> Result<(State, ResidentStore)> {
     let geometry = Geometry::candidate();
-    let mut state = State::with_cursor(geometry, 7, drill.cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, drill.cursor(0)?)?;
     state.anchor_only = true;
-    Ok((state, ResidentStore::new(geometry, 7)?))
+    Ok((state, ResidentStore::new(geometry, Topology::built(), 7)?))
 }
 
 /// Compare tiles, E, latents, baseline, loss and correction history; exclude predictor bytes/features.
@@ -113,8 +114,12 @@ fn threaded_batch_matches_sequential_and_resumes_exactly() -> Result<()> {
         let checkpoint = core_checkpoint::save(&out, &parallel, &store, "v2-test")?;
         assert!(!checkpoint.join("predictor.bin").exists());
         tuning::install(knobs);
-        let (mut parallel, mut store) =
-            core_checkpoint::load(&checkpoint, Geometry::candidate(), "v2-test")?;
+        let (mut parallel, mut store) = core_checkpoint::load(
+            &checkpoint,
+            Geometry::candidate(),
+            Topology::built(),
+            "v2-test",
+        )?;
         for _ in 0..2 {
             core_batch::step(&mut parallel, &mut store, &drill, true)?;
         }
@@ -214,7 +219,7 @@ fn v2_history_retains_original_two_anchor_window_at_frozen_weights() -> Result<(
         &prefix,
         vec![0.0; state.geometry.width],
         &mut None,
-        state.tile_versions,
+        state.tile_versions.clone(),
     )?;
     let mut all = super::replay::Replay::default();
     for byte in b"abc" {
@@ -272,9 +277,11 @@ fn exploration_updates_all_tiles_and_schedule_crosses_nondivisible_intervals() -
     for _ in 0..32 {
         core_batch::step(&mut state, &mut store, &drill, false)?;
     }
-    assert!(super::core_schedule::tile_steps()
-        .iter()
-        .all(|step| *step > 0));
+    assert!(
+        super::core_schedule::tile_steps(crate::causal::geometry::TILES)
+            .iter()
+            .all(|step| *step > 0)
+    );
     for (before, after, interval, expected) in [
         (0, 4, 5, false),
         (4, 8, 5, true),

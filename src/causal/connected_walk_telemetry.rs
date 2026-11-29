@@ -3,7 +3,7 @@
 //! §Walk routes.
 
 use super::super::connected_state::State;
-use super::super::geometry::{TILES, WEDGES};
+use super::super::geometry::WEDGES;
 use super::{crossing, dwell, min_factor, WaveRoute};
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -12,9 +12,9 @@ use std::sync::Mutex;
 struct Interval {
     walks: u64,
     length: u64,
-    traffic: [u64; TILES],
+    traffic: Vec<u64>,
     wedges: [f64; WEDGES],
-    first: [u64; TILES],
+    first: Vec<u64>,
     first_halt: u64,
     firsts: u64,
     decisions: u64,
@@ -28,9 +28,9 @@ struct Interval {
 const EMPTY: Interval = Interval {
     walks: 0,
     length: 0,
-    traffic: [0; TILES],
+    traffic: Vec::new(),
     wedges: [0.0; WEDGES],
-    first: [0; TILES],
+    first: Vec::new(),
     first_halt: 0,
     firsts: 0,
     decisions: 0,
@@ -44,10 +44,13 @@ const EMPTY: Interval = Interval {
 static INTERVAL: Mutex<Interval> = Mutex::new(EMPTY);
 
 /// Adds one training wave's executed route and its per-wedge tile counts.
-pub(super) fn observe(route: &WaveRoute, wedges: &[usize; WEDGES], advanced: bool) {
+pub(super) fn observe(route: &WaveRoute, wedges: &[usize; WEDGES], advanced: bool, tiles: usize) {
     let Ok(mut interval) = INTERVAL.lock() else {
         return;
     };
+    // Per-tile sums sized by the run's tile count (the interval starts empty).
+    interval.traffic.resize(tiles, 0);
+    interval.first.resize(tiles, 0);
     interval.walks += 1;
     interval.length += route.tiles.len() as u64;
     for &tile in &route.tiles {
@@ -83,16 +86,23 @@ pub(in crate::causal) fn report(state: &State) -> Value {
     let share = |count: f64, total: u64| (total > 0).then(|| count / total as f64);
     let walks = interval.walks;
     let options = &state.options;
-    let fair = f64::from(options.walk_visits - 1) / (TILES - 1) as f64;
+    let tiles = state.topology.tiles();
+    interval.traffic.resize(tiles, 0);
+    interval.first.resize(tiles, 0);
+    let fair = f64::from(options.walk_visits - 1) / (tiles - 1) as f64;
     let result = json!({
         "visits": options.walk_visits,
         "inversion": options.route_inversion,
         "turn_enabled": options.route_turn,
         "walks": walks,
         "mean_length": share(interval.length as f64, walks),
-        "tile_share": interval.traffic.map(|c| share(c as f64, walks)),
+        "tile_share": interval.traffic.iter().map(|&c| share(c as f64, walks)).collect::<Vec<_>>(),
         "wedge_share": interval.wedges.map(|c| share(c, walks)),
-        "raw_first_share": interval.first.map(|c| share(c as f64, interval.firsts)),
+        "raw_first_share": interval
+            .first
+            .iter()
+            .map(|&c| share(c as f64, interval.firsts))
+            .collect::<Vec<_>>(),
         "raw_first_halt_share": share(interval.first_halt as f64, interval.firsts),
         "mean_inversion_factor": share(interval.factor, interval.decisions),
         "inversion_changed": share(interval.inverted as f64, interval.decisions),
@@ -101,7 +111,7 @@ pub(in crate::causal) fn report(state: &State) -> Value {
         "dwell": dwell(options.route_kappa),
         "turn_advances": interval.advances,
         "raw_logit_max": interval.logit_max,
-        "min_reachable_factor": min_factor(options.walk_visits, options.route_kappa),
+        "min_reachable_factor": min_factor(options.walk_visits, options.route_kappa, tiles),
         "factor_crossing": crossing(options.route_kappa, 0.0),
         "baseline": charges.baseline,
         "tile_charge": charges.tiles.iter().map(|c| c / fair).collect::<Vec<_>>(),

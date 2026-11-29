@@ -14,12 +14,10 @@ archived only if an owner wrote it (`owner:` prefix) or `--clear-stop` is
 given; a previous `report.json` is archived so the end receipt can only embed
 this launch's report.
 
-The tile count is fixed at compile time (`src/causal/CONNECTED.md` §Tile count).
-Before a fresh 19-tile launch run `cargo build --release --features tiles19`, and
-a plain `cargo build --release` before returning to 7-tile runs; confirm the
-build with `work/target/release/hexweave.exe causal plan` (`"tiles": 7` or `19`).
-The owner pins whichever build is current, and each binary refuses the other's
-checkpoints. Recovery checkpoint inspection accepts 7 or 19 tile entries.
+The tile count is a run setting (`geometry.radius` or the `tiles` alias; `src/causal/CONNECTED.md`
+§Tile count): one binary runs 7, 19 and 37 tiles, and `--features tiles19` is a no-op kept so
+existing build commands work. A binary refuses a checkpoint whose tile count differs from its
+config's, naming `geometry.radius`. Recovery checkpoint inspection accepts 7, 19 or 37 entries.
 Never add the `tiles` key to an in-flight 7-tile run's config: owner recovery compares
 configs, and older pinned binaries reject the key.
 

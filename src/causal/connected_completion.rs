@@ -27,7 +27,7 @@ pub(super) use reach::reach_path;
 #[path = "connected_completion_rotation.rs"]
 mod rotation;
 pub(super) use rotation::rotation_path;
-#[cfg(all(test, feature = "tiles19"))]
+#[cfg(test)]
 #[path = "connected_tiles19_contracts.rs"]
 mod tiles19;
 
@@ -40,14 +40,7 @@ pub(super) fn complete(
     limit: usize,
     decode: super::connected_decode::Options,
 ) -> Result<Value> {
-    complete_geometry_options(
-        config,
-        checkpoint,
-        prompt,
-        limit,
-        config.geometry(),
-        decode,
-    )
+    complete_geometry_options(config, checkpoint, prompt, limit, config.geometry(), decode)
 }
 
 #[cfg(test)]
@@ -124,11 +117,12 @@ fn infer(
     decode: super::connected_decode::Options,
 ) -> Result<Value> {
     let source = io::checkpoint_path(&config.out, checkpoint)?;
-    // Another build's checkpoint lacks this build's tile files; name the build instead.
-    connected_checkpoint::check_tile_count(&source)?;
+    // A checkpoint of another tile count lacks or adds tile files; name the setting instead.
+    let topology = config.topology()?;
+    connected_checkpoint::check_tile_count(&source, topology)?;
     // Read a possibly live source once; the hash then covers exactly the bytes loaded.
     let snapshot = scratch.join("checkpoints").join(checkpoint);
-    let hash = io::snapshot(&source, &snapshot, geometry)?;
+    let hash = io::snapshot(&source, &snapshot, geometry, topology)?;
     infer_snapshot(
         config, &snapshot, &hash, prompt, limit, geometry, scratch, started, decode,
     )
@@ -172,8 +166,10 @@ fn infer_snapshot(
     );
     let identity = config.identity()?;
     tuning::install(config.knobs());
-    let loaded = connected_checkpoint::load(path, scratch, geometry, &identity, options.workers)?;
-    let state = State::restore(&loaded.payloads, geometry, config.seed)?;
+    let topology = config.topology()?;
+    let workers = options.workers;
+    let loaded = connected_checkpoint::load(path, scratch, geometry, topology, &identity, workers)?;
+    let state = State::restore(&loaded.payloads, geometry, topology, config.seed)?;
     ensure!(
         state.anchors == loaded.anchors
             && state.options.with_paging(&options) == options
@@ -197,7 +193,7 @@ fn infer_snapshot(
         &state, &mut store, context, prompt, window, limit, started, decode,
     )?;
     let after = fingerprint(&state, &mut store)?;
-    let checkpoint_after = io::checkpoint_hash(path, geometry)?;
+    let checkpoint_after = io::checkpoint_hash(path, geometry, topology)?;
     ensure!(
         before == after && checkpoint_before == checkpoint_after,
         "connected inference mutated loaded state or snapshot"

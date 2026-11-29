@@ -2,7 +2,7 @@
 //! and typed per tile, with a rolling cache across waves; see CONNECTED.md §Deep rows.
 
 use super::connected_config::Options;
-use super::geometry::{Geometry, TILES};
+use super::geometry::Geometry;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -119,11 +119,11 @@ impl Cache {
         floats * std::mem::size_of::<f32>()
     }
 
-    pub fn new(rows: usize) -> Self {
+    pub fn new(rows: usize, tiles: usize) -> Self {
         Self {
             rows,
             newest: None,
-            depths: (0..TILES - 1)
+            depths: (0..tiles - 1)
                 .map(|_| VecDeque::with_capacity(rows))
                 .collect(),
         }
@@ -185,11 +185,11 @@ impl Cache {
         sources
     }
 
-    pub fn validate(&self, geometry: Geometry, options: &Options) -> Result<()> {
+    pub fn validate(&self, geometry: Geometry, options: &Options, tiles: usize) -> Result<()> {
         let length = self.len();
         ensure!(
             self.rows == options.deep_rows as usize
-                && self.depths.len() == TILES - 1
+                && self.depths.len() == tiles - 1
                 && length <= self.rows
                 && (length == 0) == self.newest.is_none(),
             "deep-row cache shape mismatch"
@@ -214,8 +214,8 @@ impl Cache {
 }
 
 /// A fresh empty cache exactly when `options.deep_rows` is set.
-pub(super) fn fresh(options: &Options) -> Option<Cache> {
-    (options.deep_rows > 0).then(|| Cache::new(options.deep_rows as usize))
+pub(super) fn fresh(options: &Options, tiles: usize) -> Option<Cache> {
+    (options.deep_rows > 0).then(|| Cache::new(options.deep_rows as usize, tiles))
 }
 
 #[cfg(test)]

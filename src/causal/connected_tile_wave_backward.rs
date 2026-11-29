@@ -13,7 +13,6 @@ use super::super::connected_store::Store;
 use super::super::connected_trace::{train as train_traces, Read, Traces, Writes, COUNT};
 use super::super::connected_update::{apply, Mode, UpdateMetrics};
 use super::super::connected_walk::{route_step, RouteStep, WaveRoute};
-use super::super::geometry::TILES;
 use super::super::norm;
 use super::super::shared::Task;
 use super::super::tile::{Cache, Reverse, Tile};
@@ -39,13 +38,14 @@ pub(super) fn backward(
 ) -> Result<(Vec<Adjoint>, Vec<(usize, UpdateMetrics)>)> {
     use super::super::store_api::TileStore;
     let (geometry, traced) = (state.geometry, !options.memory_kind.is_records());
+    let tiles = state.topology.tiles();
     let mut adjoints: Vec<Adjoint> = windows
         .iter()
         .zip(tasks)
         .map(|(window, task)| Adjoint {
             upstream: task.input_correction.clone(),
-            corrections: Vec::with_capacity(TILES),
-            norms: Vec::with_capacity(TILES),
+            corrections: Vec::with_capacity(tiles),
+            norms: Vec::with_capacity(tiles),
             prefix: vec![0.0; window.prefix.memory.len()],
         })
         .collect();
@@ -58,7 +58,7 @@ pub(super) fn backward(
         tasks,
         (deep_cache, geometry),
     ));
-    let mut updates = Vec::with_capacity(TILES);
+    let mut updates = Vec::with_capacity(tiles);
     for depth in (0..steer.0.tiles.len()).rev() {
         let tile_id = steer.0.tiles[depth];
         let mut sum = Accumulator::default();
@@ -94,7 +94,7 @@ pub(super) fn backward(
                     .norms
                     .push(super::super::connected_signal::length(&adjoint.upstream));
                 let started = Instant::now();
-                let mut gradient = TileGradients::zeros(geometry, tile_id)?;
+                let mut gradient = TileGradients::zeros(geometry, state.topology, tile_id)?;
                 tile_lap(phase_clock::GRAD_OBJECT, started);
                 let deep = match (&mut credit, rows) {
                     (Some(credit), Some((batch, _))) => Some((credit, batch, gate)),
@@ -217,7 +217,7 @@ fn batch_backward(
         .collect();
     let started = Instant::now();
     let visits = u32::try_from(traces.len())?;
-    let summed = sum.exact_sum(tile.id, tile.geometry, visits)?;
+    let summed = sum.exact_sum(tile.id, (tile.geometry, tile.topology), visits)?;
     tile_lap(phase_clock::GRAD_OBJECT, started);
     let jobs = traces
         .iter()
@@ -240,7 +240,7 @@ fn batch_backward(
         .collect();
     let results = tile.backward_batch(jobs, Some(&mut *summed))?;
     let started = Instant::now();
-    summed.validate(tile.geometry, tile.id)?;
+    summed.validate(tile.geometry, tile.topology, tile.id)?;
     tile_lap(phase_clock::GRAD_OBJECT, started);
     let positions = adjoints.iter_mut().zip(results).zip(sinks);
     for (index, ((adjoint, (upstream, history_adjoint)), rows)) in positions.enumerate() {

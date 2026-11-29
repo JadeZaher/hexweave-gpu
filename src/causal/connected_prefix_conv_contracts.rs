@@ -3,6 +3,7 @@ use crate::causal::connected_config::{CreditMode, Options};
 use crate::causal::connected_precision::{attach_shared, View};
 use crate::causal::connected_sections::SharedOptions;
 use crate::causal::cursor::Cursor;
+use crate::causal::geometry::Topology;
 use crate::causal::geometry::{Geometry, VOCAB};
 use crate::causal::shared::Shared;
 use crate::causal::tuning::Latent;
@@ -146,9 +147,9 @@ fn admission_and_checkpoint_roundtrip() {
     )
     .unwrap();
     let cursor = Cursor::start(&dataset).unwrap();
-    let state = State::new(geometry, 7, cursor, &bad).unwrap();
+    let state = State::new(geometry, Topology::built(), 7, cursor, &bad).unwrap();
     let payloads = state.payloads().unwrap();
-    let restored = State::restore(&payloads, geometry, 7).unwrap();
+    let restored = State::restore(&payloads, geometry, Topology::built(), 7).unwrap();
     assert_eq!(restored.prefix_conv, state.prefix_conv);
     let spans = landmark_spans(b"the big dog sat", 4);
     assert_eq!(

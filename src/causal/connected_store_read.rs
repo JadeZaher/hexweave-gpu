@@ -5,7 +5,7 @@ use super::connected_store_codec::{
     cap, latent_length, packed_length, DEEP_MAGIC, MAGIC, TRACE_MAGIC,
 };
 use super::connected_wait_clock as wait;
-use super::geometry::{Geometry, MATRIX_COUNT};
+use super::geometry::{Geometry, Topology, MATRIX_COUNT};
 use super::state_codec::decode_tile;
 use super::tile::Tile;
 use super::tuning::{Latent, Latents};
@@ -79,6 +79,7 @@ impl<R: Read> Reader<R> {
 pub(super) fn load(
     path: &Path,
     geometry: Geometry,
+    topology: &'static Topology,
     id: usize,
     meta: &TileMeta,
     verify: bool,
@@ -86,14 +87,20 @@ pub(super) fn load(
     geometry.validate()?;
     let file = File::open(path)?;
     let length = file.metadata()?.len();
-    let limit = cap(geometry, id)?;
+    let limit = cap(geometry, topology, id)?;
     ensure!(length <= limit, "connected tile exceeds payload bound");
     // Whole-file read, then decode from memory, so the wait clock separates I/O from decode.
     let started = Instant::now();
     let mut bytes = Vec::with_capacity(usize::try_from(length)?);
     file.take(limit + 1).read_to_end(&mut bytes)?;
     let started = wait::lap(wait::READ_FILE, started);
-    let bundle = decode(bytes.as_slice(), length, (geometry, id), meta, verify);
+    let bundle = decode(
+        bytes.as_slice(),
+        length,
+        (geometry, topology, id),
+        meta,
+        verify,
+    );
     wait::lap(wait::DECODE, started);
     bundle
 }
@@ -102,21 +109,28 @@ pub(super) fn load(
 pub(super) fn load_bytes(
     bytes: &[u8],
     geometry: Geometry,
+    topology: &'static Topology,
     id: usize,
     meta: &TileMeta,
 ) -> Result<Bundle> {
     geometry.validate()?;
     ensure!(
-        bytes.len() as u64 <= cap(geometry, id)?,
+        bytes.len() as u64 <= cap(geometry, topology, id)?,
         "connected tile exceeds payload bound"
     );
-    decode(bytes, bytes.len() as u64, (geometry, id), meta, true)
+    decode(
+        bytes,
+        bytes.len() as u64,
+        (geometry, topology, id),
+        meta,
+        true,
+    )
 }
 
 fn decode(
     file: impl Read,
     length: u64,
-    (geometry, id): (Geometry, usize),
+    (geometry, topology, id): (Geometry, &'static Topology, usize),
     meta: &TileMeta,
     verify: bool,
 ) -> Result<Bundle> {
@@ -131,17 +145,17 @@ fn decode(
         &magic == MAGIC || &magic == TRACE_MAGIC || &magic == DEEP_MAGIC,
         "connected tile magic mismatch"
     );
-    let packed_length = packed_length(geometry, id)?;
+    let packed_length = packed_length(geometry, topology, id)?;
     ensure!(
         reader.number()? == packed_length as u64,
         "connected packed length mismatch"
     );
     let mut packed = vec![0; packed_length];
     reader.bytes(&mut packed)?;
-    let mut tile = decode_tile(&packed, geometry, id, meta.version)?;
+    let mut tile = decode_tile(&packed, geometry, topology, id, meta.version)?;
     drop(packed);
-    let values = read_latents(&mut reader, geometry, id)?;
-    let last_direction = read_directions(&mut reader, geometry.tile_coefficients(id)?)?;
+    let values = read_latents(&mut reader, geometry, topology, id)?;
+    let last_direction = read_directions(&mut reader, geometry.tile_coefficients(topology, id)?)?;
     let flags = if &magic == DEEP_MAGIC {
         let flags = reader.number()?;
         ensure!(flags == 2 || flags == 3, "connected tile flags mismatch");
@@ -219,7 +233,12 @@ fn read_directions(reader: &mut Reader<impl Read>, length: usize) -> Result<Vec<
     Ok(values)
 }
 
-fn read_latents(reader: &mut Reader<impl Read>, geometry: Geometry, id: usize) -> Result<Latents> {
+fn read_latents(
+    reader: &mut Reader<impl Read>,
+    geometry: Geometry,
+    topology: &'static Topology,
+    id: usize,
+) -> Result<Latents> {
     let count = reader.number()?;
     ensure!(
         count <= (MATRIX_COUNT + 1) as u64,
@@ -241,7 +260,7 @@ fn read_latents(reader: &mut Reader<impl Read>, geometry: Geometry, id: usize) -
             "duplicate or unordered connected latent"
         );
         previous = Some(matrix);
-        let expected = latent_length(geometry, id, matrix)?;
+        let expected = latent_length(geometry, topology, id, matrix)?;
         ensure!(
             length == expected as u64 && length * 12 <= reader.remaining,
             "connected latent shape mismatch"

@@ -12,6 +12,8 @@ use super::super::tile::{Forward, Reverse, Tile, Visit};
 use super::super::tile_gradients::TileGradients;
 use super::super::tuning::{self, Knobs};
 use super::*;
+use crate::causal::geometry::Topology;
+use crate::causal::geometry::TILES;
 use serde_json::json;
 
 /// Deterministic values in [-1, 1) scaled by `scale`.
@@ -107,7 +109,7 @@ fn visit(tile: &Tile, jobs: &[Job], batched: bool) -> Result<(Vec<Vec<u32>>, Vec
                 }),
             })
             .collect();
-        let total = sum.exact_sum(tile.id, tile.geometry, jobs.len() as u32)?;
+        let total = sum.exact_sum(tile.id, (tile.geometry, tile.topology), jobs.len() as u32)?;
         tile.backward_batch(reverse, Some(total))?
     } else {
         let parts = forwards
@@ -118,7 +120,7 @@ fn visit(tile: &Tile, jobs: &[Job], batched: bool) -> Result<(Vec<Vec<u32>>, Vec
             .zip(deeps.iter_mut());
         let mut results = Vec::new();
         for ((((forward, job), upstream), prefix), deep) in parts {
-            let mut gradient = TileGradients::zeros(tile.geometry, tile.id)?;
+            let mut gradient = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
             let cache = &forward.1;
             results.push(if deep.0.is_empty() {
                 tile.backward_with_cache(
@@ -184,7 +186,7 @@ fn batched_visits_equal_per_visit_visits_bitwise() -> Result<()> {
             slice_mode: super::super::connected_config::SliceMode::Windowed,
             ..Knobs::core(0.003, 7)
         });
-        let mut tile = Tile::new(geometry, 3, 7)?;
+        let mut tile = Tile::new(geometry, Topology::built(), 3, 7)?;
         let masters = latents(&tile)?;
         attach_tile(&mut tile, &masters, View::Fp32)?;
         let jobs = jobs(geometry, n, deep, gate);
@@ -277,8 +279,10 @@ fn batched_tile_order_waves_equal_per_visit_waves_bitwise() -> Result<()> {
             };
             let root = out.join(format!("{row}-{batch_visits}"));
             let geometry = Geometry::fixture();
-            let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
-            let mut store = Store::new_precision(&root, geometry, 7, 2, options.precision)?;
+            let mut state =
+                State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
+            let mut store =
+                Store::new_precision(&root, geometry, Topology::built(), 7, 2, options.precision)?;
             store.set_paging(options.resident(), 0)?;
             store.sync = options.sync_tiles;
             store.verify = options.verify_tiles;
@@ -329,10 +333,11 @@ fn batched_tile_major_evaluation_equals_per_visit_evaluation_bitwise() -> Result
     ] {
         let options = options(8, changes.clone())?;
         let geometry = Geometry::fixture();
-        let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+        let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
         let mut store = Store::new_precision(
             &out.join(changes.to_string().len().to_string()),
             geometry,
+            Topology::built(),
             7,
             2,
             options.precision,
@@ -388,9 +393,10 @@ fn candidate_gpu_waves_flush_and_store_alike_batched_or_not() -> Result<()> {
             ..options(4, json!({"history":false}))?
         };
         let geometry = Geometry::candidate();
-        let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+        let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
         let root = out.join(format!("{batch_visits}"));
-        let mut store = Store::new_precision(&root, geometry, 7, 2, options.precision)?;
+        let mut store =
+            Store::new_precision(&root, geometry, Topology::built(), 7, 2, options.precision)?;
         store.set_paging(options.resident(), 0)?;
         let before = flushes();
         let loss = unit_in(

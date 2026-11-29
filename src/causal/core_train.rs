@@ -32,7 +32,7 @@ pub(super) fn run(path: &Path) -> Result<Value> {
     }
     std::fs::create_dir_all(&config.out)?;
     tuning::install(config.knobs());
-    let geometry = config.geometry();
+    let (geometry, topology) = (config.geometry(), config.topology()?);
     match &config.data {
         Data::Science {
             root,
@@ -41,7 +41,7 @@ pub(super) fn run(path: &Path) -> Result<Value> {
         } => {
             let train = Dataset::open(root, manifest_sha256, Split::Train)?;
             let dev = Dataset::open(root, manifest_sha256, Split::Development)?;
-            let start = State::new(geometry, config.seed, &train)?;
+            let start = State::new(geometry, topology, config.seed, &train)?;
             let cases = config.eval_cases;
             let evaluate = &mut |state: &State, store: &mut ResidentStore| {
                 core_eval::science(state, store, &train, &dev, cases)
@@ -59,7 +59,7 @@ pub(super) fn run(path: &Path) -> Result<Value> {
         Data::Drill { root } => {
             let assay = AssaySource::open(root, MANIFEST_SHA)?;
             let drill = Drill::new(&assay, config.seed)?;
-            let start = State::with_cursor(geometry, config.seed, drill.cursor(0)?)?;
+            let start = State::with_cursor(geometry, topology, config.seed, drill.cursor(0)?)?;
             drive(
                 &config,
                 &drill,
@@ -76,7 +76,7 @@ pub(super) fn run(path: &Path) -> Result<Value> {
         } => {
             let corpus = Corpus::open(root, manifest_sha256, *window)?;
             let short = corpus.is_short();
-            let start = State::with_cursor(geometry, config.seed, corpus.cursor(0)?)?;
+            let start = State::with_cursor(geometry, topology, config.seed, corpus.cursor(0)?)?;
             let eval_spans = config.eval_spans;
             drive(
                 &config,
@@ -92,9 +92,11 @@ pub(super) fn run(path: &Path) -> Result<Value> {
 
 /// Newest verifying checkpoint when resuming (none: fresh); a fresh run refuses existing checkpoints.
 fn open(config: &Config, mut start: State, identity: &str) -> Result<(State, ResidentStore)> {
-    let geometry = start.geometry;
+    let (geometry, topology) = (start.geometry, start.topology);
     if config.resume {
-        if let Some((state, store, _)) = core_checkpoint::resume(&config.out, geometry, identity)? {
+        if let Some((state, store, _)) =
+            core_checkpoint::resume(&config.out, geometry, topology, identity)?
+        {
             return Ok((state, store));
         }
     } else if let Some(path) = core_checkpoint::latest(&config.out)? {
@@ -107,7 +109,7 @@ fn open(config: &Config, mut start: State, identity: &str) -> Result<(State, Res
     }
     start.anchor_only = true;
     start.validate_boundary()?;
-    Ok((start, ResidentStore::new(geometry, config.seed)?))
+    Ok((start, ResidentStore::new(geometry, topology, config.seed)?))
 }
 
 /// Train one corpus run's cursor forward; `corpus` gates the train-ahead feed, `short` nulls it on a corpus shorter than `AHEAD_ANCHORS`.

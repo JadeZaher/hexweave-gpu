@@ -1,7 +1,7 @@
 //! Core-path checkpoints: resident model plus latent state, hash-manifested and fsynced; see AGENTS.md §core.
 
 use super::checkpoint_state::StateRecord;
-use super::geometry::Geometry;
+use super::geometry::{Geometry, Topology};
 use super::resident::ResidentStore;
 use super::state::State;
 use super::state_codec::{decode_predictor, decode_shared, encode_predictor, encode_shared};
@@ -119,7 +119,8 @@ pub(super) fn save(
         "tiles.bin".into(),
         super::core_stream::write_tiles(&partial.join("tiles.bin"), store)?,
     );
-    let (hash, calls) = super::core_stream::write_latents(&partial.join("latent.bin"))?;
+    let tiles = store.tiles.len();
+    let (hash, calls) = super::core_stream::write_latents(&partial.join("latent.bin"), tiles)?;
     files.insert("latent.bin".into(), hash);
     let manifest = Manifest {
         schema: 1,
@@ -215,6 +216,7 @@ fn quarantined(out: &Path) -> Result<usize> {
 pub(super) fn load(
     path: &Path,
     geometry: Geometry,
+    topology: &Topology,
     identity: &str,
 ) -> Result<(State, ResidentStore)> {
     let manifest = manifest(path)?;
@@ -247,8 +249,15 @@ pub(super) fn load(
     } else {
         super::predictor::Predictor::new(geometry, record.seed)?
     };
-    let versions = record.tile_versions;
+    let versions = record.tile_versions.clone();
     let state = record.restore(shared, predictor)?;
+    ensure!(
+        state.topology == topology,
+        "core checkpoint has {} tiles but the run config's geometry.radius {} has {}; set geometry.radius (or tiles) to the checkpoint's",
+        state.topology.tiles(),
+        topology.radius(),
+        topology.tiles()
+    );
     ensure!(
         state.global_opportunity == manifest.anchors,
         "checkpoint anchor count mismatch"
@@ -266,6 +275,7 @@ pub(super) fn load(
 pub(super) fn resume(
     out: &Path,
     geometry: Geometry,
+    topology: &Topology,
     identity: &str,
 ) -> Result<Option<(State, ResidentStore, PathBuf)>> {
     let mut candidates = checkpoints(out)?;
@@ -275,7 +285,7 @@ pub(super) fn resume(
         }
     }
     while let Some(path) = candidates.pop() {
-        match load(&path, geometry, identity) {
+        match load(&path, geometry, topology, identity) {
             Ok((state, store)) => return Ok(Some((state, store, path))),
             Err(error) if integrity_failure(&error) => {
                 eprintln!("checkpoint {} rejected: {error:#}", path.display());

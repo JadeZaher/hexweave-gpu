@@ -11,6 +11,7 @@ use super::connected_wave;
 use super::execution::TrainingSource;
 use super::geometry::{Geometry, TILES};
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 use serde_json::{json, Value};
 
@@ -18,7 +19,9 @@ use serde_json::{json, Value};
 fn sweep(extra: Value) -> Result<Options> {
     let mut base = json!({"precision":"fp32","lanes":2,"workers":2,"credit_mode":"anchor_exact",
         "route_training":"sweep","anchor_batch":2});
-    base.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+    base.as_object_mut()
+        .expect("object")
+        .extend(extra.as_object().expect("object").clone());
     Ok(serde_json::from_value(base)?)
 }
 
@@ -51,23 +54,37 @@ fn sweep_waves_train_every_tile_without_route_steps_and_eval_follows_the_path() 
         ..Knobs::core(0.003, 7)
     });
     let out = fresh("sweep")?;
-    let text: Vec<u8> = b"the cat sat on the mat. ".iter().cycle().take(512).copied().collect();
+    let text: Vec<u8> = b"the cat sat on the mat. "
+        .iter()
+        .cycle()
+        .take(512)
+        .copied()
+        .collect();
     let corpus = corpus(&out.join("corpus"), &text)?;
     let options = sweep(json!({"visits":1}))?;
     let geometry = Geometry::fixture();
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
-    let mut store = Store::new_precision(&out.join("tiles"), geometry, 7, 2, options.precision)?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
+    let mut store = Store::new_precision(
+        &out.join("tiles"),
+        geometry,
+        Topology::built(),
+        7,
+        2,
+        options.precision,
+    )?;
     store.set_paging(options.resident(), 0)?;
     for _ in 0..2 {
         connected_wave::step(&mut state, &mut store, &corpus, options, 0.003, false)?;
     }
     assert_eq!(state.anchors, 4);
     // Every anchor visits every tile once; boundaries commit each tile once and no route step.
-    assert_eq!(state.counters.local_visits, [4; TILES]);
-    assert_eq!(state.counters.anchor_visits, [4; TILES]);
+    assert_eq!(state.counters.local_visits, vec![4; TILES]);
+    assert_eq!(state.counters.anchor_visits, vec![4; TILES]);
     assert_eq!(state.counters.route_updates, 0);
     assert!(store.slots.iter().all(|slot| slot.meta.revision == 2));
-    let prefix = state.shared.prefix(&corpus.pending_prefix(&state.cursor)?)?;
+    let prefix = state
+        .shared
+        .prefix(&corpus.pending_prefix(&state.cursor)?)?;
     let trace = frozen_forward(&state, &mut store, false, &prefix, None)?;
     let visited: Vec<usize> = trace.frames.iter().map(|frame| frame.tile).collect();
     let expected: Vec<usize> = path().iter().map(|step| step.tile).collect();

@@ -36,7 +36,11 @@ fn tiles<W: Write>(out: &mut W, store: &ResidentStore) -> Result<()> {
     Ok(())
 }
 
-fn latents<W: Write>(out: &mut W, values: &BTreeMap<(usize, usize), Latent>) -> Result<()> {
+fn latents<W: Write>(
+    out: &mut W,
+    values: &BTreeMap<(usize, usize), Latent>,
+    tiles: usize,
+) -> Result<()> {
     out.write_all(&(values.len() as u64).to_le_bytes())?;
     for (&(owner, matrix), latent) in values {
         ensure!(
@@ -44,7 +48,7 @@ fn latents<W: Write>(out: &mut W, values: &BTreeMap<(usize, usize), Latent>) -> 
             "latent moment shape"
         );
         for value in [
-            owner as u64,
+            tuning::stored_owner(owner, tiles) as u64,
             matrix as u64,
             latent.step,
             latent.weights.len() as u64,
@@ -79,19 +83,21 @@ pub(super) fn write_tiles(path: &Path, store: &ResidentStore) -> Result<String> 
 }
 
 /// Stream borrowed optimizer state and return its SHA-256 and draw counter.
-pub(super) fn write_latents(path: &Path) -> Result<(String, u64)> {
-    tuning::with_latents(|values, calls| Ok((file(path, |writer| latents(writer, values))?, calls)))
+pub(super) fn write_latents(path: &Path, tiles: usize) -> Result<(String, u64)> {
+    tuning::with_latents(|values, calls| {
+        Ok((file(path, |writer| latents(writer, values, tiles))?, calls))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::causal::core_codec::{encode_latents, encode_tiles};
-    use crate::causal::geometry::Geometry;
+    use crate::causal::geometry::{Geometry, Topology};
 
     #[test]
     fn streamed_payloads_match_the_original_codec() -> Result<()> {
-        let store = ResidentStore::new(Geometry::fixture(), 7)?;
+        let store = ResidentStore::new(Geometry::fixture(), Topology::built(), 7)?;
         let mut hashed = BufWriter::with_capacity(
             7,
             HashWriter {
@@ -126,9 +132,12 @@ mod tests {
             ),
         ]);
         let mut output = Vec::new();
-        latents(&mut output, &values)?;
+        latents(&mut output, &values, crate::causal::geometry::TILES)?;
         let cloned: Vec<_> = values.into_iter().collect();
-        assert_eq!(output, encode_latents(&cloned)?);
+        assert_eq!(
+            output,
+            encode_latents(&cloned, crate::causal::geometry::TILES)?
+        );
         Ok(())
     }
 }

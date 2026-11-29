@@ -108,12 +108,7 @@ fn run_admission_names_the_geometry_constraint_or_dial() -> Result<()> {
             64,
             Some("corpus window must be in 32..=63"),
         ),
-        (
-            middle,
-            json!({"anchor_batch":2,"memory_lag":2}),
-            1023,
-            None,
-        ),
+        (middle, json!({"anchor_batch":2,"memory_lag":2}), 1023, None),
         (
             wide,
             json!({"anchor_batch":256,"memory_lag":256}),
@@ -162,9 +157,8 @@ fn non_candidate_geometry_needs_connected_training() -> Result<()> {
     Ok(())
 }
 
-/// The recorded identity of the 2 h N = 32 tile-order run (tiles19 build) is what this code
-/// computes from that run's config, so existing runs keep their identity.
-#[cfg(feature = "tiles19")]
+/// The recorded identity of the 2 h N = 32 tile-order run (19 tiles) is what this code
+/// computes from that run's config, so existing runs keep their identity (in every build).
 #[test]
 fn recorded_run_identity_is_unchanged() -> Result<()> {
     let config: Config = serde_json::from_value(json!({"schema":1,
@@ -188,6 +182,36 @@ fn recorded_run_identity_is_unchanged() -> Result<()> {
     assert_eq!(
         config.identity()?,
         "226ed6856546f1830fcd587855c5d60c19dfb41e0701493e98e65c9f3df2f7a3"
+    );
+    Ok(())
+}
+
+/// The 7-tile counterpart: the v5.4 wave-8 run's config (no `tiles` key) and the
+/// `run_identity` in its report.json.
+#[test]
+fn recorded_seven_tile_run_identity_is_unchanged() -> Result<()> {
+    let config: Config = serde_json::from_value(json!({"schema":1,
+        "out":"work/core-runs/connected-fp32-v54-gpu-wave8-window-s7-20261111",
+        "data":{"kind":"corpus","root":"work/corpora/tinystories","window":512,
+            "manifest_sha256":"2710d21277ed6e1817477ae6a61444ace674b7dc371a1ec3ea304a9e93575af8"},
+        "seed":7,"rate":0.003,"anchors":21006506,"wall_seconds":300,"checkpoint_every":4096,
+        "eval_every":8192,"eval_cases":4,"eval_spans":8,"resume":false,
+        "connected":{"lanes":8,"workers":4,"visits":4,"memory_capacity":32,"predictor_rate":0.003,
+            "gain_min":0.25,"gain_max":4.0,"max_update_norm":1.0,"weight_decay":0.001,
+            "master_rms_cap":1.5,"precision":"fp32","local_rate":0.002,
+            "local_decay":{"kind":"inverse_sqrt","anchors":500},"credit_mode":"anchor_exact",
+            "slice_mode":"windowed","anchor_batch":8},
+        "connected_eval":{"budget_seconds":240,"retention_spans":6,"sample_bytes":128}}))?;
+    config.validate()?;
+    assert_eq!(config.topology()?.tiles(), 7);
+    // `geometry.radius: 1` names the same run as no setting at all.
+    let mut radius: Value = serde_json::to_value(&config)?;
+    radius["geometry"] = json!({"width":128,"ffn":384,"heads":4,"context":1024,"radius":1});
+    let radius: Config = serde_json::from_value(radius)?;
+    assert_eq!(radius.identity()?, config.identity()?);
+    assert_eq!(
+        config.identity()?,
+        "d785c43ae48aa2be3a3fdebde6ef0a85151728aab9ccf64b925aa6c6118a7272"
     );
     Ok(())
 }
@@ -224,8 +248,9 @@ fn live_config_estimates() -> Result<()> {
         if options.wave_order != super::connected_tile_wave::WaveOrder::Tile {
             continue;
         }
+        let (geometry, topology) = (config.geometry(), config.topology()?);
         let bytes =
-            super::connected_tile_wave::estimate_bytes(&options, config.geometry(), *window);
+            super::connected_tile_wave::estimate_bytes(&options, geometry, topology, *window);
         largest = largest.max(bytes);
         checked += 1;
         println!("{bytes:>12} {}", path.display());

@@ -14,6 +14,7 @@ use super::connected_store::Store;
 use super::core_corpus::Corpus;
 use super::geometry::Geometry;
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 use std::path::Path;
 
@@ -76,8 +77,15 @@ fn train(
     anchors: usize,
 ) -> Result<(State, Store, Vec<f32>)> {
     let geometry = Geometry::fixture();
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
-    let mut store = Store::new_precision(&out.join("tiles"), geometry, 7, 2, options.precision)?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
+    let mut store = Store::new_precision(
+        &out.join("tiles"),
+        geometry,
+        Topology::built(),
+        7,
+        2,
+        options.precision,
+    )?;
     store.set_paging(options.resident(), options.write_behind_tiles)?;
     let losses = proceed(&mut state, &mut store, corpus, anchors)?;
     Ok((state, store, losses))
@@ -99,8 +107,9 @@ fn assert_resume_exact(
         &first.payloads()?,
     )?;
     drop((first, store));
-    let loaded = checkpoint::resume(out, Geometry::fixture(), "identity", 2)?.context("resume")?;
-    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let loaded = checkpoint::resume(out, Geometry::fixture(), Topology::built(), "identity", 2)?
+        .context("resume")?;
+    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     let mut store = loaded.store;
     store.set_paging(2, 0)?;
     let rest = (straight.anchors - resumed.anchors) as usize;
@@ -136,7 +145,7 @@ fn memory_lag_reaches_older_records_never_its_own_anchor_and_resumes_exactly() -
     four.memory.lag = 4;
     assert_ne!(wide, narrow);
     // ... but never one published at or after it, though such records are lag-eligible.
-    let revisions = std::array::from_fn(|t| store.slots[t].meta.revision);
+    let revisions = store.revisions();
     assert!(four
         .memory
         .records

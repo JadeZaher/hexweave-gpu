@@ -1,6 +1,6 @@
 //! Write-behind pending bundles and visit-frequency eviction; see CONNECTED.md §Write-behind paging.
 
-use super::super::{connected_store_read, geometry::TILES};
+use super::super::connected_store_read;
 use super::{codec, Lease, Slot, Store, TileMeta};
 use anyhow::{ensure, Result};
 use serde::Serialize;
@@ -48,11 +48,12 @@ pub(super) struct Pending {
 }
 
 impl Store {
-    /// Sets the decoded-bundle cap (`workers..=TILES`) and the write-behind depth (0..=64).
+    /// Sets the decoded-bundle cap (`workers..=` the tile count) and the write-behind depth (0..=64).
     pub fn set_paging(&mut self, resident: usize, write_behind: usize) -> Result<()> {
         self.quiescent()?;
         ensure!(
-            (self.workers..=TILES).contains(&resident) && write_behind <= MAX_WRITE_BEHIND,
+            (self.workers..=self.topology.tiles()).contains(&resident)
+                && write_behind <= MAX_WRITE_BEHIND,
             "connected resident tiles or write-behind depth out of range"
         );
         self.drain()?;
@@ -123,17 +124,23 @@ impl Store {
             return Ok(None);
         };
         let entry = self.pending.remove(index);
-        let result = connected_store_read::load_bytes(&entry.bytes, self.geometry, id, &entry.meta)
-            .and_then(|bundle| {
-                ensure!(
-                    self.slots[id].meta.hash.is_empty()
-                        && self.slots[id].meta.version == entry.meta.version
-                        && self.slots[id].meta.steps == entry.meta.steps
-                        && self.slots[id].meta.revision == entry.meta.revision,
-                    "pending connected bundle metadata mismatch"
-                );
-                Ok(bundle)
-            });
+        let result = connected_store_read::load_bytes(
+            &entry.bytes,
+            self.geometry,
+            self.topology,
+            id,
+            &entry.meta,
+        )
+        .and_then(|bundle| {
+            ensure!(
+                self.slots[id].meta.hash.is_empty()
+                    && self.slots[id].meta.version == entry.meta.version
+                    && self.slots[id].meta.steps == entry.meta.steps
+                    && self.slots[id].meta.revision == entry.meta.revision,
+                "pending connected bundle metadata mismatch"
+            );
+            Ok(bundle)
+        });
         match result {
             Ok(bundle) => {
                 self.stats.pending_hits += 1;

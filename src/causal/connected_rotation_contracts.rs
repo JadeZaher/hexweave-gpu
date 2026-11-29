@@ -1,6 +1,8 @@
 //! Rotation probe: Procrustes recovers a known rotation and scale; the probe is read-only.
 
 use super::*;
+use crate::causal::geometry::Topology;
+use crate::causal::geometry::TILES;
 
 /// Deterministic values in [-1, 1) (xorshift64).
 fn noise(seed: u64, length: usize) -> Vec<f32> {
@@ -81,10 +83,17 @@ fn rotation_probe_leaves_the_store_unchanged_and_reports_every_step() -> Result<
     let options: Options = serde_json::from_value(json!({"precision":"fp32","lanes":2,
         "workers":2,"credit_mode":"anchor_exact","route_training":"sweep","wave_order":"tile",
         "anchor_batch":8,"memory_lag":8}))?;
-    let mut state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
+    let mut state = State::new(
+        Geometry::fixture(),
+        Topology::built(),
+        7,
+        corpus.cursor(0)?,
+        &options,
+    )?;
     let mut store = Store::new_precision(
         &out.join("tiles"),
         Geometry::fixture(),
+        Topology::built(),
         7,
         2,
         options.precision,

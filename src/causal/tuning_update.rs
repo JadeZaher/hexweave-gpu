@@ -42,8 +42,31 @@ fn next_call() -> u64 {
     })
 }
 
-/// Latent states keyed (owner, matrix); owner `TILES` is the tied E.
+/// Latent states keyed (owner, matrix); owner `EMBEDDING_OWNER` is the tied E.
 pub(super) type Latents = Vec<((usize, usize), Latent)>;
+
+/// In-memory owner of the tied E: above every tile id, so it sorts last as before.
+pub(super) const EMBEDDING_OWNER: usize = usize::MAX;
+/// The tied E's latent key.
+pub(super) const EMBEDDING_KEY: (usize, usize) = (EMBEDDING_OWNER, 0);
+
+/// Owner id as payloads store it: the tied E is written as the run's tile count.
+pub(super) fn stored_owner(owner: usize, tiles: usize) -> usize {
+    if owner == EMBEDDING_OWNER {
+        tiles
+    } else {
+        owner
+    }
+}
+
+/// Owner id from a payload: the tile count names the tied E.
+pub(super) fn loaded_owner(owner: usize, tiles: usize) -> usize {
+    if owner == tiles {
+        EMBEDDING_OWNER
+    } else {
+        owner
+    }
+}
 
 /// Test helper: off-lattice latents (half the trit plus a sine ripple) for the given matrices.
 #[cfg(test)]
@@ -123,7 +146,10 @@ pub(super) fn take_tile(owner: usize) -> Latents {
 
 /// Attach a tile's latent entries only when all keys are unique and absent.
 pub(super) fn put_tile(owner: usize, values: Latents) -> Result<()> {
-    ensure!(owner < super::geometry::TILES, "invalid tile latent owner");
+    ensure!(
+        owner < super::geometry::tiles_of(super::geometry::MAX_RADIUS),
+        "invalid tile latent owner"
+    );
     LATENTS.with(|cell| {
         let mut map = cell.borrow_mut();
         ensure!(

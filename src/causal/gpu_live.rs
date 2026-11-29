@@ -1,7 +1,7 @@
 //! Live thread-local RTX 4060 4-slot VRAM tile cache and multi-anchor wave queues.
 
 use super::connected_precision::View;
-use super::geometry::{Geometry, TILES};
+use super::geometry::Geometry;
 use super::gpu_cuda::CudaContext;
 use super::gpu_queue::{GpuTileCache, VRAM_SLOT_CAP};
 use super::norm;
@@ -41,7 +41,7 @@ struct LiveGpu {
     active_visit_gpu: bool,
     in_wave: bool,
     last_launched_tile: Option<(usize, u64)>,
-    wave_queues: [WaveQueue; TILES],
+    wave_queues: Vec<WaveQueue>,
 }
 
 impl Drop for LiveGpu {
@@ -265,6 +265,10 @@ pub(super) fn try_queue_backward(
         for slice in [normalized, product, upstream, gate_adj, preact_adj] {
             norm::finite(slice)?;
         }
+        // One queue per tile id, grown to the run's tiles as they are visited.
+        if gpu.wave_queues.len() <= tile.id {
+            gpu.wave_queues.resize_with(tile.id + 1, WaveQueue::default);
+        }
         let q = &mut gpu.wave_queues[tile.id];
         q.inputs.extend_from_slice(normalized);
         q.products.extend(product.iter().map(|&p| p * down_scale));
@@ -280,7 +284,7 @@ pub(super) fn try_queue_backward(
 /// Flush a tile's stacked wave backward queue on the RTX 4060 via the 4-slot VRAM cache.
 pub(super) fn flush_wave_tile(tile: &Tile, mean: &mut TileGradients, count: u32) -> Result<()> {
     with_live(|gpu| {
-        let b = gpu.wave_queues[tile.id].count;
+        let b = gpu.wave_queues.get(tile.id).map_or(0, |queue| queue.count);
         if b == 0 {
             return Ok(());
         }

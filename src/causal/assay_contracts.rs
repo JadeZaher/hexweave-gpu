@@ -5,6 +5,7 @@ use super::checkpoint_state::StateRecord;
 use super::execution::TrainingSource;
 use super::geometry::Geometry;
 use super::state::State;
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 fn source() -> Result<Source> {
@@ -150,7 +151,7 @@ fn source_order_and_v3_state_acceptance_stay_separate() -> Result<()> {
             n % 5 == 4
         );
     }
-    let plain = State::with_cursor(Geometry::fixture(), 7, cursor(0)?)?;
+    let plain = State::with_cursor(Geometry::fixture(), Topology::built(), 7, cursor(0)?)?;
     let mut value = serde_json::to_value(StateRecord::capture(&plain)?)?;
     assert!(value.get("assay").is_none());
     value["assay"] = serde_json::Value::Null;

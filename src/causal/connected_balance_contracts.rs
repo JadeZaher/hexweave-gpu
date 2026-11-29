@@ -10,6 +10,8 @@ use super::super::core_corpus::Corpus;
 use super::super::geometry::START_TILE;
 use super::super::tuning::{self, Knobs};
 use super::*;
+use crate::causal::geometry::Topology;
+use crate::causal::geometry::TILES;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -101,9 +103,16 @@ fn options(balance: Value, extra: Value) -> Result<Options> {
 
 fn arm(root: &Path, corpus: &Corpus, options: Options) -> Result<(State, Store)> {
     let geometry = Geometry::fixture();
-    let state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+    let state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
     let tiles = root.join("connected-tiles");
-    let mut store = Store::new_precision(&tiles, geometry, 7, options.workers, options.precision)?;
+    let mut store = Store::new_precision(
+        &tiles,
+        geometry,
+        Topology::built(),
+        7,
+        options.workers,
+        options.precision,
+    )?;
     store.set_paging(options.resident(), 0)?;
     Ok((state, store))
 }
@@ -125,7 +134,7 @@ fn run(root: &Path, corpus: &Corpus, options: Options, anchors: u64) -> Result<(
 
 /// Largest share of off-centre live visits held by one tile.
 fn concentration(state: &State) -> f64 {
-    let visits = state.counters.anchor_visits;
+    let visits = &state.counters.anchor_visits;
     let off: Vec<u64> = (0..TILES)
         .filter(|&t| t != START_TILE)
         .map(|t| visits[t])
@@ -246,8 +255,9 @@ fn balance_rate_route_and_resume_flow() -> Result<()> {
     let (first, mut first_store) = run(&path, &corpus, all, 64)?;
     checkpoint::save(&path, &mut first_store, "identity", 64, &first.payloads()?)?;
     drop((first, first_store));
-    let loaded = checkpoint::resume(&path, Geometry::fixture(), "identity", 2)?.unwrap();
-    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let loaded =
+        checkpoint::resume(&path, Geometry::fixture(), Topology::built(), "identity", 2)?.unwrap();
+    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     let mut store = loaded.store;
     store.set_paging(2, 0)?;
     train(&mut resumed, &mut store, &corpus, 8)?;

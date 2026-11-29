@@ -1,7 +1,7 @@
 //! One routed attention/FFN/modulation block and its two-phase adjoint; see STUDY.md.
 
 use super::connected_phase_clock::{tile_lap, ATTN_FWD, FFN_FWD, NORM_ROUTE, PULSE_FWD};
-use super::geometry::{Geometry, EVIDENCE_RULE, MATRIX_COUNT};
+use super::geometry::{Geometry, Topology, EVIDENCE_RULE, MATRIX_COUNT};
 use super::tile_gradients::TileGradients;
 use super::{attention, ffn, norm, pulse, routing};
 use crate::ternary::{Evidence, TernaryMatrix};
@@ -27,6 +27,8 @@ mod batch_reverse;
 #[derive(Clone)]
 pub(super) struct Tile {
     pub geometry: Geometry,
+    /// The run's mesh; the tile's route count comes from it.
+    pub topology: &'static Topology,
     pub id: usize,
     pub version: u64,
     pub weights: Option<super::connected_precision::Weights>,
@@ -50,9 +52,14 @@ pub(super) struct Forward {
 }
 
 impl Tile {
-    pub fn new(geometry: Geometry, id: usize, seed: u64) -> Result<Self> {
+    pub fn new(
+        geometry: Geometry,
+        topology: &'static Topology,
+        id: usize,
+        seed: u64,
+    ) -> Result<Self> {
         geometry.validate()?;
-        let shapes = geometry.shapes(id)?;
+        let shapes = geometry.shapes(topology, id)?;
         let base = seed
             .wrapping_add(16)
             .wrapping_add((id as u64).wrapping_mul(16));
@@ -66,6 +73,7 @@ impl Tile {
         }
         Ok(Self {
             geometry,
+            topology,
             weights: None,
             id,
             version: 0,
@@ -79,6 +87,7 @@ impl Tile {
 
     pub fn from_packed(
         geometry: Geometry,
+        topology: &'static Topology,
         id: usize,
         version: u64,
         packed: &[Vec<u8>],
@@ -90,11 +99,12 @@ impl Tile {
             "tile state schema mismatch"
         );
         let mut matrices = Vec::with_capacity(MATRIX_COUNT);
-        for ((rows, cols), bytes) in geometry.shapes(id)?.into_iter().zip(packed) {
+        for ((rows, cols), bytes) in geometry.shapes(topology, id)?.into_iter().zip(packed) {
             matrices.push(TernaryMatrix::from_packed(rows, cols, bytes)?);
         }
         Ok(Self {
             geometry,
+            topology,
             weights: None,
             id,
             version,
@@ -104,6 +114,16 @@ impl Tile {
             traces: None,
             deep: None,
         })
+    }
+
+    /// Legal route actions of this tile: one per mesh neighbour plus halt.
+    pub fn routes(&self) -> Result<usize> {
+        self.topology.routes(self.id)
+    }
+
+    /// This tile's matrix shapes.
+    pub fn shapes(&self) -> Result<[(usize, usize); MATRIX_COUNT]> {
+        self.geometry.shapes(self.topology, self.id)
     }
 
     pub fn packed(&self) -> [&[u8]; MATRIX_COUNT] {
@@ -208,7 +228,7 @@ impl Tile {
     }
 
     pub fn apply(&mut self, gradients: &TileGradients) -> Result<[usize; MATRIX_COUNT]> {
-        gradients.validate(self.geometry, self.id)?;
+        gradients.validate(self.geometry, self.topology, self.id)?;
         let next = self
             .version
             .checked_add(1)

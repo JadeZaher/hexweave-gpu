@@ -4,7 +4,6 @@ use super::super::connected_sections_read::{cosine, entry};
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
 use super::super::core_corpus::{window_before, Corpus, SPAN_BYTES};
-use super::super::geometry::TILES;
 use super::super::store_api::TileStore;
 use super::replay::Replay;
 use super::Budget;
@@ -129,7 +128,13 @@ pub(super) fn score_with(
                 } else {
                     let items: Vec<(Vec<u8>, u8, u64)> = chunk
                         .iter()
-                        .map(|&t| (window_before(&probe.bytes, t, window), probe.bytes[t], t as u64))
+                        .map(|&t| {
+                            (
+                                window_before(&probe.bytes, t, window),
+                                probe.bytes[t],
+                                t as u64,
+                            )
+                        })
                         .collect();
                     replay.score_batch(&items)?
                 };
@@ -214,8 +219,9 @@ pub(super) fn similarity(
         }
     }
     let history = vec![0.0; state.geometry.width];
-    let mut outputs = Vec::with_capacity(TILES);
-    for tile in 0..TILES {
+    let tiles = state.topology.tiles();
+    let mut outputs = Vec::with_capacity(tiles);
+    for tile in 0..tiles {
         outputs.push(store.read(tile, |tile| {
             // The residual change: every tile's output is close to its input.
             let forward = |(input, memory): &(Vec<f32>, Vec<f32>)| -> Result<Vec<f32>> {

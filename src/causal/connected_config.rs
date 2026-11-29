@@ -2,7 +2,7 @@
 
 use super::core_config::{Config, Data};
 use super::core_schedule::Decay;
-use super::geometry::TILES;
+use super::geometry::{tiles_of, MAX_RADIUS};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,9 @@ impl SliceMode {
         matches!(self, Self::Full)
     }
 }
+
+#[path = "connected_config_tiles.rs"]
+mod tiles;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -281,8 +284,8 @@ impl Options {
     fn validate_paging_and_replay(&self) -> Result<()> {
         ensure!(
             self.write_behind_tiles <= super::connected_store::MAX_WRITE_BEHIND
-                && (self.workers..=TILES).contains(&self.resident()),
-            "connected write_behind_tiles must be 0..=64 and resident_tiles workers..={TILES}"
+                && (self.workers..=tiles_of(MAX_RADIUS)).contains(&self.resident()),
+            "connected write_behind_tiles must be 0..=64 and resident_tiles workers..=<tile count>"
         );
         if let Some(replay) = self.replay {
             ensure!(
@@ -328,6 +331,7 @@ impl Options {
 
     pub fn validate_run(&self, config: &Config) -> Result<()> {
         self.validate()?;
+        self.validate_tiles(config.topology()?)?;
         super::connected_wave::validate_run(self, config)?;
         let plasticity = self.restart.map_or(1.0, |restart| restart.max_plasticity());
         let multiplier = super::connected_balance::max_multiplier(self);

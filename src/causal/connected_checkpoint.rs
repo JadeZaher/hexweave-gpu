@@ -2,7 +2,7 @@
 
 use super::connected_checkpoint_io as io;
 use super::connected_store::{Slot, Store, TileMeta};
-use super::geometry::{tile_mismatch, Geometry, BUILT_TILE_COUNTS, TILES};
+use super::geometry::{Geometry, Topology};
 use super::storage_paths::digest;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,7 @@ fn manifest(path: &Path) -> Result<Manifest> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// A checkpoint of another identity, or `Some` mismatch text for another build's tile count.
+/// A checkpoint of another identity, or `Some` mismatch text for another tile count.
 #[derive(Debug)]
 struct ForeignConnected(Option<String>);
 
@@ -78,20 +78,33 @@ impl std::fmt::Display for ForeignConnected {
 
 impl std::error::Error for ForeignConnected {}
 
-/// Refuses another build's tile count (7 or 19); other lengths are left to integrity checks.
-fn check_build(value: &Manifest) -> Result<()> {
+/// Refuses a checkpoint of another admitted tile count than the run config's `geometry.radius`;
+/// any other length is left to the integrity checks (a corrupt manifest).
+fn check_tiles(value: &Manifest, topology: &Topology) -> Result<()> {
     let count = value.tiles.len();
-    let mismatch = tile_mismatch(count).filter(|_| BUILT_TILE_COUNTS.contains(&count));
-    mismatch.map_or(Ok(()), |text| Err(ForeignConnected(Some(text)).into()))
+    if count == topology.tiles() || Topology::with_tiles(count).is_err() {
+        return Ok(());
+    }
+    let text = format!(
+        "{count} tiles but the run config's geometry.radius {} has {}; set geometry.radius (or tiles) to the checkpoint's",
+        topology.radius(),
+        topology.tiles()
+    );
+    Err(ForeignConnected(Some(text)).into())
 }
 
 /// The tile-count refusal for a checkpoint directory, before anything is copied from it.
-pub(super) fn check_tile_count(path: &Path) -> Result<()> {
-    manifest(path).map_or(Ok(()), |value| check_build(&value))
+pub(super) fn check_tile_count(path: &Path, topology: &Topology) -> Result<()> {
+    manifest(path).map_or(Ok(()), |value| check_tiles(&value, topology))
 }
 
-fn validate_identity(value: &Manifest, geometry: Geometry, identity: &str) -> Result<()> {
-    check_build(value)?;
+fn validate_identity(
+    value: &Manifest,
+    geometry: Geometry,
+    topology: &Topology,
+    identity: &str,
+) -> Result<()> {
+    check_tiles(value, topology)?;
     if super::connected_precision::Precision::from_protocol(&value.protocol).is_err()
         || value.identity != identity
         || value.geometry != geometry
@@ -147,7 +160,7 @@ pub(super) fn save(
         let hash = io::copy(
             &slot.path,
             &partial.join("tiles").join(format!("{id}.bin")),
-            super::connected_store_codec::cap(store.geometry, id)?,
+            super::connected_store_codec::cap(store.geometry, store.topology, id)?,
         )?;
         ensure!(
             hash == slot.meta.hash,
@@ -181,13 +194,14 @@ pub(super) fn load(
     path: &Path,
     out: &Path,
     geometry: Geometry,
+    topology: &'static Topology,
     identity: &str,
     workers: usize,
 ) -> Result<Loaded> {
     let value = manifest(path)?;
-    validate_identity(&value, geometry, identity)?;
+    validate_identity(&value, geometry, topology, identity)?;
     ensure!(
-        value.schema == 1 && value.tiles.len() == TILES,
+        value.schema == 1 && value.tiles.len() == topology.tiles(),
         "connected checkpoint schema or tile count"
     );
     ensure!(
@@ -222,6 +236,7 @@ pub(super) fn load(
     let store = Store::restore(
         &out.join("connected-tiles"),
         geometry,
+        topology,
         workers,
         slots,
         super::connected_precision::Precision::from_protocol(&value.protocol)?,
@@ -238,17 +253,18 @@ pub(super) fn load(
 pub(super) fn resume(
     out: &Path,
     geometry: Geometry,
+    topology: &'static Topology,
     identity: &str,
     workers: usize,
 ) -> Result<Option<Loaded>> {
     let mut paths = checkpoints(out)?;
     for path in &paths {
         if let Ok(value) = manifest(path) {
-            validate_identity(&value, geometry, identity)?;
+            validate_identity(&value, geometry, topology, identity)?;
         }
     }
     while let Some(path) = paths.pop() {
-        match load(&path, out, geometry, identity, workers) {
+        match load(&path, out, geometry, topology, identity, workers) {
             Ok(loaded) => return Ok(Some(loaded)),
             Err(error)
                 if !error

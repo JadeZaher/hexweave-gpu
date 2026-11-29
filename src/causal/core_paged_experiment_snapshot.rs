@@ -2,6 +2,7 @@
 
 use super::super::scratch_dir::ScratchDir;
 use super::*;
+use crate::causal::geometry::Topology;
 use sha2::{Digest, Sha256};
 
 pub(super) fn latent_digest(values: &[((usize, usize), tuning::Latent)]) -> Result<[u8; 32]> {
@@ -78,13 +79,16 @@ fn read_detects_optimizer_mutation_without_retaining_serialized_state() -> Resul
     let mut store = Paged::new(&scratch.path().join("store"), geometry, 7)?;
     store.update(3, |tile| {
         tile.apply(&super::super::tile_gradients::TileGradients::zeros(
-            geometry, 3,
+            geometry,
+            Topology::built(),
+            3,
         )?)?;
         Ok(())
     })?;
     let (_, values) = store.load(3)?;
     assert!(!values.is_empty());
-    let expected: [u8; 32] = Sha256::digest(encode_latents(&values)?).into();
+    let expected: [u8; 32] =
+        Sha256::digest(encode_latents(&values, crate::causal::geometry::TILES)?).into();
     assert_eq!(latent_digest(&values)?, expected);
     drop(values);
     let before = fs::read(&store.slots[3].path)?;
@@ -112,7 +116,9 @@ fn callback_failures_detach_latents_and_poison_store() -> Result<()> {
         let mut store = Paged::new(&scratch.path().join("store"), geometry, 7)?;
         store.update(3, |tile| {
             tile.apply(&super::super::tile_gradients::TileGradients::zeros(
-                geometry, 3,
+                geometry,
+                Topology::built(),
+                3,
             )?)?;
             Ok(())
         })?;
@@ -136,7 +142,9 @@ fn callback_failures_detach_latents_and_poison_store() -> Result<()> {
         } else {
             let result: Result<()> = store.update(3, |tile| {
                 tile.apply(&super::super::tile_gradients::TileGradients::zeros(
-                    geometry, 3,
+                    geometry,
+                    Topology::built(),
+                    3,
                 )?)?;
                 anyhow::bail!("injected failure after mutation")
             });
@@ -158,7 +166,8 @@ fn failed_publication_keeps_old_slot_and_detaches_latents() -> Result<()> {
     let scratch = ScratchDir::new("core-paged-publish-failure")?;
     let directory = scratch.path().join("store");
     let mut store = Paged::new(&directory, geometry, 7)?;
-    let gradients = super::super::tile_gradients::TileGradients::zeros(geometry, 3)?;
+    let gradients =
+        super::super::tile_gradients::TileGradients::zeros(geometry, Topology::built(), 3)?;
     store.update(3, |tile| tile.apply(&gradients))?;
     let old_path = store.slots[3].path.clone();
     let old_hash = store.slots[3].hash.clone();

@@ -12,6 +12,7 @@ use super::store_api::TileStore;
 use super::tuning::{self, Knobs, Update};
 use super::tuning_measure::{attention_mass, evaluate};
 use super::tuning_sources::Shuffled;
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -97,7 +98,7 @@ fn record(
 }
 
 fn fresh(seed: u64, rule: Rule) -> Result<State> {
-    let mut state = State::with_cursor(Geometry::candidate(), seed, cursor(0)?)?;
+    let mut state = State::with_cursor(Geometry::candidate(), Topology::built(), seed, cursor(0)?)?;
     state.assay = Some(Progress::new(rule));
     state.validate_boundary()?;
     Ok(state)

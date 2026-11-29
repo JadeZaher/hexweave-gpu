@@ -2,6 +2,7 @@
 
 use super::super::{connected_config, connected_step};
 use super::*;
+use crate::causal::geometry::Topology;
 
 pub(super) struct Fixture {
     pub(super) config: Config,
@@ -53,13 +54,14 @@ fn fixture_shape(
     let mut config = config;
     // Paging keys are never serialized, so they reach the config only directly.
     config.connected = Some(options);
-    config.geometry = configured.then_some(geometry);
+    config.geometry = configured.then_some(geometry.into());
     tuning::install(config.knobs());
     let source = fixture::Source::new();
-    let mut state = State::new(geometry, 7, source.cursor(), &options)?;
+    let mut state = State::new(geometry, Topology::built(), 7, source.cursor(), &options)?;
     let mut store = Store::new_precision(
         &root.path.join("training-runtime"),
         geometry,
+        Topology::built(),
         7,
         2,
         options.precision,
@@ -93,7 +95,7 @@ fn connected_completion_preserves_checkpoint_optimizer_and_existing_stop() -> Re
     let _guard = tuning::scoped(tuning::Knobs::core(0.003, 7));
     let fixture = fixture()?;
     let checkpoint = fixture.root.path.join("checkpoints").join(&fixture.name);
-    let source_before = io::checkpoint_hash(&checkpoint, Geometry::fixture())?;
+    let source_before = io::checkpoint_hash(&checkpoint, Geometry::fixture(), Topology::built())?;
     let stop_before = std::fs::read(fixture.root.path.join("STOP"))?;
     std::fs::write(fixture.root.path.join("OWNER.lock"), b"active fixture")?;
     let result = complete_geometry(&fixture.config, &fixture.name, "X", 3, Geometry::fixture())?;
@@ -112,14 +114,19 @@ fn connected_completion_preserves_checkpoint_optimizer_and_existing_stop() -> Re
     assert!(result["generated_bytes"].as_u64().unwrap() <= 3);
     assert!(result["paging"]["peak_resident"].as_u64().unwrap() <= 2);
     assert_eq!(
-        io::checkpoint_hash(&checkpoint, Geometry::fixture())?,
+        io::checkpoint_hash(&checkpoint, Geometry::fixture(), Topology::built())?,
         source_before
     );
     assert_eq!(std::fs::read(fixture.root.path.join("STOP"))?, stop_before);
     let scratch = io::Scratch::new()?;
     let snapshot = scratch.path.join("checkpoints").join(&fixture.name);
     assert_eq!(
-        io::snapshot(&checkpoint, &snapshot, Geometry::fixture())?,
+        io::snapshot(
+            &checkpoint,
+            &snapshot,
+            Geometry::fixture(),
+            Topology::built()
+        )?,
         source_before
     );
     std::fs::remove_dir_all(&checkpoint)?;
@@ -145,7 +152,7 @@ fn connected_completion_rejects_corruption_and_identity_without_source_writes() 
     let _guard = tuning::scoped(tuning::Knobs::core(0.003, 7));
     let mut fixture = fixture()?;
     let checkpoint = fixture.root.path.join("checkpoints").join(&fixture.name);
-    let before = io::checkpoint_hash(&checkpoint, Geometry::fixture())?;
+    let before = io::checkpoint_hash(&checkpoint, Geometry::fixture(), Topology::built())?;
     fixture.config.seed = 8;
     assert!(
         complete_geometry(&fixture.config, &fixture.name, "X", 1, Geometry::fixture()).is_err()
@@ -164,14 +171,14 @@ fn connected_completion_rejects_corruption_and_identity_without_source_writes() 
     )
     .is_err());
     assert_eq!(
-        io::checkpoint_hash(&checkpoint, Geometry::fixture())?,
+        io::checkpoint_hash(&checkpoint, Geometry::fixture(), Topology::built())?,
         before
     );
     let tile = checkpoint.join("tiles/6.bin");
     let mut corrupt = std::fs::read(&tile)?;
     *corrupt.last_mut().unwrap() ^= 1;
     std::fs::write(&tile, &corrupt)?;
-    let corrupt_hash = io::checkpoint_hash(&checkpoint, Geometry::fixture())?;
+    let corrupt_hash = io::checkpoint_hash(&checkpoint, Geometry::fixture(), Topology::built())?;
     let scratch = io::Scratch::new()?;
     let scratch_path = scratch.path.clone();
     assert!(infer(
@@ -188,7 +195,7 @@ fn connected_completion_rejects_corruption_and_identity_without_source_writes() 
     drop(scratch);
     assert!(!scratch_path.exists());
     assert_eq!(
-        io::checkpoint_hash(&checkpoint, Geometry::fixture())?,
+        io::checkpoint_hash(&checkpoint, Geometry::fixture(), Topology::built())?,
         corrupt_hash
     );
     assert_eq!(std::fs::read(&tile)?, corrupt);
@@ -201,7 +208,7 @@ fn fp32_quantization_comparison_preserves_masters_and_resumes_the_named_precisio
     let _guard = tuning::scoped(tuning::Knobs::core(0.003, 7));
     let mut fixture = fixture_precision(super::super::connected_precision::Precision::Fp32)?;
     let checkpoint = fixture.root.path.join("checkpoints").join(&fixture.name);
-    let before = io::checkpoint_hash(&checkpoint, Geometry::fixture())?;
+    let before = io::checkpoint_hash(&checkpoint, Geometry::fixture(), Topology::built())?;
     let stop = std::fs::read(fixture.root.path.join("STOP"))?;
     let result = complete_geometry_options(
         &fixture.config,
@@ -244,7 +251,10 @@ fn fp32_quantization_comparison_preserves_masters_and_resumes_the_named_precisio
         }
     }
     assert!(result["paging"]["peak_resident"].as_u64().unwrap() <= 2);
-    let largest = Geometry::fixture().tile_coefficients(super::super::geometry::START_TILE)?;
+    let largest = Geometry::fixture().tile_coefficients(
+        super::super::geometry::Topology::built(),
+        super::super::geometry::START_TILE,
+    )?;
     assert!(result["paging"]["peak_view_bytes"].as_u64().unwrap() <= (2 * largest * 4) as u64);
     assert_eq!(std::fs::read(fixture.root.path.join("STOP"))?, stop);
     reject_partial_masters(&fixture, &checkpoint)?;
@@ -254,7 +264,7 @@ fn fp32_quantization_comparison_preserves_masters_and_resumes_the_named_precisio
         complete_geometry(&fixture.config, &fixture.name, "X", 1, Geometry::fixture()).is_err()
     );
     assert_eq!(
-        io::checkpoint_hash(&checkpoint, Geometry::fixture())?,
+        io::checkpoint_hash(&checkpoint, Geometry::fixture(), Topology::built())?,
         before
     );
     Ok(())
@@ -286,6 +296,7 @@ fn connected_completion_accepts_a_checkpoint_trained_with_paging_controls() -> R
 fn reject_partial_masters(fixture: &Fixture, checkpoint: &Path) -> Result<()> {
     let mut fresh = State::new(
         Geometry::fixture(),
+        Topology::built(),
         7,
         fixture::Source::new().cursor(),
         &fixture.config.connected.unwrap(),
@@ -298,6 +309,7 @@ fn reject_partial_masters(fixture: &Fixture, checkpoint: &Path) -> Result<()> {
             checkpoint,
             &scratch.path,
             Geometry::fixture(),
+            Topology::built(),
             &fixture.config.identity()?,
             2,
         )?;

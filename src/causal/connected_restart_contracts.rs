@@ -14,6 +14,7 @@ use super::core_corpus::Corpus;
 use super::core_schedule::Decay;
 use super::geometry::{Geometry, TILES};
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 use std::path::Path;
 
@@ -40,9 +41,9 @@ pub(super) fn options(restart: Option<Restart>) -> Options {
 
 pub(super) fn start(out: &Path, corpus: &Corpus, options: &Options) -> Result<(State, Store)> {
     let geometry = Geometry::fixture();
-    let state = State::new(geometry, 7, corpus.cursor(0)?, options)?;
+    let state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, options)?;
     let tiles = out.join("connected-tiles");
-    let store = Store::new_precision(&tiles, geometry, 7, 2, Precision::Fp32)?;
+    let store = Store::new_precision(&tiles, geometry, Topology::built(), 7, 2, Precision::Fp32)?;
     Ok((state, store))
 }
 
@@ -162,9 +163,9 @@ fn restarts_reset_the_tile_clock_memory_and_bar_and_survive_a_checkpoint() -> Re
     state.replay.clear();
     let continued = steps(&mut state, &mut store, &corpus, 4)?;
     drop(store);
-    let loaded = checkpoint::resume(&run, Geometry::fixture(), "identity", 2)?;
+    let loaded = checkpoint::resume(&run, Geometry::fixture(), Topology::built(), "identity", 2)?;
     let mut loaded = loaded.context("no checkpoint")?;
-    let mut restored = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let mut restored = State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     assert_eq!(restored.restarts, Some(tiles));
     let resumed = steps(&mut restored, &mut loaded.store, &corpus, 4)?;
     assert_eq!(resumed, continued);

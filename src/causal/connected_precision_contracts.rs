@@ -8,11 +8,12 @@ use super::shared::Shared;
 use super::tile::Tile;
 use super::tile_gradients::{TileGradients, P, Q, ROUTER};
 use super::tuning::{self, Knobs, Latents};
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 
 pub(super) fn explicit(seed: u64) -> Result<(Shared, Tile, Latents)> {
     let geometry = Geometry::fixture();
-    let mut tile = Tile::new(geometry, 3, seed)?;
+    let mut tile = Tile::new(geometry, Topology::built(), 3, seed)?;
     let mut latents = precision::fresh(&tile)?;
     for (_, latent) in &mut latents {
         for (i, weight) in latent.weights.iter_mut().enumerate() {
@@ -44,7 +45,7 @@ fn explicit_fp32_products_and_adjoints_use_off_lattice_weights_without_tls_fallb
         .is_err());
     let prefix = shared.prefix(b"aba")?;
     let x = prefix.initial(shared.geometry);
-    assert!(Tile::new(shared.geometry, 3, 41)?
+    assert!(Tile::new(shared.geometry, Topology::built(), 3, 41)?
         .forward(x, &prefix.memory, &[0.0; 16])
         .is_err());
     assert_ne!(shared.embedding_column(97)?, shared.embedding.column(97)?);
@@ -80,13 +81,16 @@ fn float_master_updates_advance_versions_without_trit_changes_and_keep_masked_ro
         connected_fp32: true,
         ..Knobs::core(0.003, 7)
     });
-    let mut tile = Tile::new(Geometry::fixture(), 3, 7)?;
+    let mut tile = Tile::new(Geometry::fixture(), Topology::built(), 3, 7)?;
     let mut latents = precision::fresh(&tile)?;
     precision::attach_tile(&mut tile, &latents, View::Fp32)?;
     let packed = tile.packed().map(<[u8]>::to_vec);
-    let mut gradient = TileGradients::zeros(tile.geometry, tile.id)?;
+    let mut gradient = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
     gradient.values[Q][0] = 1.0;
-    let options = Options { precision: Precision::Fp32, ..Options::default() };
+    let options = Options {
+        precision: Precision::Fp32,
+        ..Options::default()
+    };
     let update = apply(
         &mut tile,
         &mut latents,
@@ -139,13 +143,13 @@ fn float_master_updates_advance_versions_without_trit_changes_and_keep_masked_ro
 #[test]
 fn coordinates_without_adam_delta_decay_at_the_realized_step_multiplier() -> Result<()> {
     let (geometry, mut options, rate) = (Geometry::fixture(), Options::default(), 0.1);
-    let initial = Tile::new(geometry, 3, 7)?;
+    let initial = Tile::new(geometry, Topology::built(), 3, 7)?;
     let route_start = 2 * geometry.width * geometry.width;
     // Decay follows the realized multiplier, gain after cap: trusted; barely trusted; capped.
     for (gain, cap) in [(1.0f32, 1.0), (0.01, 1.0), (1.0, 0.001)] {
         options.max_update_norm = cap;
-        let (mut tile, mut latents) = (Tile::new(geometry, 3, 7)?, Vec::new());
-        let mut gradient = TileGradients::zeros(geometry, 3)?;
+        let (mut tile, mut latents) = (Tile::new(geometry, Topology::built(), 3, 7)?, Vec::new());
+        let mut gradient = TileGradients::zeros(geometry, Topology::built(), 3)?;
         gradient.values[Q][0] = 1.0;
         let update = apply(
             &mut tile,
@@ -271,7 +275,10 @@ fn coherent_embedding_drift_engages_the_master_rms_cap() -> Result<()> {
         connected_fp32: true,
         ..Knobs::core(0.003, 7)
     });
-    let options = Options { precision: Precision::Fp32, ..Options::default() };
+    let options = Options {
+        precision: Precision::Fp32,
+        ..Options::default()
+    };
     let mut shared = Shared::new(Geometry::fixture(), 7)?;
     let fresh = super::connected_adam::fresh(&shared.embedding, 0, shared.embedding.len())?;
     precision::attach_shared(&mut shared, &fresh, View::Fp32)?;

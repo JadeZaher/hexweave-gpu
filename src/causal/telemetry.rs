@@ -2,7 +2,7 @@
 //! See AGENTS.md §Telemetry.
 
 use super::execution::Trace;
-use super::geometry::{TILES, VISITS};
+use super::geometry::VISITS;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -40,8 +40,8 @@ const TOP_ROUTES: usize = 8;
 #[derive(Default)]
 struct Interval {
     seconds: [f64; NAMES.len()],
-    depth_visits: [[u64; TILES]; VISITS],
-    anchors_per_tile: [u64; TILES],
+    depth_visits: [Vec<u64>; VISITS],
+    anchors_per_tile: Vec<u64>,
     lengths: [u64; VISITS],
     routes: BTreeMap<Vec<usize>, u64>,
     history_sum: u64,
@@ -73,8 +73,15 @@ pub(super) fn history(len: usize) {
 /// Count one training anchor's realized route.
 pub(super) fn route(trace: &Trace) {
     let tiles: Vec<usize> = trace.frames.iter().map(|frame| frame.tile_id).collect();
+    let count = trace.tile_versions.len();
     INTERVAL.with(|cell| {
         let interval = &mut *cell.borrow_mut();
+        // Per-tile counts sized by the run's tile count (the interval starts empty).
+        interval
+            .depth_visits
+            .iter_mut()
+            .for_each(|row| row.resize(count, 0));
+        interval.anchors_per_tile.resize(count, 0);
         for (depth, &tile) in tiles.iter().enumerate() {
             interval.depth_visits[depth][tile] += 1;
         }
@@ -127,7 +134,7 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::super::execution::{self, START_TILE};
-    use super::super::geometry::Geometry;
+    use super::super::geometry::{Geometry, Topology};
     use super::super::history::HISTORY_CAP;
     use super::super::state::State;
     use super::fixture::{Source, Store};
@@ -137,7 +144,8 @@ mod tests {
     #[test]
     fn anchor_steps_report_every_route_visit_and_disjoint_phase_time() -> Result<()> {
         let source = Source::new();
-        let mut state = State::with_cursor(Geometry::fixture(), 29, source.cursor())?;
+        let mut state =
+            State::with_cursor(Geometry::fixture(), Topology::built(), 29, source.cursor())?;
         state.anchor_only = true;
         let mut store = Store::new(29)?;
         drain(0.0);

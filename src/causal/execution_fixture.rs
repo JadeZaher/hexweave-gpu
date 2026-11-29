@@ -2,7 +2,7 @@ use super::super::cursor::{AnchorTarget, Cursor};
 use super::super::data::DataIdentity;
 use super::super::data_contracts::{Split, TargetKind};
 use super::super::execution::TrainingSource;
-use super::super::geometry::{Geometry, EVIDENCE_RULE, TILES};
+use super::super::geometry::{Geometry, Topology, EVIDENCE_RULE};
 use super::super::predictor::Predictor;
 use super::super::shared::Shared;
 use super::super::state::{Boundary, State};
@@ -99,8 +99,8 @@ impl TrainingSource for Source {
 
 pub(super) struct Store {
     pub tiles: Vec<Tile>,
-    pub reads: [usize; TILES],
-    pub updates: [usize; TILES],
+    pub reads: Vec<usize>,
+    pub updates: Vec<usize>,
     pub fail_steps: bool,
     pub fail_read: bool,
     pub fail_update: bool,
@@ -111,13 +111,20 @@ impl Store {
         Self::with_geometry(Geometry::fixture(), seed)
     }
     pub fn with_geometry(geometry: Geometry, seed: u64) -> Result<Self> {
-        let tiles = (0..TILES)
-            .map(|id| Tile::new(geometry, id, seed))
+        Self::with_topology(geometry, Topology::built(), seed)
+    }
+    pub fn with_topology(
+        geometry: Geometry,
+        topology: &'static Topology,
+        seed: u64,
+    ) -> Result<Self> {
+        let tiles = (0..topology.tiles())
+            .map(|id| Tile::new(geometry, topology, id, seed))
             .collect::<Result<_>>()?;
         Ok(Self {
             tiles,
-            reads: [0; TILES],
-            updates: [0; TILES],
+            reads: vec![0; topology.tiles()],
+            updates: vec![0; topology.tiles()],
             fail_steps: false,
             fail_read: false,
             fail_update: false,
@@ -130,6 +137,7 @@ impl Store {
             .map(|tile| {
                 Tile::from_packed(
                     tile.geometry,
+                    tile.topology,
                     tile.id,
                     tile.version,
                     &tile
@@ -141,10 +149,11 @@ impl Store {
                 )
             })
             .collect::<Result<_>>()?;
+        let count = self.tiles.len();
         Ok(Self {
             tiles,
-            reads: [0; TILES],
-            updates: [0; TILES],
+            reads: vec![0; count],
+            updates: vec![0; count],
             fail_steps: false,
             fail_read: false,
             fail_update: false,
@@ -153,12 +162,15 @@ impl Store {
 }
 
 impl TileStore for Store {
-    fn versions(&self) -> Result<[u64; TILES]> {
-        Ok(std::array::from_fn(|id| self.tiles[id].version))
+    fn topology(&self) -> &'static Topology {
+        self.tiles[0].topology
     }
-    fn optimizer_steps(&self) -> Result<[u64; TILES]> {
+    fn versions(&self) -> Result<Vec<u64>> {
+        Ok(self.tiles.iter().map(|tile| tile.version).collect())
+    }
+    fn optimizer_steps(&self) -> Result<Vec<u64>> {
         ensure!(!self.fail_steps, "injected store metadata failure");
-        Ok(super::super::core_schedule::tile_steps())
+        Ok(super::super::core_schedule::tile_steps(self.tiles.len()))
     }
     fn read<T>(&mut self, id: usize, visit: impl FnOnce(&Tile) -> Result<T>) -> Result<T> {
         ensure!(!self.fail_read, "injected store read failure");
@@ -176,6 +188,7 @@ pub(super) fn restore(state: &State) -> Result<State> {
     state.validate_boundary()?;
     Ok(State {
         geometry: state.geometry,
+        topology: state.topology,
         seed: state.seed,
         global_opportunity: state.global_opportunity,
         baseline: state.baseline,
@@ -191,7 +204,7 @@ pub(super) fn restore(state: &State) -> Result<State> {
             state.predictor.packed(),
             EVIDENCE_RULE,
         )?,
-        tile_versions: state.tile_versions,
+        tile_versions: state.tile_versions.clone(),
         history: state.history.clone(),
         cursor: state.cursor.clone(),
         counters: state.counters.clone(),

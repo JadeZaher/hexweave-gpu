@@ -1,13 +1,14 @@
 //! Connected-state consistency at quiescent boundaries and the fresh readout prior; see
 //! CONNECTED.md.
 
-use super::{State, TILES, VOCAB};
+use super::{State, VOCAB};
 use anyhow::{ensure, Result};
 
 impl State {
     pub fn validate(&self) -> Result<()> {
         self.geometry.validate()?;
         self.options.validate()?;
+        self.options.validate_tiles(self.topology)?;
         ensure!(
             self.options.precision.is_ternary() == self.shared.weights.is_none(),
             "connected shared precision/view mismatch"
@@ -17,7 +18,25 @@ impl State {
             self.cursor.supervised_targets == self.anchors,
             "connected cursor exposure mismatch"
         );
-        ensure!(self.gains.len() == TILES, "connected gain count");
+        let topology = self.topology;
+        topology.check_len(self.gains.len(), "connected gains")?;
+        topology.check_len(self.counters.local_visits.len(), "connected local_visits")?;
+        topology.check_len(self.counters.anchor_visits.len(), "connected anchor_visits")?;
+        topology.check_len(
+            self.counters.master_rms_max.len(),
+            "connected master_rms_max",
+        )?;
+        topology.check_len(
+            self.predictor.calibration.len(),
+            "connected predictor calibration",
+        )?;
+        ensure!(
+            self.memory
+                .records
+                .iter()
+                .all(|record| record.tile_id < topology.tiles()),
+            "connected memory record of a tile outside the run"
+        );
         ensure!(
             self.baseline.is_finite() && self.counters.loss_sum.is_finite(),
             "nonfinite connected accounting"
@@ -48,7 +67,7 @@ impl State {
         // At most one mean update per visited trusted tile, and every visit publishes a record.
         // Replay can step tiles the live route skipped, but still at most once per tile per anchor.
         let max_updates = if self.options.replay.is_some() {
-            (TILES as u64).saturating_mul(self.anchors)
+            (topology.tiles() as u64).saturating_mul(self.anchors)
         } else if self.options.credit_mode == super::super::connected_config::CreditMode::Lanes {
             self.counters.predicted_records
         } else {
@@ -101,7 +120,7 @@ impl State {
             "connected deep-row cache/options mismatch"
         );
         if let Some(deep) = &self.deep {
-            deep.validate(self.geometry, &self.options)?;
+            deep.validate(self.geometry, &self.options, topology.tiles())?;
         }
         super::super::connected_walk::validate_state(self)?;
         self.validate_bias()?;

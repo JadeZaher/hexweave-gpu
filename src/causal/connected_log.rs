@@ -3,7 +3,7 @@
 use super::super::connected_state::{Counters, State};
 use super::super::connected_store::Store;
 use super::super::connected_update_scale::rms;
-use super::super::geometry::{TILES, VOCAB};
+use super::super::geometry::VOCAB;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::fs::File;
@@ -128,7 +128,9 @@ pub(super) fn gains(state: &State, store: &Store) -> Vec<f32> {
 
 /// Per-tile predictor trust; local update multipliers are `gains * trust`.
 pub(super) fn trust(state: &State) -> Vec<f64> {
-    (0..TILES).map(|tile| state.predictor.trust(tile)).collect()
+    (0..state.topology.tiles())
+        .map(|tile| state.predictor.trust(tile))
+        .collect()
 }
 
 /// Adds the run's tile shape and compute path: only the candidate shape may use the GPU (CONNECTED.md §Geometry settings).
@@ -164,7 +166,8 @@ pub(super) fn add_waves(value: &mut Value, state: &State, previous: &Counters) {
         value["trace_memory"] = crate::causal::connected_trace::report(&state.options);
     }
     if state.options.deep_rows > 0 {
-        value["deep_rows"] = crate::causal::connected_deep::report(&state.options);
+        value["deep_rows"] =
+            crate::causal::connected_deep::report(&state.options, state.topology.tiles());
     }
     if state.options.walks() {
         value["walk"] = crate::causal::connected_walk::report(state);
@@ -255,7 +258,7 @@ fn average(sum: f64, count: u64) -> Option<f64> {
     (count > 0).then_some(sum / count.max(1) as f64)
 }
 
-fn difference<const N: usize>(current: &[u64; N], previous: &[u64; N]) -> Vec<u64> {
+fn difference(current: &[u64], previous: &[u64]) -> Vec<u64> {
     current
         .iter()
         .zip(previous)

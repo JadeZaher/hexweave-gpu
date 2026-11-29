@@ -1,7 +1,7 @@
 //! Bit-exact serialized continuation State (history, counters, cursor) for core checkpoints.
 
 use super::cursor::Cursor;
-use super::geometry::{Geometry, EVIDENCE_RULE, TILES};
+use super::geometry::{Geometry, Topology, EVIDENCE_RULE};
 use super::history::{History, Record};
 use super::state::{Boundary, Counters, State};
 use anyhow::{ensure, Result};
@@ -13,7 +13,7 @@ struct HistoryRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     feature_bits: Vec<u32>,
     correction_bits: Vec<u32>,
-    tile_versions: [u64; TILES],
+    tile_versions: Vec<u64>,
     shared_version: u64,
     opportunity: u64,
     tile_id: usize,
@@ -32,7 +32,7 @@ pub(super) struct StateRecord {
     pub shared_version: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub predictor_version: u64,
-    pub tile_versions: [u64; TILES],
+    pub tile_versions: Vec<u64>,
     history: Vec<HistoryRecord>,
     pub cursor: Cursor,
     counters: Counters,
@@ -79,7 +79,7 @@ impl StateRecord {
             baseline_bits: state.baseline.to_bits(),
             shared_version: state.shared.version,
             predictor_version: state.predictor.version,
-            tile_versions: state.tile_versions,
+            tile_versions: state.tile_versions.clone(),
             history: state
                 .history
                 .records
@@ -87,7 +87,7 @@ impl StateRecord {
                 .map(|record| HistoryRecord {
                     feature_bits: record.features.iter().map(|v| v.to_bits()).collect(),
                     correction_bits: record.correction.iter().map(|v| v.to_bits()).collect(),
-                    tile_versions: record.tile_versions,
+                    tile_versions: record.tile_versions.clone(),
                     shared_version: record.shared_version,
                     opportunity: record.opportunity,
                     tile_id: record.tile_id,
@@ -123,6 +123,8 @@ impl StateRecord {
             shared.version == self.shared_version && predictor.version == self.predictor_version,
             "shared payload versions mismatch"
         );
+        // The saved per-tile versions fix the topology; every other per-tile field must agree.
+        let topology = Topology::with_tiles(self.tile_versions.len())?;
         let mut records = Vec::with_capacity(self.history.len());
         for record in self.history {
             ensure!(
@@ -157,6 +159,7 @@ impl StateRecord {
         counters.anchor_loss_sum = f64::from_bits(self.anchor_loss_bits);
         let state = State {
             geometry: self.geometry,
+            topology,
             seed: self.seed,
             global_opportunity: self.global_opportunity,
             baseline: f32::from_bits(self.baseline_bits),

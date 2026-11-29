@@ -22,7 +22,7 @@ pub(in crate::causal) fn route_step(
     options: &Options,
 ) -> Result<()> {
     let mean = &decided.mean;
-    let mut gradient = TileGradients::zeros(state.geometry, decided.tile)?;
+    let mut gradient = TileGradients::zeros(state.geometry, state.topology, decided.tile)?;
     routing::policy_on(
         lease.tile(),
         (&mean.output, &mean.latent, &mean.history),

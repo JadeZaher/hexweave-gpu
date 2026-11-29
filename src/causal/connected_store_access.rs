@@ -1,7 +1,7 @@
 //! Serial visits and owned runtime cleanup for connected storage.
 
 use super::super::{
-    connected_checkpoint_io as io, geometry::TILES, store_api::TileStore, tile::Tile, tuning,
+    connected_checkpoint_io as io, geometry::Topology, store_api::TileStore, tile::Tile, tuning,
 };
 use super::{codec, Geometry, Latents, Path, Slot, Store, TileMeta};
 use anyhow::{bail, ensure, Result};
@@ -47,11 +47,15 @@ impl Store {
 }
 
 impl TileStore for Store {
-    fn versions(&self) -> Result<[u64; TILES]> {
+    fn topology(&self) -> &'static Topology {
+        self.topology
+    }
+
+    fn versions(&self) -> Result<Vec<u64>> {
         Store::versions(self)
     }
 
-    fn optimizer_steps(&self) -> Result<[u64; TILES]> {
+    fn optimizer_steps(&self) -> Result<Vec<u64>> {
         Store::optimizer_steps(self)
     }
 
@@ -134,23 +138,24 @@ impl Store {
     pub fn restore(
         root: &Path,
         geometry: Geometry,
+        topology: &'static Topology,
         workers: usize,
         slots: Vec<Slot>,
         precision: super::super::connected_precision::Precision,
     ) -> Result<Self> {
-        ensure!(slots.len() == TILES, "connected tile count mismatch");
-        let mut store = Self::empty(root, geometry, workers)?;
+        topology.check_len(slots.len(), "connected checkpoint tile set")?;
+        let mut store = Self::empty(root, geometry, topology, workers)?;
         store.precision = precision;
         store.view = precision.forward_view();
         store.slots = slots;
-        for id in 0..TILES {
+        for id in 0..topology.tiles() {
             let lease = store.checkout(id)?;
             store.return_read(lease)?;
         }
-        for id in 0..TILES {
+        for id in 0..topology.tiles() {
             let slot = &store.slots[id];
             let partial = store.root.join(format!("restore-{id}.partial"));
-            let hash = io::copy(&slot.path, &partial, codec::cap(geometry, id)?)?;
+            let hash = io::copy(&slot.path, &partial, codec::cap(geometry, topology, id)?)?;
             ensure!(hash == slot.meta.hash, "connected restore copy changed");
             let path = store.root.join(format!("{hash}.bin"));
             io::retry(|| std::fs::rename(&partial, &path))?;
@@ -199,7 +204,7 @@ impl Store {
         let path = self.root.join(format!("{hash}.bin"));
         if path.exists() {
             ensure!(
-                io::hash(&path, codec::cap(self.geometry, id)?)? == hash,
+                io::hash(&path, codec::cap(self.geometry, self.topology, id)?)? == hash,
                 "existing connected blob is corrupt"
             );
             std::fs::remove_file(partial)?;

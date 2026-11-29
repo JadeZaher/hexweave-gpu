@@ -86,7 +86,7 @@ pub(super) fn rope_add_scaled(out: &mut [f32], vec: &[f32], scale: f32, signed_d
 #[cfg(test)]
 mod tests {
     use crate::causal::attention;
-    use crate::causal::geometry::Geometry;
+    use crate::causal::geometry::{Geometry, Topology};
     use crate::causal::tile::Tile;
     use crate::causal::tuning::{self, Knobs};
 
@@ -99,7 +99,7 @@ mod tests {
         });
         let geometry = Geometry::fixture();
         let d = geometry.width;
-        let tile = Tile::new(geometry, 0, 7).unwrap();
+        let tile = Tile::new(geometry, Topology::built(), 0, 7).unwrap();
         let input: Vec<f32> = (0..d).map(|i| ((i as f32) * 0.19).sin()).collect();
         let mut memory: Vec<f32> = (0..5 * d)
             .map(|i| ((i as f32) * 0.13 + 0.2).cos())

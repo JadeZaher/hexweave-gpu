@@ -14,6 +14,7 @@ sha2 = "=0.10.9"
 
 [features]
 # Radius-2 hex of 19 tiles instead of the default radius-1 hex of 7; see src/causal/CONNECTED.md.
+# No-op since stage 2 of the dial (tile count is `geometry.radius`); kept for build scripts.
 tiles19 = []
 
 [profile.release]

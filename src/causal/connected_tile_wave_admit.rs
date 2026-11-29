@@ -3,8 +3,8 @@
 
 use super::super::connected_config::{Options, RouteTraining};
 use super::super::core_config::{Config, Data};
+use super::super::geometry::{Geometry, Topology, VOCAB};
 use super::super::shared::Prefix;
-use super::super::geometry::{Geometry, START_TILE, TILES, VOCAB};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 #[cfg(not(test))]
@@ -52,8 +52,10 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
         return Ok(());
     }
     ensure!(
-        matches!(options.route_training, RouteTraining::Sweep | RouteTraining::Walk)
-            && options.anchor_batch > 1,
+        matches!(
+            options.route_training,
+            RouteTraining::Sweep | RouteTraining::Walk
+        ) && options.anchor_batch > 1,
         "connected wave_order tile requires route_training sweep or walk and anchor_batch above 1"
     );
     ensure!(
@@ -79,15 +81,18 @@ pub(in crate::causal) fn validate_run(options: &Options, config: &Config) -> Res
     let Data::Corpus { window, .. } = &config.data else {
         return Ok(());
     };
-    let estimate = estimate_bytes(options, config.geometry(), *window);
+    let (geometry, topology) = (config.geometry(), config.topology()?);
+    let estimate = estimate_bytes(options, geometry, topology, *window);
     ensure!(
         estimate <= MAX_WAVE_ACTIVATION_BYTES,
-        "connected wave_order tile activation estimate {estimate} bytes exceeds 256 MiB for width {} ffn {} heads {} window {window}: lower anchor_batch ({}), deep_rows ({}) or the corpus window, or narrow the geometry",
-        config.geometry().width,
-        config.geometry().ffn,
-        config.geometry().heads,
+        "connected wave_order tile activation estimate {estimate} bytes exceeds 256 MiB for width {} ffn {} heads {} tiles {} window {window}: lower anchor_batch ({}), deep_rows ({}), the corpus window or geometry.radius ({}), or narrow the geometry",
+        geometry.width,
+        geometry.ffn,
+        geometry.heads,
+        topology.tiles(),
         options.anchor_batch,
-        options.deep_rows
+        options.deep_rows,
+        topology.radius()
     );
     Ok(())
 }
@@ -97,8 +102,10 @@ pub(in crate::causal) fn validate_run(options: &Options, config: &Config) -> Res
 pub(in crate::causal) fn estimate_bytes(
     options: &Options,
     geometry: Geometry,
+    topology: &Topology,
     window: usize,
 ) -> u64 {
+    let tiles = topology.tiles();
     // Landmark spans have no closed-form row count; the window bounds them.
     let rows = if options.log_spans {
         super::super::connected_landmark::log_spans(window).len()
@@ -123,27 +130,29 @@ pub(in crate::causal) fn estimate_bytes(
         + heads * (rows + deep)
         + 2 * deep * width;
     // Window, window adjoint and the dense readout embedding gradient (VOCAB x width).
-    let position = 2 * rows * width + VOCAB * width + TILES * frame;
+    let position = 2 * rows * width + VOCAB * width + tiles * frame;
     // An evaluation replay under trace memory also holds every tile's overlay copy.
     let overlay = if traced == 0 {
         0
     } else {
-        TILES * super::super::connected_trace::bytes(width)
+        tiles * super::super::connected_trace::bytes(width)
     };
     // The rolling deep-row cache (CONNECTED.md §Deep rows).
-    let cache = (TILES - 1) * deep * width * 4;
+    let cache = (tiles - 1) * deep * width * 4;
     let wave = u64::from(options.anchor_batch) * position as u64 * 4;
-    wave + (overlay + cache + scratch_bytes(geometry)) as u64
+    wave + (overlay + cache + scratch_bytes(geometry, topology)) as u64
 }
 
 /// Tile-sized f32 sets the estimate allows at once, an upper bound the dial tests check against the
 /// live counter (`live_bytes`). A wave's tile step holds three (the mean gradient, the proposed
 /// deltas, the rebuilt weight view) and the unbatched backward two (running sum, one visit's
 /// gradient). Single-position frozen scoring and generation are the larger case: `gather`
-/// (`connected_anchor.rs`) keeps one gradient per path frame, so a replay holds `TILES` sets at
-/// once. That is a model-sized allocation the dial does not bound; stage 4's recompute path
+/// (`connected_anchor.rs`) keeps one gradient per path frame, so a replay holds one set per tile
+/// at once. That is a model-sized allocation the dial does not bound; stage 4's recompute path
 /// should release each frame's gradient as it is consumed, and then this drops back to three.
-const TILE_SETS: usize = if TILES > 3 { TILES } else { 3 };
+fn tile_sets(tiles: usize) -> usize {
+    tiles.max(3)
+}
 
 /// Backward temporaries that stay formula on both sides: the FFN adjoints (three FFN vectors and
 /// two width vectors) and the attention adjoints (per-head score vectors plus six width vectors)
@@ -154,11 +163,11 @@ pub(in crate::causal) fn small_scratch_bytes(geometry: Geometry) -> usize {
 }
 
 /// The estimate's allowance for tile-sized gradient, delta and view sets plus the small scratch.
-fn scratch_bytes(geometry: Geometry) -> usize {
+fn scratch_bytes(geometry: Geometry, topology: &Topology) -> usize {
     let tile = geometry
-        .tile_coefficients(START_TILE)
+        .tile_coefficients(topology, topology.start())
         .expect("run geometry is validated before admission");
-    4 * TILE_SETS * tile + small_scratch_bytes(geometry)
+    4 * tile_sets(topology.tiles()) * tile + small_scratch_bytes(geometry)
 }
 
 /// Process-lifetime peak of measured wave activation bytes; telemetry only, never state.
@@ -232,12 +241,12 @@ pub(super) fn held_bytes(
 pub(in crate::causal) fn observe_frozen<'a>(
     (traces, prefixes): (&[super::Trace], impl IntoIterator<Item = &'a Prefix>),
     (overlay, deep_cache): (bool, usize),
-    geometry: Geometry,
+    (geometry, tiles): (Geometry, usize),
 ) {
     let held: usize = traces.iter().map(trace_bytes).sum::<usize>()
         + prefixes.into_iter().map(prefix_bytes).sum::<usize>();
     let overlay = if overlay {
-        TILES * super::super::connected_trace::bytes(geometry.width)
+        tiles * super::super::connected_trace::bytes(geometry.width)
     } else {
         0
     };

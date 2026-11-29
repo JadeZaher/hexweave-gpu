@@ -213,7 +213,7 @@ pub(super) fn refill<S: TrainingSource>(
     let frozen = &*state;
     let length = source.pending_prefix(&frozen.cursor)?.len();
     let keys = warm_start(frozen.anchors, length)..frozen.anchors;
-    let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+    let revisions = store.revisions();
     let forward = |key: u64, prefix: &Prefix| {
         let draw = super::connected_route::anchor(&frozen.options, frozen, key);
         let options = &frozen.options;

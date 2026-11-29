@@ -1,12 +1,13 @@
 use super::cursor::{AnchorTarget, Cursor};
-use super::geometry::{Geometry, TILES, VISITS};
+use super::geometry::{Geometry, VISITS};
 use super::shared::Prefix;
 use super::store_api::TileStore;
 use super::tile::Tile;
 use crate::topology::Mesh;
 use anyhow::{ensure, Result};
 
-/// Every route enters the mesh here: training, evaluation and generation alike.
+/// The test suite's centre tile, where every route enters.
+#[cfg(test)]
 pub(super) const START_TILE: usize = super::geometry::START_TILE;
 
 pub(super) trait TrainingSource {
@@ -33,7 +34,7 @@ pub(super) struct Trace {
     pub frames: Vec<Frame>,
     pub history: Vec<f32>,
     pub output: Vec<f32>,
-    pub tile_versions: [u64; TILES],
+    pub tile_versions: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -73,10 +74,13 @@ pub(super) fn forward_path<S: TileStore>(
     prefix: &Prefix,
     history: Vec<f32>,
     random: &mut Option<u64>,
-    versions: [u64; TILES],
+    versions: Vec<u64>,
 ) -> Result<Trace> {
-    let mesh = super::geometry::mesh();
-    let (mut id, mut input) = (START_TILE, prefix.initial(geometry).to_vec());
+    // Every route enters the mesh at the centre: training, evaluation and generation alike.
+    let topology = store.topology();
+    topology.check_len(versions.len(), "frozen tile versions")?;
+    let mesh = topology.mesh();
+    let (mut id, mut input) = (topology.start(), prefix.initial(geometry).to_vec());
     let mut frames = Vec::with_capacity(VISITS);
     for depth in 0..VISITS {
         let (forward, action) = store.read(id, |tile| {

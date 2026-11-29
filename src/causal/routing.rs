@@ -24,7 +24,7 @@ pub(super) fn logits(
     heads: &[f32],
     history: &[f32],
 ) -> Result<Vec<f32>> {
-    let (d, r) = (tile.geometry.width, tile.geometry.routes(tile.id)?);
+    let (d, r) = (tile.geometry.width, tile.routes()?);
     norm::vector(output, d)?;
     norm::vector(history, d)?;
     norm::vector(heads, 2 * d + r)?;
@@ -96,7 +96,7 @@ pub(super) fn policy_on(
     advantage: f32,
     gradient: &mut TileGradients,
 ) -> Result<()> {
-    let (d, r) = (tile.geometry.width, tile.geometry.routes(tile.id)?);
+    let (d, r) = (tile.geometry.width, tile.routes()?);
     ensure!(
         selected < r && advantage.is_finite() && executed.len() == r,
         "invalid detached policy observation"

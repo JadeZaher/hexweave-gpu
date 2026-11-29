@@ -6,7 +6,7 @@ use super::connected_precision::{self as precision, Precision, View};
 use super::connected_state::State;
 use super::connected_store::TileMeta;
 use super::connected_store_codec as codec;
-use super::geometry::{Geometry, START_TILE, TILES};
+use super::geometry::{Geometry, Topology};
 use super::tile::Tile;
 use super::tuning::Latents;
 use anyhow::{bail, ensure, Context, Result};
@@ -85,20 +85,26 @@ pub(super) fn payload(index: usize) -> String {
     format!("section-{index}.bin")
 }
 
-/// Section `index`'s seed: its matrices take the seed block a tile with id `TILES + index` would.
-fn seed(seed: u64, index: usize) -> u64 {
-    seed.wrapping_add(16 * (TILES + index - START_TILE) as u64)
+/// Section `index`'s seed: its matrices take the seed block a tile with id `tiles + index` would.
+fn seed(topology: &Topology, seed: u64, index: usize) -> u64 {
+    seed.wrapping_add(16 * (topology.tiles() + index - topology.start()) as u64)
 }
 
 /// Fresh sections when `options.shared` is configured, initialized like tiles.
-pub(super) fn fresh(geometry: Geometry, base: u64, options: &Options) -> Result<Option<Sections>> {
+pub(super) fn fresh(
+    geometry: Geometry,
+    topology: &'static Topology,
+    base: u64,
+    options: &Options,
+) -> Result<Option<Sections>> {
     let Some(shared) = options.shared else {
         return Ok(None);
     };
     let count = shared.sections as usize;
     let mut sections = Vec::with_capacity(count);
     for index in 0..count {
-        let mut tile = Tile::new(geometry, START_TILE, seed(base, index))?;
+        let start = topology.start();
+        let mut tile = Tile::new(geometry, topology, start, seed(topology, base, index))?;
         let latents = if options.precision.is_ternary() {
             Vec::new()
         } else {
@@ -110,8 +116,8 @@ pub(super) fn fresh(geometry: Geometry, base: u64, options: &Options) -> Result<
     }
     let queue = Queue {
         slots: vec![Slot::default(); count],
-        tile_weight_sum: vec![0.0; TILES],
-        tile_weight_visits: vec![0; TILES],
+        tile_weight_sum: vec![0.0; topology.tiles()],
+        tile_weight_visits: vec![0; topology.tiles()],
         ..Queue::default()
     };
     Ok(Some(Sections {
@@ -130,7 +136,13 @@ pub(super) fn save(state: &State) -> Result<(Vec<Payload>, Option<Saved>)> {
         sections.pending.is_empty() && state.anchors.is_multiple_of(u64::from(shared.wave)),
         "connected shared sections cannot be saved inside a shared wave"
     );
-    let directions = vec![0; state.geometry.tile_coefficients(START_TILE)?];
+    let topology = state.topology;
+    let directions = vec![
+        0;
+        state
+            .geometry
+            .tile_coefficients(topology, topology.start())?
+    ];
     let (mut files, mut bundles) = (Vec::new(), Vec::new());
     for (index, section) in sections.sections.iter().enumerate() {
         let (hash, bytes) = codec::encode_bytes(&section.tile, &section.latents, &directions)?;
@@ -152,6 +164,7 @@ pub(super) fn load(
     payloads: &BTreeMap<String, Vec<u8>>,
     saved: Option<Saved>,
     geometry: Geometry,
+    topology: &'static Topology,
     options: &Options,
 ) -> Result<Option<Sections>> {
     let (shared, saved) = match (options.shared, saved) {
@@ -168,7 +181,13 @@ pub(super) fn load(
         let bytes = payloads
             .get(&payload(index))
             .context("missing connected shared section")?;
-        let bundle = super::connected_store_read::load_bytes(bytes, geometry, START_TILE, meta)?;
+        let bundle = super::connected_store_read::load_bytes(
+            bytes,
+            geometry,
+            topology,
+            topology.start(),
+            meta,
+        )?;
         ensure!(
             meta.revision == 0 && bundle.last_direction.iter().all(|&value| value == 0),
             "connected shared section record"

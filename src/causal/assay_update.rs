@@ -49,7 +49,7 @@ pub(super) fn tuned(shared: &mut Shared, gradient: &[f32]) -> Result<Option<u64>
         .version
         .checked_add(1)
         .context("E version overflow")?;
-    let key = (super::geometry::TILES, 0);
+    let key = super::tuning::EMBEDDING_KEY;
     let moved = super::tuning::update(&knobs, rate, key, &mut shared.embedding, gradient)?;
     if moved > 0 {
         shared.version = next;

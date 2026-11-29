@@ -3,7 +3,6 @@
 
 use super::connected_config::Options;
 use super::connected_state::State;
-use super::geometry::TILES;
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::ops::RangeInclusive;
@@ -72,7 +71,7 @@ pub(super) fn anchor_read(
     state: &mut State,
     input: &[f32],
     tile: usize,
-    revisions: &[u64; TILES],
+    revisions: &[u64],
     options: &Options,
 ) -> Result<Vec<f32>> {
     state.counters.memory_reads += 1;

@@ -8,6 +8,7 @@ use super::core_schedule::Decay;
 use super::geometry::{Geometry, START_TILE, TILES};
 use super::scratch_dir::ScratchDir;
 use super::{connected_checkpoint, connected_lanes, connected_step, tuning};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 use std::path::Path;
 
@@ -18,8 +19,15 @@ mod fixture;
 fn fresh(path: &Path, source: &fixture::Source, options: Options) -> Result<(State, Store)> {
     let geometry = Geometry::fixture();
     Ok((
-        State::new(geometry, 7, source.cursor(), &options)?,
-        Store::new_precision(path, geometry, 7, options.workers, options.precision)?,
+        State::new(geometry, Topology::built(), 7, source.cursor(), &options)?,
+        Store::new_precision(
+            path,
+            geometry,
+            Topology::built(),
+            7,
+            options.workers,
+            options.precision,
+        )?,
     ))
 }
 
@@ -91,11 +99,13 @@ fn continuation(options: Options) -> Result<()> {
     let loaded = connected_checkpoint::resume(
         &out,
         Geometry::fixture(),
+        Topology::built(),
         "fixture-connected",
         options.workers,
     )?
     .unwrap();
-    let mut continued = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let mut continued =
+        State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     let mut continued_store = loaded.store;
     let before = continued.counters.local_updates;
     connected_step::step(
@@ -140,7 +150,10 @@ fn compare_stores(
     let view_bound = if options.precision.is_ternary() {
         0
     } else {
-        options.workers * Geometry::fixture().tile_coefficients(START_TILE)? * 4
+        options.workers
+            * Geometry::fixture()
+                .tile_coefficients(super::geometry::Topology::built(), START_TILE)?
+            * 4
     };
     assert!(continued_store.stats().peak_view_bytes <= view_bound);
     assert!(
@@ -208,8 +221,12 @@ fn predicted_credit_changes_real_local_weights_and_shared_memory_changes_tile_be
     );
     // Colliding lanes read fixed tiles (revision 0); then each visited tile takes one mean step.
     let counters = &predicted.counters;
-    let visited = counters.local_visits.map(|count| u64::from(count > 0));
-    let revisions = std::array::from_fn(|id| predicted_store.slots[id].meta.revision);
+    let visited: Vec<u64> = counters
+        .local_visits
+        .iter()
+        .map(|&count| u64::from(count > 0))
+        .collect();
+    let revisions = predicted_store.revisions();
     let visits: u64 = counters.local_visits.iter().sum();
     assert_eq!(revisions, visited, "visited tiles commit once");
     assert_eq!(counters.local_updates, visited.iter().sum::<u64>());
@@ -230,7 +247,7 @@ fn predicted_credit_changes_real_local_weights_and_shared_memory_changes_tile_be
         weights(&zero_lease),
         "predictor must change the persistent tile master weights"
     );
-    let initial = super::tile::Tile::new(Geometry::fixture(), START_TILE, 7)?;
+    let initial = super::tile::Tile::new(Geometry::fixture(), Topology::built(), START_TILE, 7)?;
     for ((_, matrix), latent) in zero_lease.latents() {
         let expected = (0..initial.matrices[*matrix].len())
             .map(|index| initial.matrices[*matrix].value(index).map(f32::from))
@@ -255,7 +272,7 @@ fn memory_changes_tile_behavior(
     state: &State,
     store: &mut Store,
     prefix: &super::shared::Prefix,
-    revisions: &[u64; TILES],
+    revisions: &[u64],
 ) -> Result<()> {
     let input = prefix.initial(Geometry::fixture());
     let memory = state

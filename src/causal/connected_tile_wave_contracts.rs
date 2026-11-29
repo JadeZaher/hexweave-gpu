@@ -7,9 +7,10 @@ use super::super::connected_storage_contracts::fresh;
 use super::super::connected_wave::unit_in;
 use super::super::core_config::Config;
 use super::super::core_corpus::Corpus;
-use super::super::geometry::Geometry;
+use super::super::geometry::{Geometry, Topology};
 use super::super::tuning::{self, Knobs};
 use super::*;
+use crate::causal::geometry::TILES;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -55,10 +56,21 @@ fn arm_with(
     geometry: Geometry,
     options: Options,
 ) -> Result<(State, Store)> {
-    let state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+    arm_at(root, corpus, (geometry, Topology::built()), options)
+}
+
+/// `arm_with` at an explicit tile count.
+fn arm_at(
+    root: &Path,
+    corpus: &Corpus,
+    (geometry, topology): (Geometry, &'static Topology),
+    options: Options,
+) -> Result<(State, Store)> {
+    let state = State::new(geometry, topology, 7, corpus.cursor(0)?, &options)?;
     let mut store = Store::new_precision(
         &root.join("tiles"),
         geometry,
+        topology,
         7,
         options.workers,
         options.precision,
@@ -142,8 +154,9 @@ fn tile_order_waves_resume_exactly_at_a_wave_end() -> Result<()> {
     train(&mut first, &mut first_store, &corpus, WaveOrder::Tile, 1)?;
     checkpoint::save(&run, &mut first_store, "identity", 8, &first.payloads()?)?;
     drop((first, first_store));
-    let loaded = checkpoint::resume(&run, Geometry::fixture(), "identity", 2)?.unwrap();
-    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let topology = Topology::built();
+    let loaded = checkpoint::resume(&run, Geometry::fixture(), topology, "identity", 2)?.unwrap();
+    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), topology, 7)?;
     let mut store = loaded.store;
     store.set_paging(2, 0)?;
     train(&mut resumed, &mut store, &corpus, WaveOrder::Tile, 1)?;
@@ -248,8 +261,16 @@ fn candidate_tile_wave_flushes_each_tile_queue_once() -> Result<()> {
         "history":false,
     }))?;
     let geometry = Geometry::candidate();
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
-    let mut store = Store::new_precision(&out.join("tiles"), geometry, 7, 2, options.precision)?;
+    let topology = Topology::built();
+    let mut state = State::new(geometry, topology, 7, corpus.cursor(0)?, &options)?;
+    let mut store = Store::new_precision(
+        &out.join("tiles"),
+        geometry,
+        topology,
+        7,
+        2,
+        options.precision,
+    )?;
     store.set_paging(options.resident(), 0)?;
     // `flush_wave_tile` also refuses a queue whose job count differs from the tile's N visits.
     train(&mut state, &mut store, &corpus, WaveOrder::Tile, 1)?;
@@ -285,7 +306,9 @@ fn phase(
 ) -> Result<()> {
     reset_peak_activation();
     run(store)?;
-    let (held, estimate) = (peak_activation(), estimate_bytes(options, geometry, window));
+    // The estimate at the store's own tile count.
+    let estimate = estimate_bytes(options, geometry, store.topology, window);
+    let held = peak_activation();
     let shape = (geometry.width, options.batch_visits, options.deep_rows);
     println!("{name} {shape:?}: held {held} estimate {estimate}");
     assert!(
@@ -338,8 +361,9 @@ fn non_candidate_shapes_flow_through_every_phase_inside_the_dials() -> Result<()
             Ok(())
         })?;
         drop((first, first_store));
-        let loaded = checkpoint::resume(&run, geometry, "identity", workers)?.unwrap();
-        let mut resumed = State::restore(&loaded.payloads, geometry, 7)?;
+        let topology = Topology::built();
+        let loaded = checkpoint::resume(&run, geometry, topology, "identity", workers)?.unwrap();
+        let mut resumed = State::restore(&loaded.payloads, geometry, topology, 7)?;
         // Paging and batching are not checkpointed state; the resuming options supply them.
         resumed.options = resumed.options.with_paging(&wave_options);
         let mut store = loaded.store;
@@ -396,3 +420,6 @@ fn non_candidate_shapes_flow_through_every_phase_inside_the_dials() -> Result<()
     }
     Ok(())
 }
+
+#[path = "connected_tile_count_contracts.rs"]
+mod tile_count;

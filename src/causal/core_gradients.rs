@@ -2,7 +2,7 @@
 
 use super::core_batch::Position;
 use super::execution::checked_tile;
-use super::geometry::Geometry;
+use super::geometry::{Geometry, Topology};
 use super::tile::Tile;
 use super::tile_gradients::TileGradients;
 use super::tuning::{self, Knobs};
@@ -10,7 +10,7 @@ use anyhow::{ensure, Result};
 
 /// Sum this position's repeated visits; an unvisited tile contributes a dense zero gradient.
 fn position(tile: &Tile, position: &Position, baseline: f32) -> Result<TileGradients> {
-    let mut gradient = TileGradients::zeros(tile.geometry, tile.id)?;
+    let mut gradient = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
     let advantage = position.credit.loss - baseline;
     ensure!(advantage.is_finite(), "invalid route advantage");
     for (frame, correction) in position
@@ -63,7 +63,13 @@ pub(super) fn mean(
             }
         }
     }
-    finish(sum.unwrap(), positions.len(), tile.geometry, tile.id)
+    finish(
+        sum.unwrap(),
+        positions.len(),
+        tile.geometry,
+        tile.topology,
+        tile.id,
+    )
 }
 
 fn gradients(
@@ -124,6 +130,7 @@ fn finish(
     mut sum: TileGradients,
     count: usize,
     geometry: Geometry,
+    topology: &'static Topology,
     id: usize,
 ) -> Result<TileGradients> {
     if count > 1 {
@@ -133,7 +140,7 @@ fn finish(
             }
         }
     }
-    sum.validate(geometry, id)?;
+    sum.validate(geometry, topology, id)?;
     Ok(sum)
 }
 
@@ -163,6 +170,6 @@ pub(super) fn reference(
             }
         }
     }
-    sum.validate(tile.geometry, tile.id)?;
+    sum.validate(tile.geometry, tile.topology, tile.id)?;
     Ok(sum)
 }

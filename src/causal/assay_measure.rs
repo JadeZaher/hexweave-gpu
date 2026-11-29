@@ -30,7 +30,7 @@ fn readout<S: TileStore>(
         &prefix,
         vec![0.0; state.geometry.width],
         &mut None,
-        state.tile_versions,
+        state.tile_versions.clone(),
     )?;
     state.shared.readout(&trace.output)
 }

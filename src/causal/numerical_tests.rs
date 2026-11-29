@@ -4,6 +4,7 @@ use super::shared::Shared;
 use super::tile::Tile;
 use super::tile_gradients::{TileGradients, P, Q, ROUTER, U};
 use super::tuning::Knobs;
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 #[path = "numerical_models.rs"]
@@ -81,7 +82,7 @@ fn tile_conditional_adjoint_covers_current_state_and_every_prefix_position() -> 
 pub(super) fn check_conditional_adjoint() -> Result<()> {
     let geometry = Geometry::fixture();
     let shared = Shared::new(geometry, 37)?;
-    let tile = Tile::new(geometry, 3, 37)?;
+    let tile = Tile::new(geometry, Topology::built(), 3, 37)?;
     check_conditional_model(&shared, &tile)
 }
 
@@ -89,16 +90,16 @@ pub(super) fn check_conditional_adjoint() -> Result<()> {
 fn anchor_phase_sinks_and_detached_policy_preserve_task_adjoints() -> Result<()> {
     let geometry = Geometry::fixture();
     let shared = Shared::new(geometry, 19)?;
-    let tile = Tile::new(geometry, 3, 19)?;
+    let tile = Tile::new(geometry, Topology::built(), 3, 19)?;
     let prefix = shared.prefix(b"abc")?;
     let input = prefix.initial(geometry);
     let history = vec![0.0; geometry.width];
     let upstream = vec![0.07; geometry.width];
     let mut both_memory = vec![0.0; prefix.memory.len()];
     let mut gather_memory = vec![0.0; prefix.memory.len()];
-    let mut both = TileGradients::zeros(geometry, 3)?;
-    let mut parameters = TileGradients::zeros(geometry, 3)?;
-    let mut task = TileGradients::zeros(geometry, 3)?;
+    let mut both = TileGradients::zeros(geometry, Topology::built(), 3)?;
+    let mut parameters = TileGradients::zeros(geometry, Topology::built(), 3)?;
+    let mut task = TileGradients::zeros(geometry, Topology::built(), 3)?;
     let a = tile.backward(
         input,
         &prefix.memory,
@@ -161,15 +162,15 @@ fn tied_embedding_gradient_sums_readout_and_repeated_prefix_uses_once() -> Resul
 pub(super) fn check_tied_embedding() -> Result<()> {
     let geometry = Geometry::fixture();
     let shared = Shared::new(geometry, 41)?;
-    let tile = Tile::new(geometry, 3, 41)?;
+    let tile = Tile::new(geometry, Topology::built(), 3, 41)?;
     check_tied_model(&shared, &tile)
 }
 
 #[test]
 fn tile_update_is_versioned_and_rejects_nonfinite_before_mutation() -> Result<()> {
     let geometry = Geometry::fixture();
-    let mut tile = Tile::new(geometry, 3, 7)?;
-    let mut gradient = TileGradients::zeros(geometry, 3)?;
+    let mut tile = Tile::new(geometry, Topology::built(), 3, 7)?;
+    let mut gradient = TileGradients::zeros(geometry, Topology::built(), 3)?;
     gradient.values[Q][0] = if tile.matrices[Q].value(0)? == -1 {
         -1.0
     } else {
@@ -189,8 +190,17 @@ fn tile_update_is_versioned_and_rejects_nonfinite_before_mutation() -> Result<()
             .collect::<Vec<_>>(),
         packed
     );
-    let restored = Tile::from_packed(geometry, 3, tile.version, &packed, EVIDENCE_RULE)?;
+    let restored = Tile::from_packed(
+        geometry,
+        Topology::built(),
+        3,
+        tile.version,
+        &packed,
+        EVIDENCE_RULE,
+    )?;
     assert_eq!(tile.packed(), restored.packed());
-    assert!(Tile::from_packed(geometry, 3, 1, &packed, "threshold-four").is_err());
+    assert!(
+        Tile::from_packed(geometry, Topology::built(), 3, 1, &packed, "threshold-four").is_err()
+    );
     Ok(())
 }

@@ -14,6 +14,7 @@ use super::core_corpus::Corpus;
 use super::geometry::Geometry;
 use super::tile_gradients::TileGradients;
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 use std::path::Path;
 
@@ -26,10 +27,11 @@ struct Arm {
 
 fn train(out: &Path, corpus: &Corpus, options: Options, anchors: usize) -> Result<Arm> {
     let geometry = Geometry::fixture();
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
     let mut store = Store::new_precision(
         &out.join("connected-tiles"),
         geometry,
+        Topology::built(),
         7,
         options.workers,
         options.precision,

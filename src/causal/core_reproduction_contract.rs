@@ -6,6 +6,7 @@ use super::core_corpus::Corpus;
 use super::state_codec::{decode_predictor, decode_shared};
 use super::storage_paths::digest;
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::{ensure, Result};
 use serde_json::Value;
 use std::path::Path;
@@ -35,10 +36,10 @@ fn saved_v1_evaluation_reproduces_logged_bits() -> Result<()> {
     let geometry = record.geometry;
     let shared = decode_shared(&read("shared.bin")?, geometry, record.shared_version)?;
     let predictor = decode_predictor(&read("predictor.bin")?, geometry, record.predictor_version)?;
-    let mut store = decode_tiles(&read("tiles.bin")?, geometry, record.tile_versions)?;
+    let mut store = decode_tiles(&read("tiles.bin")?, geometry, record.tile_versions.clone())?;
     let state = record.restore(shared, predictor)?;
     tuning::import(
-        decode_latents(&read("latent.bin")?)?,
+        decode_latents(&read("latent.bin")?, crate::causal::geometry::TILES)?,
         manifest["calls"].as_u64().unwrap(),
     );
     let corpus = Corpus::open(
@@ -76,8 +77,12 @@ fn saved_v2_greedy_history_diagnostic() -> Result<()> {
     let preserved =
         Path::new("work/core-runs/scan-final-preserved").join("tiny-v2-b32-s7-scan-r003-20261102");
     let checkpoint = preserved.join("a000000392640");
-    let (mut state, mut store) =
-        super::core_checkpoint::load(&checkpoint, Geometry::candidate(), &config.identity()?)?;
+    let (mut state, mut store) = super::core_checkpoint::load(
+        &checkpoint,
+        Geometry::candidate(),
+        Topology::built(),
+        &config.identity()?,
+    )?;
     let retained = state.history.clone();
     let report: Value = serde_json::from_slice(&std::fs::read(preserved.join("report.json"))?)?;
     let prompts = [

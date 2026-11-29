@@ -13,6 +13,7 @@ use super::norm;
 use super::tile::Tile;
 use super::tile_gradients::{TileGradients, P, ROUTER};
 use super::tuning::{self, Knobs, Latents};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 fn record(geometry: Geometry, kind: Kind) -> Record {
@@ -44,7 +45,7 @@ fn memory_shares_contextual_credit_with_explicit_freshness() -> Result<()> {
     let mut first = record(geometry, Kind::Predicted);
     first.lane = Some(0);
     memory.publish(first.clone())?;
-    let revisions = [0; TILES];
+    let revisions = vec![0; TILES];
     let result = memory.query_report(&first.input, 1, 0, &revisions, 0, Some(1))?;
     assert_eq!(result.records, 1);
     assert_eq!(result.cross_lane_records, 1);
@@ -59,7 +60,7 @@ fn memory_shares_contextual_credit_with_explicit_freshness() -> Result<()> {
     let negative = memory.query(&opposite.input, 1, 0, &revisions, 0)?;
     assert!(positive[0] > 0.19 && negative[0] < -0.19);
     for (epoch, version, shared) in [(65, 0, 0), (0, 9, 0), (0, 0, 2)] {
-        let mut revisions = revisions;
+        let mut revisions = revisions.clone();
         revisions[3] = version;
         assert_eq!(
             memory.query(&first.input, 1, epoch, &revisions, shared)?,
@@ -127,7 +128,7 @@ fn lambert_gain_damps_amplifies_and_expires() -> Result<()> {
 }
 
 fn gradients(geometry: Geometry) -> Result<TileGradients> {
-    let mut gradient = TileGradients::zeros(geometry, 3)?;
+    let mut gradient = TileGradients::zeros(geometry, Topology::built(), 3)?;
     for values in &mut gradient.values {
         for (index, value) in values.iter_mut().enumerate() {
             *value = ((index % 7) as f32 - 3.0) * 0.01;
@@ -139,7 +140,10 @@ fn gradients(geometry: Geometry) -> Result<TileGradients> {
 #[test]
 fn tile_gain_preserves_whole_update_direction_and_uniform_norm_cap() -> Result<()> {
     let geometry = Geometry::fixture();
-    let (mut base, mut scaled) = (Tile::new(geometry, 3, 7)?, Tile::new(geometry, 3, 7)?);
+    let (mut base, mut scaled) = (
+        Tile::new(geometry, Topology::built(), 3, 7)?,
+        Tile::new(geometry, Topology::built(), 3, 7)?,
+    );
     let (mut a, mut b) = (Vec::new(), Vec::new());
     let gradient = gradients(geometry)?;
     let run = |tile: &mut Tile, latents: &mut Latents, gain, max_update_norm| {
@@ -154,7 +158,7 @@ fn tile_gain_preserves_whole_update_direction_and_uniform_norm_cap() -> Result<(
     assert_eq!(base_metrics.base_norm, scaled_metrics.base_norm);
     assert!(scaled_metrics.applied_norm <= 0.05);
     let ratio = scaled_metrics.applied_norm / base_metrics.applied_norm;
-    let original = Tile::new(geometry, 3, 7)?;
+    let original = Tile::new(geometry, Topology::built(), 3, 7)?;
     // Each run decays at its realized multiplier, applied / base norm; P's route rows stay put.
     let keep = |metrics: &UpdateMetrics| {
         1.0 - Options::default().weight_decay * 0.01 * metrics.applied_norm / metrics.base_norm
@@ -177,7 +181,7 @@ fn tile_gain_preserves_whole_update_direction_and_uniform_norm_cap() -> Result<(
 #[test]
 fn policy_and_local_updates_keep_disjoint_moments_and_clocks() -> Result<()> {
     let geometry = Geometry::fixture();
-    let mut tile = Tile::new(geometry, 3, 7)?;
+    let mut tile = Tile::new(geometry, Topology::built(), 3, 7)?;
     let mut latents = Vec::new();
     let (gradient, options) = (gradients(geometry)?, Options::default());
     let step = |tile: &mut Tile, latents: &mut Latents, mode| {
@@ -209,7 +213,7 @@ fn policy_and_local_updates_keep_disjoint_moments_and_clocks() -> Result<()> {
     }
     assert!(latents.len() <= MATRIX_COUNT + 1);
     assert!(latents.windows(2).all(|pair| pair[0].0 < pair[1].0));
-    let mut route_first = Tile::new(geometry, 3, 7)?;
+    let mut route_first = Tile::new(geometry, Topology::built(), 3, 7)?;
     let mut route_latents = Vec::new();
     for mode in [Mode::RouteOnly, Mode::Local] {
         step(&mut route_first, &mut route_latents, mode)?;
@@ -246,8 +250,11 @@ fn coherent_local_drift_stays_under_the_master_rms_cap_with_bounded_output() -> 
         connected_fp32: true,
         ..Knobs::core(0.003, 7)
     });
-    let options = Options { precision: precision::Precision::Fp32, ..Options::default() };
-    let mut tile = Tile::new(Geometry::fixture(), 3, 7)?;
+    let options = Options {
+        precision: precision::Precision::Fp32,
+        ..Options::default()
+    };
+    let mut tile = Tile::new(Geometry::fixture(), Topology::built(), 3, 7)?;
     let mut latents = precision::fresh(&tile)?;
     precision::attach_tile(&mut tile, &latents, View::Fp32)?;
     let rows: Vec<f32> = (0..48).map(|j| (j as f32 * 0.39 + 0.17).cos()).collect();
@@ -260,7 +267,7 @@ fn coherent_local_drift_stays_under_the_master_rms_cap_with_bounded_output() -> 
     let correction: Vec<f32> = (0..16)
         .map(|j| if j % 3 == 0 { -0.25 } else { 0.25 })
         .collect();
-    let mut gradient = TileGradients::zeros(tile.geometry, 3)?;
+    let mut gradient = TileGradients::zeros(tile.geometry, Topology::built(), 3)?;
     tile.backward(
         &input,
         &memory,

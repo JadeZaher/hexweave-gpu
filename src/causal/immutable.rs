@@ -38,7 +38,7 @@ pub(super) fn identity<S: TileStore>(state: &State, store: &mut S) -> Result<Str
             &state.cursor,
             &state.counters,
             state.boundary,
-            state.tile_versions,
+            &state.tile_versions,
         ),
     )?;
     writer.write_all(&state.baseline.to_bits().to_le_bytes())?;
@@ -51,7 +51,7 @@ pub(super) fn identity<S: TileStore>(state: &State, store: &mut S) -> Result<Str
         serde_json::to_writer(
             &mut writer,
             &(
-                record.tile_versions,
+                &record.tile_versions,
                 record.shared_version,
                 record.opportunity,
                 record.tile_id,
@@ -61,7 +61,7 @@ pub(super) fn identity<S: TileStore>(state: &State, store: &mut S) -> Result<Str
             writer.write_all(&value.to_bits().to_le_bytes())?;
         }
     }
-    for id in 0..super::geometry::TILES {
+    for id in 0..state.topology.tiles() {
         store.read(id, |tile| {
             super::execution::checked_tile(tile, state.geometry, id, state.tile_versions[id])?;
             for packed in tile.packed() {

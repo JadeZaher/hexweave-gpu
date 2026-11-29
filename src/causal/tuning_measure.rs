@@ -19,7 +19,7 @@ fn choices<S: TileStore>(state: &State, store: &mut S, row: &Row) -> Result<[f32
         for &byte in word.iter().chain(b"\n") {
             let prefix = state.shared.prefix(&visible)?;
             let history = vec![0.0; state.geometry.width];
-            let versions = state.tile_versions;
+            let versions = state.tile_versions.clone();
             let trace = forward_path(store, state.geometry, &prefix, history, &mut None, versions)?;
             *score -= state.shared.readout(&trace.output)?.loss(byte)?;
             visible.push(byte);
@@ -53,7 +53,7 @@ pub(super) fn attention_mass<S: TileStore>(
     for row in &rows {
         let prefix = state.shared.prefix(&row.prompt)?;
         let history = vec![0.0; width];
-        let versions = state.tile_versions;
+        let versions = state.tile_versions.clone();
         let trace = forward_path(store, state.geometry, &prefix, history, &mut None, versions)?;
         let length = prefix.memory.len() / width;
         for (visit, frame) in trace.frames.iter().enumerate() {

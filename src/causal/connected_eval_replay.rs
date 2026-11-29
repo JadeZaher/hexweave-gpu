@@ -45,7 +45,12 @@ impl<'a> Replay<'a> {
     pub fn with_read(state: &State, store: &'a mut Store, read: bool) -> Result<Self> {
         // Slicing and visit normalization follow the checkpointed options, not ambient knobs.
         super::super::tuning::set_connected(&state.options);
-        let mut scratch = State::restore(&state.payloads()?, state.geometry, state.seed)?;
+        let mut scratch = State::restore(
+            &state.payloads()?,
+            state.geometry,
+            state.topology,
+            state.seed,
+        )?;
         scratch.attach_view(store.view)?;
         // An execution control, not checkpointed state: the caller's choice holds.
         scratch.options.batch_visits = state.options.batch_visits;
@@ -57,7 +62,7 @@ impl<'a> Replay<'a> {
             .transpose()?;
         Ok(Self {
             overlay,
-            deep: super::super::connected_deep::fresh(&state.options),
+            deep: super::super::connected_deep::fresh(&state.options, state.topology.tiles()),
             walk: state.options.walks().then(Default::default),
             context: connected_context::fresh(state.geometry, &state.options),
             state: scratch,
@@ -339,8 +344,11 @@ pub(in crate::causal) fn frozen_forward(
     prefix: &Prefix,
     overlay: Option<&Overlay>,
 ) -> Result<Trace> {
-    anyhow::ensure!(!state.options.walks(), "walk runs score through the block window");
-    let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+    anyhow::ensure!(
+        !state.options.walks(),
+        "walk runs score through the block window"
+    );
+    let revisions = store.revisions();
     let shared_revision = state.shared_latent.as_ref().map_or(0, |value| value.step);
     let sections = state.sections.as_ref().filter(|_| read);
     let entry = super::super::connected_sections_read::entry(sections, state.geometry, prefix)?;
@@ -365,7 +373,7 @@ pub(in crate::causal) fn frozen_forward(
     super::super::connected_tile_wave::observe_frozen(
         (std::slice::from_ref(&trace), [prefix]),
         (overlay.is_some(), 0),
-        state.geometry,
+        (state.geometry, state.topology.tiles()),
     );
     Ok(trace)
 }

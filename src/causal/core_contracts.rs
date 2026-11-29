@@ -17,6 +17,7 @@ use super::state_codec::{encode_predictor, encode_shared, encode_tile};
 use super::storage_paths::digest;
 use super::tuning::{self, Knobs};
 use super::tuning_sources::Shuffled;
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -35,7 +36,7 @@ pub(super) fn fingerprint(state: &State, store: &ResidentStore) -> Result<Vec<Ve
     parts.extend([
         encode_shared(&state.shared)?,
         encode_predictor(&state.predictor)?,
-        encode_latents(&latents)?,
+        encode_latents(&latents, crate::causal::geometry::TILES)?,
         calls.to_le_bytes().to_vec(),
         serde_json::to_vec(&state.history)?,
         state.baseline.to_bits().to_le_bytes().to_vec(),
@@ -77,9 +78,9 @@ fn harness_fingerprint(source: &Source, geometry: Geometry, anchors: u64) -> Res
         inner: source,
         salt: tuning::hash(7, &[0]),
     };
-    let mut state = State::with_cursor(geometry, 7, cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, cursor(0)?)?;
     state.assay = Some(Progress::new(Rule::Magnitude));
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     let out = fresh_temp("parity")?;
     std::fs::create_dir_all(&out)?;
     let mut never = || -> Result<Option<Terminal>> { Ok(None) };
@@ -104,9 +105,9 @@ fn core_drill_reproduces_validated_harness_numerics() -> Result<()> {
     let harness = harness_fingerprint(&source, geometry, 12)?;
     let _core = tuning::scoped(Knobs::core(0.003, 7));
     let drill = Drill::new(&source, 7)?;
-    let mut state = State::with_cursor(geometry, 7, drill.cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, drill.cursor(0)?)?;
     state.anchor_only = true;
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     train(&mut state, &mut store, &drill, 12)?;
     let core = fingerprint(&state, &store)?;
     assert!(

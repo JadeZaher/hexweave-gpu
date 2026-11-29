@@ -12,6 +12,7 @@ use super::resident::ResidentStore;
 use super::state::State;
 use super::storage_paths::digest;
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 use serde_json::json;
 
@@ -22,9 +23,9 @@ const GOLDEN_SPAN_NLL: u64 = 0x401b_5985_3000_0000;
 fn trained(geometry: Geometry) -> Result<(State, ResidentStore)> {
     let source = assay()?;
     let drill = Drill::new(&source, 7)?;
-    let mut state = State::with_cursor(geometry, 7, drill.cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, drill.cursor(0)?)?;
     state.anchor_only = true;
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     train(&mut state, &mut store, &drill, 3)?;
     Ok((state, store))
 }
@@ -44,7 +45,7 @@ fn replay_window_is_two_anchors_and_freezes_weights() -> Result<()> {
         &prefix,
         zero,
         &mut None,
-        state.tile_versions,
+        state.tile_versions.clone(),
     )?;
 
     let mut three = Replay::default();
@@ -129,9 +130,9 @@ fn frozen_probe_byte_zero_matches_training_anchor_zero() -> Result<()> {
     std::fs::write(root.join("manifest.json"), &manifest)?;
     let corpus = Corpus::open(&root, &digest(&manifest), 32)?;
 
-    let mut live = State::with_cursor(geometry, 7, corpus.cursor(0)?)?;
+    let mut live = State::with_cursor(geometry, Topology::built(), 7, corpus.cursor(0)?)?;
     live.anchor_only = true;
-    let mut live_store = ResidentStore::new(geometry, 7)?;
+    let mut live_store = ResidentStore::new(geometry, Topology::built(), 7)?;
     let training_loss = match execution::step(&mut live, &mut live_store, &corpus, false)? {
         Step::Committed {
             loss: Some(loss), ..
@@ -139,8 +140,8 @@ fn frozen_probe_byte_zero_matches_training_anchor_zero() -> Result<()> {
         other => panic!("expected a committed anchor loss, got {other:?}"),
     };
 
-    let frozen = State::with_cursor(geometry, 7, corpus.cursor(0)?)?;
-    let mut frozen_store = ResidentStore::new(geometry, 7)?;
+    let frozen = State::with_cursor(geometry, Topology::built(), 7, corpus.cursor(0)?)?;
+    let mut frozen_store = ResidentStore::new(geometry, Topology::built(), 7)?;
     let (nll, targets) = score_spans(&frozen, &mut frozen_store, &[(&train_bytes[..1], 1)], 32)?;
     assert_eq!(targets, 1);
     assert_eq!(

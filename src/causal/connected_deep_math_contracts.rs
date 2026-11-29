@@ -6,6 +6,7 @@ use super::super::geometry::Geometry;
 use super::super::tile::Tile;
 use super::contracts::knobs_with;
 use super::*;
+use crate::causal::geometry::Topology;
 
 /// A deterministic vector in [-1, 1).
 fn vector(seed: u64, width: usize) -> Vec<f32> {
@@ -26,12 +27,12 @@ fn close(analytic: f64, numeric: f64, what: &str) {
 fn deep_row_adjoints_match_finite_differences_and_detach_without_credit() -> Result<()> {
     let _guard = knobs_with(false);
     let width = Geometry::fixture().width;
-    let tile = Tile::new(Geometry::fixture(), 1, 7)?;
+    let tile = Tile::new(Geometry::fixture(), Topology::built(), 1, 7)?;
     let memory: Vec<f32> = (1..4).flat_map(|seed| vector(seed, width)).collect();
     let (input, history, upstream) = (vector(9, width), vec![0.0; width], vector(11, width));
     let outputs = [vector(5, width), vector(6, width)];
     // Position 1 at depth 1 reads position 0's depth-0 output (a same-wave source).
-    let cache = Cache::new(2);
+    let cache = Cache::new(2, crate::causal::geometry::TILES);
     let batch = Batch::new(&cache, vec![0, 1], vec![false, false])?;
     assert_eq!(batch.sources[1], vec![Source::Batch(0)]);
     let loss = |earlier: &[f32], gate: &Gate| -> Result<f64> {
@@ -90,7 +91,7 @@ fn deep_row_adjoints_match_finite_differences_and_detach_without_credit() -> Res
 fn closed_gate_is_bitwise_off_and_deep_rows_take_their_byte_rope_distance() -> Result<()> {
     let _guard = knobs_with(false);
     let (width, heads) = (Geometry::fixture().width, Geometry::fixture().heads);
-    let tile = Tile::new(Geometry::fixture(), 2, 7)?;
+    let tile = Tile::new(Geometry::fixture(), Topology::built(), 2, 7)?;
     let shallow = 5;
     let memory: Vec<f32> = (1..=shallow as u64)
         .flat_map(|seed| vector(seed, width))
