@@ -1088,3 +1088,70 @@ After each family: a confirmation arm for its best member, then the MXFP4 twin o
 - An arm whose training loss is not finite, or whose evaluation is partial, is stopped and logged.
 - Compiles run only with at least 6 GiB free; pilots keep running during builds.
 - To the owner: changes to goal, memory rule, data, installs, commits, and dropping any idea.
+
+### 17.5 Worktree-driven experiments (owner permission 2026-11-29)
+The baseline is committed as `b387258` on branch `honey/tile-order-20261129` (local only, not
+pushed). Experiments that change code run in their own git worktree so several can be written at
+once without sharing a working tree.
+
+- **Create:** `python -B scripts/honey_exp.py new <name>` makes `../hexweave-gpu-wt/<name>` on
+  branch `exp/<name>`. Agents may commit on their own `exp/` branch; nothing is pushed.
+- **Build:** `python -B scripts/honey_exp.py build <name> [--test]` takes `work/build.lock` (one
+  build at a time across worktrees), waits for 6 GiB free, runs both test suites when `--test`
+  is given, builds, and copies the binary to `work/bins/<name>-<sha>.exe` with a receipt (commit,
+  dirty flag, tested flag). `build main` does the same for the main checkout.
+- **Run:** runs always execute from the main checkout, where the corpora and run directories are.
+  A queue arm may name its binary: `{"name": "<run>", "binary": "work/bins/<name>-<sha>.exe"}`.
+  The owner pins that file (`HEXWEAVE_BINARY`, `scripts/core_owner.py` `source_binary`) and
+  records its hash in the run's start receipt. Arms without a binary use the main release build.
+- **Compare:** `python -B scripts/honey_exp.py board [--anchors ...] [--since <text>]` prints one
+  row per run: state, anchors, speed, binary hash, held-out score at the chosen anchors, with a
+  star on evaluations that were cut short.
+- **Merge:** an experiment whose arms pass review and beat its reference is merged into the
+  baseline branch after the single test sweep on the merged tree; one that fails stays on its
+  branch with its ledger entry (16.5), so it can be resumed.
+- **Rules that do not change:** pilots keep running during builds; a red binary is never placed
+  where the queue can pick it up; four CPU threads per run; the residency cap; nothing is pushed
+  or published without the owner.
+
+Open worktrees: `routing` (slice 5: learned walk, inversion, rotation step) and `gpu-forward`
+(slice 8: design first).
+
+### 17.6 Gaps closed on 2026-11-29, and those still open
+Closed:
+- Single plan (this section), failure ledger (16.5), results board (`honey_exp.py board`).
+- Queue retries launch failures and halts (`scripts/honey_queue.py`, live copy in
+  `work/pilot-queue/queue.py`); per-arm binaries.
+- Seed-noise arm for tile order (T1n); screening arms shortened to 49,152 anchors.
+- Uncommitted tree: committed; worktrees available.
+- Review debt: trace fix round and rotation probe reviewed (approved).
+- Depth curve measured (16.7).
+Open, each with its next action:
+- Deep rows: mass gate that is exactly off at zero, and warm evaluation cache (fix in progress;
+  D arms wait for it).
+- Rotation probe skip losses are a lower bound (fix or label, with the deep-row fixes).
+- Slice 8 design (in progress in `gpu-forward`).
+- MXFP4 twin: after the first confirmed FP32 winner among D, L and M families.
+- Sampled-text check: scripted (`scratchpad wordrate`), to be moved into `scripts/` and run on each
+  confirmation arm.
+- Monitor (`honey-monitor`) not scheduled; the board command covers its run summary for now.
+- The machine: 39 days of uptime and heavy commit charge; a reboot between queue batches remains
+  the most effective memory fix and needs the owner.
+
+### 16.7 Depth curve (2026-11-29): the tiles do nearly all the work, cumulatively
+`work/probes/depth-t1-a000000081920.json`, `work/probes/depth-sweep-a106496.json`; readout loss
+in nats when the path stops after j tiles (1,024 training-stream positions, reported on 512).
+
+| Tiles | 0 | 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 19 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| T1 at 81,920 | 6.14 | 5.77 | 5.16 | 4.46 | 3.87 | 3.29 | 3.07 | 2.93 | 2.86 | 2.81 |
+| Sweep at 106,496 | 6.19 | 5.75 | 4.96 | 4.04 | 3.29 | 2.68 | 2.34 | 2.18 | 2.05 | 1.96 |
+
+With no tiles the readout is worse than uniform (5.55 nats); every tile lowers the loss, steeply
+through the first ten or eleven and more slowly after. This corrects the reading in 16.6: no
+single tile matters much when removed alone because the others compensate, but together the
+tiles carry almost the whole prediction. The stack behaves as iterative refinement. The late
+tiles add less on T1 (0.26 nats over the last seven) than on the longer-trained sweep (0.38),
+so their share grows with training. Caveats: the readout was trained only on the final state, so
+early-depth losses overstate; skip losses in 16.6 are lower bounds (the probe reused the
+unskipped memory reads).
