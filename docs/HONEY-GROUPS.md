@@ -1403,3 +1403,55 @@ from the run configuration (width, FFN, heads, mesh radius), the GPU path keyed 
 shape, the device cache size a setting with one slot as its minimum, and the dial tests above.
 Scoping first (what the compile-time tile count touches), then design, critique, build in a
 worktree `geometry-dial`.
+
+### 21.1 Scoping result and staged design (architect, read-only, 2026-11-29)
+**Where count and shape are baked in.** `TILES` (`geometry.rs:8-15`, from the `tiles19` feature)
+appears 373 times in 94 files; 124 lines use `[_; TILES]` arrays, the hard ones being serialised
+state (`checkpoint_state.rs:16,35`, `connected_state.rs:32-59`, `connected_restart_config.rs:62`,
+`connected_store.rs:80-81`). `Geometry::candidate()` has 39 references in 25 files;
+`Geometry::validate` accepts only the fixture or candidate shape (`geometry.rs:83-86`), which is
+the main gate. Admission estimates memory for the candidate shape whatever the run's shape is
+(`connected_tile_wave_admit.rs:76`). The device cache is a constant 4 slots (`gpu_queue.rs:19`).
+MXFP4's rotation accepts only length 128 and otherwise falls back silently to no rotation
+(`mxfp4.rs:112-113`, `:174-178`): a silent change in numerics at other widths.
+
+**The real break in the dial.** The held-activation bound grows with the tile count:
+```
+frame    = (16 + h + t)·d + 6m + h·(R + D) + 2·D·d
+position = 2·R·d + 256·d + N·frame
+held     = 4·A·position + [traces]·N·bytes(d) + (N-1)·D·d·4
+```
+(A positions per wave, R rows, N tiles on the path, d width, m FFN, h heads, D deep rows.) A wave
+keeps every tile's forward cache for every position until the backward pass, evaluation copies
+every tile's traces at once (about 59 MiB at 37 tiles of width 256), and the deep-row cache is
+per depth. For a large enough model no setting of the existing dials brings this under the bound.
+**Decision:** a dial for it. `frame_cache: keep | recompute`: under `recompute` a wave keeps only
+each tile's input and history per position (N·d floats) and recomputes that tile's forward in
+the backward pass while the tile is loaded, trading compute for memory; evaluation overlays are
+copied per loaded tile, not all at once. With that, held memory per wave no longer depends on N
+except through vectors of width d.
+
+**Design.** A `geometry` block in the run config (`width, ffn, heads, context, radius`), absent
+meaning today's behaviour. `Geometry::validate` becomes a predicate over admissible shapes:
+heads divide width; head width even (rope); width a multiple of 32 under MXFP4 and MXFP4 refused
+unless width is a multiple of 128 until a general rotation is measured; radius 1 to 4; each
+matrix at most 2^20 entries. Per-tile arrays become validated vectors (JSON checkpoints of 7 and
+19 tiles load unchanged, since arrays and vectors serialise alike); the mesh and sweep path move
+from process singletons into a `Topology` owned by the run; the build-time tile refusal is
+replaced by a config-against-checkpoint check; the GPU path is keyed on the run's shape with
+`device_slots` a setting (minimum 1); admission computes every bound from the run's shape and
+count and names the dial in each refusal.
+
+**Stages** (existing 7- and 19-tile configurations bitwise identical at each):
+1. shape from the run config, count still compiled in (`geometry.rs`, `config.rs`,
+   `core_config.rs`, `core_train.rs`, admission); no wave files.
+2. count at run time: topology, then serialised state, then balance / predictor / restart, then
+   the transient arrays in the wave code last, as a mechanical diff.
+3. GPU keyed on shape; `device_slots`; MXFP4 width rule.
+4. `frame_cache: recompute`, per-tile evaluation overlays, the dial tests over
+   (16,48,2,r1), (16,48,2,r2), (128,384,4,r2), (256,768,8,r2), (128,384,4,r3), and the first runs
+   at a non-candidate shape.
+Risks: the sweep-path search is backtracking without memoisation and is untested beyond radius 2
+(test radius 3 and 4 or replace it with a constructive spiral); the wedge and turn code lives on
+`exp/routing` and must adopt `Topology`; not verified: widths in `shared.rs`, rope table sizes,
+binary payload formats, kernel width assumptions.
