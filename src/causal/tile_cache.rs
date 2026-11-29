@@ -54,6 +54,7 @@ impl Cache {
             &a.attended,
             &a.output,
             &a.deep,
+            &a.deep_weights,
             &self.normalized.values,
             &f.gate,
             &f.preactivation,
@@ -73,6 +74,42 @@ impl Cache {
         floats * std::mem::size_of::<f32>()
     }
 
+    /// Every cached float's bits in a fixed order, for bitwise equality tests.
+    #[cfg(test)]
+    pub(in crate::causal) fn bits(&self) -> Vec<u32> {
+        let (a, f, p) = (&self.attention, &self.ffn, &self.pulse);
+        let scalars = [a.normalized.inverse, self.normalized.inverse, f.down_scale];
+        let vectors = [
+            &a.normalized.values,
+            &a.query,
+            &a.score_vectors,
+            &a.summaries,
+            &a.probabilities,
+            &a.attended,
+            &a.output,
+            &a.deep,
+            &self.normalized.values,
+            &f.gate,
+            &f.preactivation,
+            &f.curved,
+            &f.product,
+            &f.output,
+            &f.mask,
+            &p.features,
+            &p.latent,
+            &p.heads,
+            &self.output,
+        ];
+        let norm = self.output_norm.as_ref();
+        (vectors.into_iter().flatten())
+            .chain(&scalars)
+            .chain(&f.controls)
+            .chain(norm.map_or(&[][..], |rms| &rms.values))
+            .chain(norm.map(|rms| &rms.inverse))
+            .map(|value| value.to_bits())
+            .collect()
+    }
+
     /// An empty cache standing in for one whose backward already ran (tile-order waves).
     pub(in crate::causal) fn released() -> Self {
         let rms = || norm::Rms {
@@ -89,6 +126,8 @@ impl Cache {
                 attended: Vec::new(),
                 output: Vec::new(),
                 deep: Vec::new(),
+                gate: 0.0,
+                deep_weights: Vec::new(),
             },
             normalized: rms(),
             ffn: ffn::Cache {

@@ -2,8 +2,11 @@
 //! current block of `anchor_batch` stream positions and the previous block's means, which
 //! decide the next block's route; see CONNECTED.md §Walk routes.
 
+use super::super::connected_state::State;
 use super::super::geometry::{Geometry, START_TILE};
-use super::route::Mean;
+use super::super::tile::{Cache, Forward};
+use super::route::{Mean, Walker};
+use super::Steering;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +81,20 @@ impl Window {
         Ok(())
     }
 
+    /// Adds every position's router inputs at `depth`, in position order.
+    pub fn observe_visits(
+        &mut self,
+        geometry: Geometry,
+        depth: usize,
+        (visits, histories): (&[(Forward, Cache)], &[Vec<f32>]),
+    ) -> Result<()> {
+        for ((visit, _), history) in visits.iter().zip(histories) {
+            let parts = [&visit.output[..], &visit.heads, &visit.latent, &history[..]];
+            self.observe(geometry, depth, parts)?;
+        }
+        Ok(())
+    }
+
     /// The previous block's mean inputs at `depth` for a tile with `routes` slots (zeros when
     /// that depth was not reached).
     pub fn mean(&self, geometry: Geometry, depth: usize, routes: usize) -> Result<Mean> {
@@ -112,4 +129,29 @@ impl Window {
         );
         Ok(())
     }
+}
+
+/// An evaluation batch's route builder: the sweep path, the block's already decided route, or a
+/// new argmax walk from the previous block's inputs; enters the keys' block (one per batch).
+pub(in crate::causal) fn block_walker(
+    state: &State,
+    window: Option<&mut Window>,
+    keys: &[u64],
+) -> Result<Walker> {
+    let Some(window) = window else {
+        return Ok(Walker::new(None, None));
+    };
+    let length = u64::from(state.options.anchor_batch);
+    let block = keys.first().map_or(0, |key| key / length);
+    anyhow::ensure!(
+        keys.iter().all(|key| key / length == block),
+        "walk evaluation batch spans two blocks"
+    );
+    window.begin(block);
+    if let Some(route) = &window.route {
+        return Ok(Walker::fixed(route.clone()));
+    }
+    let steering = Steering::of(&state.options, state.walk.as_ref())
+        .ok_or_else(|| anyhow::anyhow!("walk evaluation without charges"))?;
+    Ok(Walker::deciding(steering, None, window, state.geometry))
 }

@@ -130,6 +130,21 @@ pub(super) fn stats() -> Value {
     .unwrap_or_else(|| json!({ "gpu_device": null, "vram_slot_cap": VRAM_SLOT_CAP }))
 }
 
+/// Whether every visit of `tile` would take the host attention and FFN path; if so, applies the
+/// state change of those refusals (`try_project_ga` in a wave) once for the batch.
+pub(super) fn host_batch(tile: &Tile) -> bool {
+    let attention = super::tuning::current().rope || with_cuda(|_| Ok(())).is_none();
+    let ffn = tile.geometry != Geometry::candidate()
+        || tile.weights.is_none()
+        || with_live(|gpu| {
+            let host = gpu.in_wave && !gpu.full_gpu_visits;
+            gpu.active_visit_gpu &= !(host && attention);
+            Ok(host)
+        })
+        .is_none_or(|host| host.unwrap_or(false));
+    attention && ffn
+}
+
 /// Execute candidate FFN `[G, A]` projections on the RTX 4060 using the 4-slot VRAM LRU cache.
 pub(super) fn try_project_ga(
     tile: &Tile,

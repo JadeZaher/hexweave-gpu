@@ -37,5 +37,10 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
         !options.context_rows && !options.context_gate,
         "connected deep_rows refuses context_rows"
     );
+    // Replays re-run old positions position-major, without the rows they trained with.
+    ensure!(
+        options.replay.is_none() && options.restart.is_none_or(|restart| restart.replay == 0),
+        "connected deep_rows refuses anchor replay and restart replay"
+    );
     Ok(())
 }

@@ -171,11 +171,11 @@ pub(super) fn quantize_block32_hadamard(values: &[f32], _seed: u64) -> Result<Ve
 pub(super) fn quantize_and_pack_hadamard(
     values: &[f32],
 ) -> Result<(Vec<f32>, Vec<u8>, Vec<i8>)> {
-    if values.len() % 128 != 0 {
-        let (packed, exps) = pack_block32(values)?;
-        let deq = unpack_block32(&packed, &exps, values.len())?;
-        return Ok((deq, packed, exps));
-    }
+    ensure!(
+        values.len() % 128 == 0,
+        "MXFP4 Hadamard rotation needs a multiple of 128 values, got {} (width and ffn must be multiples of 128)",
+        values.len()
+    );
     super::norm::finite(values)?;
     ensure!(!values.is_empty(), "empty MXFP4 input");
     let mut out = Vec::with_capacity(values.len());

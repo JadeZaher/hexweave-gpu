@@ -1088,3 +1088,556 @@ After each family: a confirmation arm for its best member, then the MXFP4 twin o
 - An arm whose training loss is not finite, or whose evaluation is partial, is stopped and logged.
 - Compiles run only with at least 6 GiB free; pilots keep running during builds.
 - To the owner: changes to goal, memory rule, data, installs, commits, and dropping any idea.
+
+### 17.5 Worktree-driven experiments (owner permission 2026-11-29)
+The baseline is committed as `b387258` on branch `honey/tile-order-20261129` (local only, not
+pushed). Experiments that change code run in their own git worktree so several can be written at
+once without sharing a working tree.
+
+- **Create:** `python -B scripts/honey_exp.py new <name>` makes `../hexweave-gpu-wt/<name>` on
+  branch `exp/<name>`. Agents may commit on their own `exp/` branch; nothing is pushed.
+- **Build:** `python -B scripts/honey_exp.py build <name> [--test]` takes `work/build.lock` (one
+  build at a time across worktrees), waits for 6 GiB free, runs both test suites when `--test`
+  is given, builds, and copies the binary to `work/bins/<name>-<sha>.exe` with a receipt (commit,
+  dirty flag, tested flag). `build main` does the same for the main checkout.
+- **Run:** runs always execute from the main checkout, where the corpora and run directories are.
+  A queue arm may name its binary: `{"name": "<run>", "binary": "work/bins/<name>-<sha>.exe"}`.
+  The owner pins that file (`HEXWEAVE_BINARY`, `scripts/core_owner.py` `source_binary`) and
+  records its hash in the run's start receipt. Arms without a binary use the main release build.
+- **Compare:** `python -B scripts/honey_exp.py board [--anchors ...] [--since <text>]` prints one
+  row per run: state, anchors, speed, binary hash, held-out score at the chosen anchors, with a
+  star on evaluations that were cut short.
+- **Merge:** an experiment whose arms pass review and beat its reference is merged into the
+  baseline branch after the single test sweep on the merged tree; one that fails stays on its
+  branch with its ledger entry (16.5), so it can be resumed.
+- **Rules that do not change:** pilots keep running during builds; a red binary is never placed
+  where the queue can pick it up; four CPU threads per run; the residency cap; nothing is pushed
+  or published without the owner.
+
+Open worktrees: `routing` (slice 5: learned walk, inversion, rotation step) and `gpu-forward`
+(slice 8: design first).
+
+### 17.6 Gaps closed on 2026-11-29, and those still open
+Closed:
+- Single plan (this section), failure ledger (16.5), results board (`honey_exp.py board`).
+- Queue retries launch failures and halts (`scripts/honey_queue.py`, live copy in
+  `work/pilot-queue/queue.py`); per-arm binaries.
+- Seed-noise arm for tile order (T1n); screening arms shortened to 49,152 anchors.
+- Uncommitted tree: committed; worktrees available.
+- Review debt: trace fix round and rotation probe reviewed (approved).
+- Depth curve measured (16.7).
+Open, each with its next action:
+- Deep rows: mass gate that is exactly off at zero, and warm evaluation cache (fix in progress;
+  D arms wait for it).
+- Rotation probe skip losses are a lower bound (fix or label, with the deep-row fixes).
+- Slice 8 design (in progress in `gpu-forward`).
+- MXFP4 twin: after the first confirmed FP32 winner among D, L and M families.
+- Sampled-text check: scripted (`scratchpad wordrate`), to be moved into `scripts/` and run on each
+  confirmation arm.
+- Monitor (`honey-monitor`) not scheduled; the board command covers its run summary for now.
+- The machine: 39 days of uptime and heavy commit charge; a reboot between queue batches remains
+  the most effective memory fix and needs the owner.
+
+### 16.7 Depth curve (2026-11-29): the tiles do nearly all the work, cumulatively
+`work/probes/depth-t1-a000000081920.json`, `work/probes/depth-sweep-a106496.json`; readout loss
+in nats when the path stops after j tiles (1,024 training-stream positions, reported on 512).
+
+| Tiles | 0 | 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 19 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| T1 at 81,920 | 6.14 | 5.77 | 5.16 | 4.46 | 3.87 | 3.29 | 3.07 | 2.93 | 2.86 | 2.81 |
+| Sweep at 106,496 | 6.19 | 5.75 | 4.96 | 4.04 | 3.29 | 2.68 | 2.34 | 2.18 | 2.05 | 1.96 |
+
+With no tiles the readout is worse than uniform (5.55 nats); every tile lowers the loss, steeply
+through the first ten or eleven and more slowly after. This corrects the reading in 16.6: no
+single tile matters much when removed alone because the others compensate, but together the
+tiles carry almost the whole prediction. The stack behaves as iterative refinement. The late
+tiles add less on T1 (0.26 nats over the last seven) than on the longer-trained sweep (0.38),
+so their share grows with training. Caveats: the readout was trained only on the final state, so
+early-depth losses overstate; skip losses in 16.6 are lower bounds (the probe reused the
+unskipped memory reads).
+
+## 18. The bench line and the language rubric (owner direction 2026-11-29)
+
+### 18.1 The bench line
+Every experiment is trained to the same anchor count, **98,304 scored positions** (the bench
+line), for however long that takes, and is judged there. Evaluations and checkpoints fall every
+16,384 anchors, so every arm also yields the same six-point curve. Wall-clock caps are set high
+enough not to bind (6 h); training time to the line is a reported result, not a limit.
+98,304 was chosen because the stage-A sweep and T1 already have checkpoints there and it is a
+multiple of every wave size in use (32, 128, 256, 512). The line is raised (to 196,608, then
+393,216) once the best arm's language score stops separating arms at the current line; arms on
+the old line are not compared with arms on the new one.
+This replaces the 49,152-anchor screening arms of 17.1.
+
+### 18.2 The rubric (`scripts/honey_rubric.py`)
+Judged on the bench-line checkpoint, with the run's own pinned binary.
+**Sampling:** two fixed prompts (a story opening, an encyclopedia passage), five seeds each, 200
+generated bytes, top-p 0.9, temperature 0.8.
+**Measures** (each placed on a scale where 0 is byte-bigram text and 100 is real training text;
+both references are computed by the same code, fitted on the first 10 MB of the training text
+and, for the ceiling, sampled from the part after 11 MB):
+
+| Measure | What it asks | Floor (bigram) | Ceiling (real) |
+|---|---|---|---|
+| real words | share of words that occur in the training text | 39% | 96% |
+| long real words | the same for words of four or more letters | 5% | 94% |
+| word pairs | share of adjacent word pairs that occur in the training text | 3% | 67% |
+| no repeats | freedom from runs of three identical characters | 0.94 | 1.00 |
+| register | story prompts continued without encyclopedia markup or digits | 15% | 100% |
+
+**Language score** = the mean of the five placed measures (0-100).
+**Reported beside it, never folded in:** held-out bits per byte at the line (full 4,096-byte
+evaluation), training minutes to the line, anchors per second, peak loaded tiles.
+Only the public training text is read; the held-out file is touched only by the trainer.
+
+### 18.3 Judging an arm
+- **Better language** means a higher language score at the line by more than the seed band
+  (measured by T1 against T1n), with bits per byte not worse by more than its own band.
+- **Anchor time** is the second axis: training minutes to the line. Two arms with the same
+  language are ranked by time; an arm that is slower but better is kept and the speed work
+  (section 19) is applied to it.
+- Results are reported as a table of (language, bits per byte, minutes) per arm
+  (`honey_rubric.py table`), so a strategy that only improves bits per byte through markup, or
+  only goes faster, is visible as such.
+- The rubric is blunt at this stage on purpose: all five measures are far from the ceiling.
+  When long real words pass about 60 on the scale, add measures that separate better text
+  (sentence boundaries, agreement over longer spans).
+
+### 18.4 Failure reports feed the next worktree
+Every failed experiment already gets a ledger row (16.5): measured, hypothesis, what could change
+it, tuning arms. From now on each row also carries an id (F1, F2, ...) and each new worktree
+starts from an `EXPERIMENT.md` written by `honey_exp.py new`, which must name:
+the question; the reference arm; the ledger rows it responds to; what it changes that those
+rows said could change the outcome; its arms; its own pre-registered failure hypothesis and
+tuning arms. A worktree with no ledger row to cite is a new idea and says so. When an
+experiment ends, its row (pass or fail) is written before its worktree is merged or parked.
+
+Ledger ids for the rows in 16.5, in order: F1 learned routing collapse; F2 visit balance;
+F3 batch 128; F4 multi-query K = 8; F5 `context_rows`; F6 tile order early lag; F7 record
+memory under tile order. Open worktrees: `routing` responds to F1 and F2; `gpu-forward`
+responds to no failure (speed).
+
+## 19. Speed: where the time goes and the staged plan (design 2026-11-29)
+From a read-only design pass over the code (architect, `exp/gpu-forward` at b387258). Operation
+counts are estimates until the finer clock (H0) confirms them.
+
+**Findings.**
+- The host forward that waves fall back to is named `host_avx2_fma_fastpath`
+  (`gpu_live.rs:143-145`) but runs `Tile::project` -> `rows_product`, a plain iterator sum
+  (`weights.rs:24-32`, `:100-115`): one serial chain of dependent adds per row. The AVX2 `dot_fma`
+  (`connected_simd.rs:151-216`) is used only by the benchmark path.
+- Every backward visit allocates a full tile-sized gradient object (about 282k floats,
+  `tile_gradients.rs:22-28`), scans it twice in `validate` (`tile_reverse.rs:23-25`, `:82-84`) and
+  then adds it to the accumulator, to do what one accumulation into a per-tile sum would do.
+- The windowed FFN slice saves nothing: masking happens after the full products (`ffn.rs:53-86`).
+- GPU: four kernels exist (batched matvec, batched outer product that overwrites, attention
+  weighted sum, an MXFP4 matvec that nothing calls); every call copies up, launches and copies
+  back; GPU attention is off under rope because rope needs a different rotation per row.
+
+**Staged plan** (each stage behind a switch; decided on a fixed 5-minute tile-order run):
+| Stage | Change | Test | Continue if |
+|---|---|---|---|
+| H0 | finer clock laps inside the tile forward and backward | laps sum to the phase totals | shows where time goes |
+| H1 | batch the N positions on the host: one SIMD lane per position keeping each lane's scalar summation order, and accumulate gradients directly into the per-tile sum | bitwise equal to per-visit results for N in {1, 7, 32}, with and without deep rows | anchors per second up beyond run-to-run noise |
+| H2 | up to four scoped threads over gradient rows and positions (no new dependency) | still bitwise | further gain |
+| G1 | batched FFN forward on the GPU | error-bound test and GPU self-determinism | beats H2 |
+| G2 | batched attention with rope on the GPU, windows uploaded once per wave | tolerance tests with ragged rows | beats G1 |
+| G3 | whole tile on the device, forward recomputed in the backward pass | one-wave loss within tolerance; activation peak drops | beats G2 |
+H1 comes first: it can stay bitwise identical to today's results, needs no new kernel, and
+removes the two largest avoidable costs. Device memory under G3: one tile's weights and gradient
+sum (about 2.3 MB), the wave's windows and one tile's caches; never a second tile's weights.
+
+### 18.5 Sentence-level scores (owner direction 2026-11-29)
+The five word-level measures cannot tell a model that strings real words together from one that
+forms sentences that mean something. Two sentence-level scores are added to every rubric row.
+
+**Reasoning score (deterministic, from the model's own probabilities).** A fixed set of minimal
+pairs: a short context and two continuations of matched length, one that makes sense and one
+that does not. The model is right when it gives the sensible continuation fewer bits. Six
+families: word order (same words, shuffled); agreement; reference (the thing just introduced
+against an unrelated thing); cause and effect (a fitting consequence against a contrary one);
+contrast and negation; sentence completion. All words in both continuations occur in the training
+text with similar frequency, so the test measures composition, not vocabulary. Reported per
+family and overall, placed between the byte-bigram model's accuracy on the same pairs (0) and
+all correct (100). Needs no sampling and no judge, so it is exact and repeatable. Tool:
+`hexweave score` (teacher-forced bits for given continuations) and
+`datasets/rubric/minimal_pairs.jsonl`.
+
+**Judged sentence score (on the generated samples).** Each stored sample is rated by a fixed
+judge instruction (`docs/rubric-judge.md`) on three 0-3 scales: are the sentences grammatical;
+do they mean something; do they follow from the prompt. Samples are exported blind and shuffled
+together with bigram-floor and real-text samples, so the judge is calibrated in the same batch
+and cannot tell which run a sample came from. The judge is a small Claude model run from the
+session; its ratings are imported into the rubric row. This score is noisier than the reasoning
+score and is used to check that the reasoning score and the samples agree.
+
+**Repeat measure (changed 2026-11-29).** `no_repeats` is now the share of bytes outside runs of
+three or more identical characters, on an absolute scale (0 when a tenth of the bytes are in
+such runs), because bigram text and real text both sit near 1 and cannot anchor it.
+
+### 15.8 Walk routing: build and review (2026-11-29)
+Built in worktree `routing` (`exp/routing`, `d0416c7`; 207 library and 28 integration tests pass on
+both builds). Review: APPROVE WITH FIXES; training pass, rotation bijection, masking, slot mapping,
+short-route mechanics and frozen evaluation charges verified. Fixes required before arms run:
+- **Routes must be decided the same way in training, evaluation and completion.** Completion chose
+  a route per byte from one position (`connected_anchor.rs:43`), training one per wave from the
+  mean of 32; rubric samples would have run routes the router never trained on. Decision: one
+  route per block of `anchor_batch` stream positions, from the mean over the most recent observed
+  positions, in all three.
+- Charges start at fair share (they started at zero, so the second wave inverted hard).
+- Inversion cannot flip a preference when V >= 8 at kappa 1 (charge is bounded by 18/(V-1), below
+  the crossing at about 2.68); admission refuses that combination unless marked soft, and the
+  minimum reachable factor is logged.
+- The advantage gets its own once-per-wave baseline; the per-position baseline tracked the
+  previous wave's data difficulty.
+Kept as built: the inversion gradient on the adjusted distribution. Deep-row fix round reviewed
+at `64081a2`: gate mathematics, gradient at zero, clamp and warm-up verified correct; with `rope`
+on, GPU attention is off in every arm, so the zero-gate arm and the no-deep arm take the same
+host path. One low numerical item (softmax shift when the gate is tiny) is queued with the next
+main-tree change; the depth arms are pinned to `work/bins/main-45a7f2b274a6.exe`.
+
+### 18.6 First rubric rows at the bench line (2026-11-29, graded repeat measure)
+| Run | Bits per byte | Language | Real words | Long real | Word pairs | No repeats | Register | Minutes |
+|---|---|---|---|---|---|---|---|---|
+| s1 sweep (all tiles loaded) | 3.515 | 29.0 | 32 | 26 | 27 | 55 | 6 | 77 |
+| T1 tile order | 3.572 | 18.8 | 29 | 20 | 23 | 22 | 0 | 77 |
+Raw: 57% / 56% of words real; 28% / 23% of long words real; 20% / 18% of word pairs seen;
+4.5% / 7.8% of generated bytes inside repeat runs; story prompts kept in register 2 of 10 / 0 of 5.
+Sampling is deterministic for fixed seeds (rescoring reproduced the word measures exactly). Ten
+samples per run: the 10-point language gap is mostly the repeat measure and is not yet separable
+from seed noise (T1n pending).
+
+## 20. Data: what the runs actually train on (2026-11-29, owner question: is interleaving poisoning the runs)
+
+### 20.1 Measured facts
+- **Order.** Target n is training byte n (`core_corpus.rs:165-170`,
+  `completion_offset: n % self.length`). A run reads `train.txt` from byte 0, once, in file order.
+- **Coverage.** A bench-line run (98,304 anchors) trains on the first 98,304 bytes: 44 documents,
+  0.66% of the 14.9 MB corpus. The 25 h runs covered the first 1.9 MB (13%).
+- **Mixture.** The corpus (`mixed-tiny-wiki`) is 75% encyclopedia text by bytes. The first 16 KB
+  is one encyclopedia article; the first 98 KB is 69% encyclopedia. A bench-line run has seen about
+  30 KB of stories.
+- **Interleaving** is by whole document: story segments (median 0.5 KB, mean 2 KB) alternate with
+  encyclopedia segments (median 2 KB, mean 2.9 KB), separated by the END byte.
+- **The window crosses documents.** The window is the previous 4,095 bytes regardless of END
+  (`pending_prefix`, `core_corpus.rs:255-262`); only the start of the stream gets `[START]`. For a
+  typical story position most of the window is the preceding encyclopedia article.
+- **Sampling.** `hexweave complete` pads a short prompt with a fixed encyclopedia passage, so a
+  story prompt is sampled with about 3.9 KB of encyclopedia text in front of it.
+- A stories-only corpus already exists (`work/corpora/tinystories`, 21 MB).
+
+### 20.2 What this does and does not explain
+- It explains much of the **register** failure (story prompts continued with markup and digits):
+  three quarters of the training bytes are encyclopedia text, markup bytes are the easiest to
+  predict, the context in front of a story is usually an unrelated article, and the rubric's own
+  padding puts an article in front of the story prompt. The last point is a flaw in the
+  measurement, fixed by in-register window filler (18.5 tooling).
+- It makes "language at the bench line" a **low-data** measurement: under 20,000 words seen once.
+  Arms are still comparable (all see the same bytes in the same order), but the absolute level is
+  bounded by exposure, which makes anchors per second (section 19) part of the language goal.
+- It does not by itself explain the repeat fault or the weak long-word rate.
+- Order effects: every run's first 16,384 anchors are one article, so the early curve
+  (and the tile-order "early lag", ledger F6) is measured on a single document.
+
+### 20.3 Hypotheses and arms (bench line, tile order, seed 7)
+| Arm | Change | Question |
+|---|---|---|
+| I0 | none (T1) | reference |
+| I1 | stories-only corpus | how much of the language gap is the mixture; judged on the story prompt and story pairs |
+| I2 | window stops at the last END (rows before it masked or replaced by `[START]`), deep rows and traces cleared at END | does cross-document context hurt |
+| I3 | same corpus, documents grouped by register in long runs (for example 64 KB of stories, then 64 KB of articles) | is fine-grained alternation the problem, or the mixture itself |
+| I4 | several passes over the first 98 KB against one pass over 393 KB at equal anchors | reuse against fresh data at this scale |
+Signals: rubric register and repeats; the cross-register contrast (story items scored after an
+article preamble against after a story preamble); per-register bits per byte.
+Failure hypothesis for I1: language on stories improves but only because the task is easier;
+check by scoring I0 and I1 on the same story pairs and story prompt with the same story preamble.
+I1 needs no code and is queued second. I2-I4 need a corpus tool and a window option.
+
+### 19.1 Speed work stays inside the memory bound (owner decision 2026-11-29)
+The bounded-memory rule is a hard requirement, not a cost to be traded. The suggestion to run
+experiments with all tiles resident is withdrawn and will not be measured. Measured breakdown of a
+170 s tile-order run with batching (two to three other trainings live): tile store 59 s (decode,
+sha256, encode; 142 MB read and 72 MB written per wave), record observation 45 s, tile forward
+and backward 29 s, file syncing 17-20 s, tile update 17 s, GPU flush 7 s. Gains so far, all
+bitwise identical: 18.5 -> 24 anchors per second (batched visits) -> 26 (no fsync of working
+files). Next, all under the same rule: a cheaper working-file format (fast checksum, bulk
+encode and decode, untouched regions not rewritten; checkpoints unchanged and still sha256),
+cheaper record observation, and the baseline merged into the speed branch.
+
+## 21. The dial principle: shape and tile count may change, the dial may not disappear (owner, 2026-11-29)
+Owner's statement: "the shape and tile number should be able to change so long as we can always
+have a dial."
+
+**Reading.** The memory rule is not "four tiles of width 128". It is: memory in use is set by a
+dial and never by the size of the model. A model may get wider tiles, more tiles or a different
+mesh, and it must still train, evaluate and generate at the dial's lowest setting.
+
+**The dials that exist today**
+| Dial | Where | What it bounds | Holds for any shape or count? |
+|---|---|---|---|
+| `resident_tiles` | `connected_config.rs` (`resident`) | tiles decoded in host memory | yes in principle; under tile order it is pinned to `workers` |
+| held activations | `connected_tile_wave_admit.rs` (estimate, 256 MiB bound) | windows and frames kept for a wave | scales with N, window and path length, and with width |
+| device slots | `gpu_queue.rs:19` (4-slot cache) | tile weights on the GPU | fixed at 4, not a setting |
+| `write_behind_tiles` | config | encoded tiles pending write | refused under tile order |
+| `memory_capacity`, trace count and width | config, section 14 | memory per tile | traces scale with width squared |
+
+**What is not a dial today (the gap)**
+- Tile count is compile-time (`TILES` from `RADIUS`, cargo feature `tiles19`; arrays `[T; TILES]`
+  throughout). Shape is the constant `Geometry::candidate()` (128 / 384 / 4), referenced in 21
+  files, and the GPU path engages only for exactly that shape.
+- So a different shape or count is a different binary, and nothing tests that the dials still
+  hold for it.
+
+**Requirement for every future change**
+1. Any shape and tile count the code admits must run at the lowest dial setting; admission
+   computes the bounds from the actual shape and count, never from the candidate constants.
+2. Each dial is a run setting with a logged peak beside it (`peak_resident`,
+   `wave_activation_bytes`, device bytes), so a run proves it stayed inside.
+3. A test for each admitted shape and count: peak resident tiles and held bytes within the dial
+   during training, evaluation and generation.
+4. No feature may need the whole model in memory at once; per-tile state (traces, deep-row
+   gates, caches) is stored and paged with its tile.
+
+**Slice 7, restated.** "wide256" becomes "shape and tile count as run settings": geometry read
+from the run configuration (width, FFN, heads, mesh radius), the GPU path keyed on the run's
+shape, the device cache size a setting with one slot as its minimum, and the dial tests above.
+Scoping first (what the compile-time tile count touches), then design, critique, build in a
+worktree `geometry-dial`.
+
+### 21.1 Scoping result and staged design (architect, read-only, 2026-11-29)
+**Where count and shape are baked in.** `TILES` (`geometry.rs:8-15`, from the `tiles19` feature)
+appears 373 times in 94 files; 124 lines use `[_; TILES]` arrays, the hard ones being serialised
+state (`checkpoint_state.rs:16,35`, `connected_state.rs:32-59`, `connected_restart_config.rs:62`,
+`connected_store.rs:80-81`). `Geometry::candidate()` has 39 references in 25 files;
+`Geometry::validate` accepts only the fixture or candidate shape (`geometry.rs:83-86`), which is
+the main gate. Admission estimates memory for the candidate shape whatever the run's shape is
+(`connected_tile_wave_admit.rs:76`). The device cache is a constant 4 slots (`gpu_queue.rs:19`).
+MXFP4's rotation accepts only length 128 and otherwise falls back silently to no rotation
+(`mxfp4.rs:112-113`, `:174-178`): a silent change in numerics at other widths.
+
+**The real break in the dial.** The held-activation bound grows with the tile count:
+```
+frame    = (16 + h + t)·d + 6m + h·(R + D) + 2·D·d
+position = 2·R·d + 256·d + N·frame
+held     = 4·A·position + [traces]·N·bytes(d) + (N-1)·D·d·4
+```
+(A positions per wave, R rows, N tiles on the path, d width, m FFN, h heads, D deep rows.) A wave
+keeps every tile's forward cache for every position until the backward pass, evaluation copies
+every tile's traces at once (about 59 MiB at 37 tiles of width 256), and the deep-row cache is
+per depth. For a large enough model no setting of the existing dials brings this under the bound.
+**Decision:** a dial for it. `frame_cache: keep | recompute`: under `recompute` a wave keeps only
+each tile's input and history per position (N·d floats) and recomputes that tile's forward in
+the backward pass while the tile is loaded, trading compute for memory; evaluation overlays are
+copied per loaded tile, not all at once. With that, held memory per wave no longer depends on N
+except through vectors of width d.
+
+**Design.** A `geometry` block in the run config (`width, ffn, heads, context, radius`), absent
+meaning today's behaviour. `Geometry::validate` becomes a predicate over admissible shapes:
+heads divide width; head width even (rope); width a multiple of 32 under MXFP4 and MXFP4 refused
+unless width is a multiple of 128 until a general rotation is measured; radius 1 to 4; each
+matrix at most 2^20 entries. Per-tile arrays become validated vectors (JSON checkpoints of 7 and
+19 tiles load unchanged, since arrays and vectors serialise alike); the mesh and sweep path move
+from process singletons into a `Topology` owned by the run; the build-time tile refusal is
+replaced by a config-against-checkpoint check; the GPU path is keyed on the run's shape with
+`device_slots` a setting (minimum 1); admission computes every bound from the run's shape and
+count and names the dial in each refusal.
+
+**Stages** (existing 7- and 19-tile configurations bitwise identical at each):
+1. shape from the run config, count still compiled in (`geometry.rs`, `config.rs`,
+   `core_config.rs`, `core_train.rs`, admission); no wave files.
+2. count at run time: topology, then serialised state, then balance / predictor / restart, then
+   the transient arrays in the wave code last, as a mechanical diff.
+3. GPU keyed on shape; `device_slots`; MXFP4 width rule.
+4. `frame_cache: recompute`, per-tile evaluation overlays, the dial tests over
+   (16,48,2,r1), (16,48,2,r2), (128,384,4,r2), (256,768,8,r2), (128,384,4,r3), and the first runs
+   at a non-candidate shape.
+Risks: the sweep-path search is backtracking without memoisation and is untested beyond radius 2
+(test radius 3 and 4 or replace it with a constructive spiral); the wedge and turn code lives on
+`exp/routing` and must adopt `Topology`; not verified: widths in `shared.rs`, rope table sizes,
+binary payload formats, kernel width assumptions.
+
+### 19.2 Speed branch, second stage: results and review (2026-11-29)
+`exp/gpu-forward` at `a7735a4` (baseline merged at `e414923`), binary
+`work/bins/gpu-forward-943e7ecdef76.exe`. Anchors per second on the real tile-order config with
+three other trainings live: 18.5 (start) -> 24 (batched visits) -> 26 (`sync_tiles: false`) ->
+30 (predictor kernels: observe 45 s -> 25 s) -> 31.8 (`verify_tiles: false`). All bitwise
+identical; residency rule unchanged. Declined as outside the bound: keeping tiles decoded
+between the forward and backward passes.
+Review: APPROVE. Verified bitwise-safe: telemetry, decode, the batched mass gate against the
+per-visit path at g = 0 and 0 < g <= 1, predictor kernels (no fused multiply-add, per-row
+summation order kept, Adam expression unchanged, test pins the old loop). Two points recorded:
+- "Identical to older binaries" holds for runs without deep rows; deep-row runs, their
+  evaluations and probe metrics are comparable only among binaries at or after `64081a2`
+  (the mass-gate change). Each arm's ledger row names its binary.
+- `verify_tiles: false` leaves one path by which a disk bit-flip in a working tile could be
+  trained on, rewritten with a fresh hash and checkpointed as valid. Arms therefore run with
+  verification ON (about 5% slower: decode and hash back to about 20 s and 15 s per 170 s);
+  the switch stays off until checkpoints re-check every tile read without verification since
+  its last write.
+
+## 22. Mixture of weights (owner direction 2026-11-29)
+Owner's statement, made about the dial and geometry work: "this may be a good candidate for
+mixture of weights as well."
+
+**Reading.** So far tiles are combined by passing a state through them one after another
+(mixture in activation space: sweep, walks). A mixture of weights combines them in weight space:
+the tile that runs is `W = sum_i a_i W_i` over a few loaded tiles, with coefficients a_i chosen
+per wave (by the router, by the charges, or fixed), and one forward pass through W.
+
+**Why it fits the dial.**
+- The number of tiles mixed is the number of tiles loaded, so the residency dial becomes a model
+  dial too: at dial k a step uses up to k tiles' weights at once, at dial 1 it is today's single
+  tile. Memory is still set by the dial, never by the model.
+- Credit is exact and local: the gradient for W_i is a_i times the gradient for W, computed once.
+- It is cheaper than a walk of k tiles (one pass, not k), which matters now that speed is part of
+  the language goal.
+- It gives a way to change shape or count without starting over: a new or wider tile can be
+  initialised as a mixture (or a rotation, section 15) of existing ones.
+
+**Why it might work here, from R0.** Weight mixing fails when the things mixed live in different
+coordinate frames. The rotation probe (16.6) found consecutive tiles' outputs 98% explained by
+identity and 99.4% by a rotation, on a shared residual stream: these tiles are close to a common
+frame, which is the favourable case; where they are not, the closed-form rotation of 15.2 is the
+alignment step.
+
+**Cheapest test first (W0, no training).** On existing checkpoints, for each pair of consecutive
+path tiles (A, B): readout loss when the pair is replaced by (i) one pass through the mean of
+their weights, (ii) two passes through the mean, compared with the normal two passes, with
+skipping one, and with a random-pair control (two tiles far apart on the path). If mean weights
+cost little, tiles are linearly connected in weight space and mixing is viable as built; if they
+cost a lot, mixing needs the rotation alignment first. This extends the rotation probe.
+
+**Arms if W0 is favourable** (bench line, tile order): X1 per wave, each path step runs a
+2-tile mixture of the step's tile and its wedge neighbour, coefficients fixed at 1/2;
+X2 coefficients from the router (soft walk); X3 coefficients from the Lambert charges (traffic
+spread in weight space where inversion spreads it in route space). Reference: sweep on the same
+binary. Signals: rubric, anchors per second, loaded tiles at peak.
+Pre-registered failure hypothesis: mixing averages away what distinguishes tiles, so the model
+behaves as fewer, blurrier tiles; tuning arms: sparse coefficients (top-1 plus a small share),
+mixing only FFN weights and keeping attention per tile, rotation-aligned mixing.
+
+### 22.1 Re-scoping: a per-tile capacity setting, and quantization after the candidate (owner, 2026-11-29)
+Owner's statement: mixture of weights "may just mean a per tile capacity indicator as a
+configuration", "more a dial for efficiency than learning shapes", and "may also be the right way
+to approach post training quantization" once there is a candidate that forms sentence-level
+reasoning over a reasonable training horizon at a competitive number of anchors.
+
+**What changes.**
+1. Mixture of weights is not a learning experiment for now. Arms X1-X3 leave the queue. The W0
+   probe stays, because it measures what a capacity setting needs: how much each tile matters and
+   how interchangeable tiles are.
+2. **Per-tile capacity setting.** A run setting with one entry per tile saying how much that tile
+   is given: its numeric precision (FP32, 8-bit, MXFP4, ternary), and later its width or how many
+   tiles' weights it may draw on. It is an efficiency dial alongside the memory dials of section
+   21: it changes cost per tile, not what the model is asked to learn. Uniform by default.
+3. **Quantization is post-training.** The search for a candidate runs in FP32. The 4-bit work is
+   applied afterwards, to the candidate, as mixed precision: each tile gets the cheapest setting
+   that keeps the scores, chosen from per-tile measurements, not one precision for the whole model.
+   The training-time MXFP4 twin after every family (17.3, plan phase 7) is withdrawn.
+
+**The candidate gate** (what "a candidate" means before any quantization starts). An FP32 arm
+that, at a stated anchor count and on a second seed:
+- passes a sentence-level reasoning threshold (18.5 reasoning score, overall and per family),
+- with the judged sentence score agreeing,
+- at a number of anchors and training hours that count as competitive.
+The thresholds are set from the first reasoning-score rows (the two reference runs and the
+bigram floor) and proposed to the owner; until they exist the gate is unnamed numbers and no arm
+is called a candidate.
+
+**Per-tile measurements available to drive the setting** (all read-only probes on a checkpoint):
+depth-curve share (loss drop when the tile is added, 16.7), single-skip cost (16.6), mixability
+with neighbours (W0), and, to be added when quantization starts: loss change when one tile alone
+is quantized to each precision (the existing quantize-audit path works per run; it needs a
+per-tile form). Procedure then: rank tiles by cost of quantizing; quantize greedily from the
+cheapest; stop at the score tolerance; report bits per weight overall and per tile.
+Bounded memory is unaffected: a tile's precision changes its size on disk and when loaded, and
+the residency dial still counts tiles.
+
+### 20.4 Result: seed band and the stories-only arm at the bench line (2026-11-29)
+Rubric rows at 98,304 anchors (old fixed padding; word-level measures only):
+| Run | Bits per byte | Language | Real | Long real | Pairs | No repeats | Register |
+|---|---|---|---|---|---|---|---|
+| s1 sweep, mixed corpus | 3.515 | 29.0 | 32 | 26 | 27 | 55 | 6 |
+| T1 tile order, mixed, seed 7 | 3.572 | 18.8 | 29 | 20 | 23 | 22 | 0 |
+| T1n tile order, mixed, seed 8 | 3.593 | 20.6 | 18 | 14 | 19 | 53 | 0 |
+| I1 tile order, stories only | 2.516 (story text) | 71.8 | 62 | 48 | 49 | 100 | 100 |
+- **Seed band.** Bits per byte: 0.043 / 0.001 / 0.021 at 32k / 65k / 98k. Language score: 18.8
+  against 20.6 overall, but single measures move by 10 to 30 points between seeds (real words 29
+  against 18; repeats 22 against 53) with ten samples each. Until samples per run are raised,
+  only differences of about 10 points in the overall score, or consistent across all measures,
+  are callable.
+- **Stories only** is outside that band on every measure. Raw: 74% of words real (mixed runs
+  49-57%), 48% of long words real (17-28%), 34% of word pairs seen (15-20%), no repeat runs.
+  On the story prompt alone, to remove the register measure and the article prompt: placed
+  mean of the four word measures 61.8 for I1 against 24.0, 29.8 and 34.8 for the three mixed runs.
+- **What this does and does not show.** The mixed corpus is costing most of the measurable
+  language at this anchor count. Two things are confounded in I1: it saw about three times as
+  much story text (98 KB against about 30 KB), and its task is a single register. I1's bits per
+  byte is on story text and is not comparable with the mixed runs. The vocabulary and pair
+  references were fitted on the mixed corpus, which contains stories, so they are fair to both.
+- **Ledger F8 (mixed corpus at the bench line).** Measured: above. Hypothesis: three quarters of
+  the bytes are articles whose markup is the cheapest thing to predict, stories arrive in
+  half-kilobyte pieces behind unrelated articles, and each register gets too little exposure in
+  98 KB. What could change it: one register at a time; context that stops at document
+  boundaries; more anchors. Tuning arms: I2 (window stops at END), I3 (long single-register
+  runs), I4 (reuse against fresh data), and an equal-exposure control (stories only, stopped at
+  the anchor count where it has seen 30 KB: its 32,768 checkpoint) scored with the rubric.
+
+### 20.5 Decision: the candidate search runs on stories only (owner, 2026-11-29)
+Approved by the owner after 20.4. Every architecture arm now trains on `work/corpora/tinystories`
+(21 MB of stories; a bench-line run reads its first 98 KB) to the same bench line. The mixed
+corpus returns once an arm passes the sentence-level reasoning gate (22.1), as its own
+experiment (ledger F8 arms I2-I4).
+- **Reference:** I1, `honey-i1-stories-only-fp32-s7-20261129`: tile-order sweep, N = 32, record
+  memory on; 3.198 / 2.770 / 2.516 bits per byte at 32k / 65k / 98k; language 71.8.
+- **Requeued on stories** (names `honey-st-*`): seed-8 copy of I1 (noise band on stories), D0 / Dd
+  / De, rate scaling off, M0 / M1 / M3, L1 / L2 / L4 / L5, N = 128 x K = 8. Non-routing arms use
+  the merged-baseline binary `work/bins/main-45f58e706f3a.exe`; routing arms use
+  `work/bins/routing-2055786e3796.exe` until that branch is merged.
+- **Mixed-corpus arms stopped** when the decision was made: Dd, De and L1 on the mixed corpus
+  (16,992, about 15,000 and about 2,000 anchors). Completed on the mixed corpus and kept as
+  records: sweep, T1, T1n, D0 (3.563 at the bench line with the memory input off, against T1's
+  3.572 and T1n's 3.593: record memory makes no measurable difference).
+- Bits per byte from mixed and stories-only runs are never compared with each other.
+
+### 20.6 Equal-exposure check on the stories-only run (2026-11-29)
+I1 scored at its 32,768-anchor checkpoint, where it had seen about as much story text (33 KB) as
+a mixed-corpus run has by the bench line (about 30 KB). Story prompt only, four word measures:
+| Run | Story text seen | Placed mean | Real words | Long real | Word pairs |
+|---|---|---|---|---|---|
+| Mixed runs at 98,304 (sweep, T1, T1n) | about 30 KB | 24.0 / 29.8 / 34.8 | 54% / 58% / 47% | 24% / 25% / 14% | 15% / 19% / 13% |
+| I1 at 32,768 | 33 KB | 40.8 | 59% | 15% | 16% |
+| I1 at 98,304 | 98 KB | 61.8 | 70% | 45% | 33% |
+At equal story exposure the stories-only run is at the top of the mixed runs' range, not far
+above it: its lead there is mostly the absence of repeat runs, and its long-word and word-pair
+rates are no better. Most of I1's advantage at the bench line therefore comes from seeing three
+times as much story text for the same anchors, and a smaller part from not sharing the model with
+article text. Both point the same way for the candidate search: anchors spent on one register
+buy language faster. Five samples per cell; treat single measures as within noise.
+
+### 22.2 W0 result: tiles are close to interchangeable in weight space (2026-11-29)
+`exp/weight-mix` at `3912aba`, `probe-rotation --mixes`, 512 report positions, mixed-corpus
+checkpoints (sweep at 106,496; T1 at 114,688, its 98,304 checkpoint having been pruned).
+Mean readout loss in nats, change against the unreplaced path:
+| Replacement | Sweep (1.9577) | T1 (1.8358) |
+|---|---|---|
+| skip one tile | +0.009 | +0.006 |
+| pair replaced by ONE pass through the mean of the two tiles | +0.024 | +0.019 |
+| pair replaced by two passes through the mean | +0.020 | +0.013 |
+| both steps keep their place, each using the mean tile | +0.020 | +0.013 |
+| both steps use tile A / tile B | +0.019 / +0.016 | +0.015 / +0.015 |
+| far pair (9 steps apart), both use their mean | +0.018 | +0.009 |
+- Using the average of two tiles costs the same as using either tile twice, about 0.02 nats, and
+  a pair nine steps apart averages as well as neighbours. Tiles are linearly connected in weight
+  space and nearly interchangeable.
+- The first path steps are the least interchangeable (T1 steps 1-3: +0.035 to +0.079; sweep
+  steps 1, 13, 17: +0.036 to +0.040); the late steps on T1 improve slightly when averaged
+  (steps 14-16: -0.005 to -0.012).
+- Reading for the capacity setting: at this stage tiles carry heavily shared function, so
+  per-tile precision can probably be lowered a long way, and late tiles first. Reading for the
+  thesis: the fixed sweep has not made tiles different from one another; each is one more step
+  of the same refinement. That is the condition the routing arms (distinct work per tile) and
+  deep rows (information no other tile supplies) are meant to change, and this probe is how to
+  see whether they do. Rerun it on stories-only checkpoints of the sweep reference and of each
+  routing and depth arm.
+- Not shown: anything about training with mixed weights. Checkpoints are from the mixed corpus.

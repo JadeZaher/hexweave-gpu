@@ -4,6 +4,7 @@ use super::core_config::{Config, Data};
 use super::core_corpus::Corpus;
 use super::data_contracts::Split;
 use super::decoding::{story_opening, Decoder};
+#[cfg(test)]
 use super::geometry::Geometry;
 use super::{core_checkpoint, generation, tuning};
 use anyhow::{ensure, Result};
@@ -48,15 +49,15 @@ pub(super) fn complete_options(
         !prompt.is_empty() && (1..=1023).contains(&limit),
         "prompt and byte limit must be nonempty and bounded"
     );
+    // The longest context any geometry admits bounds the prompt before the config is read.
+    let fits = |context: usize| prompt.len().checked_add(1).is_some_and(|n| n <= context);
     ensure!(
-        prompt
-            .len()
-            .checked_add(1)
-            .is_some_and(|n| n <= Geometry::candidate().context),
+        fits(super::geometry::MAX_CONTEXT),
         "prompt exceeds model context"
     );
     let config: Config = serde_json::from_slice(&std::fs::read(config_path)?)?;
     config.validate()?;
+    ensure!(fits(config.geometry().context), "prompt exceeds model context");
     if config.connected.is_some() {
         let decode = super::connected_decode::Options { decoder, ..decode };
         return super::connected_completion::complete(&config, checkpoint, prompt, limit, decode);
@@ -76,7 +77,7 @@ pub(super) fn complete_options(
     let identity = config.identity()?;
     tuning::install(config.knobs());
     let path = config.out.join("checkpoints").join(checkpoint);
-    let (state, mut store) = core_checkpoint::load(&path, Geometry::candidate(), &identity)?;
+    let (state, mut store) = core_checkpoint::load(&path, config.geometry(), &identity)?;
     ensure!(
         state.cursor.data.schema == "byte-corpus-v1"
             && &state.cursor.data.manifest_sha256 == manifest

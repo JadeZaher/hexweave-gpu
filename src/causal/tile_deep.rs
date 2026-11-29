@@ -5,19 +5,21 @@ use super::{Cache, Forward, Tile, TileGradients};
 use anyhow::Result;
 
 impl Tile {
-    /// `forward_cached` attending `deep` rows (newest first) after the window rows.
+    /// `forward_cached` attending `deep` rows (newest first) after the window rows, their
+    /// softmax weights scaled by the mass `gate` (exactly `forward_cached` at gate 0).
     pub(in crate::causal) fn forward_deep(
         &self,
         input: &[f32],
         memory: &[f32],
-        deep: Vec<f32>,
+        (deep, gate): (Vec<f32>, f32),
         history: &[f32],
     ) -> Result<(Forward, Cache)> {
-        let cache = self.cache(input, memory, deep, history)?;
+        let cache = self.cache(input, memory, (deep, gate), history)?;
         Ok((Self::visit(&cache), cache))
     }
 
-    /// `backward_with_cache` that also adds the deep rows' adjoints into `deep_adjoint`.
+    /// `backward_with_cache` that also adds the deep rows' adjoints into `deep_adjoint` and the
+    /// mass gate's gradient into `gate_gradient`.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::causal) fn backward_deep(
         &self,
@@ -26,10 +28,14 @@ impl Tile {
         history: &[f32],
         upstream: &[f32],
         prefix_adjoint: Option<&mut [f32]>,
-        deep_adjoint: &mut [f32],
+        (deep_adjoint, gate_gradient): (&mut [f32], &mut f64),
         gradients: Option<&mut TileGradients>,
     ) -> Result<(Vec<f32>, Vec<f32>)> {
-        let sinks = (prefix_adjoint, Some(deep_adjoint));
+        let sink = super::super::attention_reverse::DeepSink {
+            rows: deep_adjoint,
+            gate: gate_gradient,
+        };
+        let sinks = (prefix_adjoint, Some(sink));
         self.backward_rows(cache, memory, history, upstream, sinks, gradients, None)
     }
 
@@ -43,6 +49,9 @@ impl Tile {
         let probabilities = &cache.attention.probabilities;
         let heads = self.geometry.heads;
         let length = probabilities.len() / heads.max(1);
+        if length == shallow {
+            return 0.0;
+        }
         let deep: f64 = (0..heads)
             .flat_map(|head| &probabilities[head * length + shallow..(head + 1) * length])
             .map(|p| f64::from(*p))

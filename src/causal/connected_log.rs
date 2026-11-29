@@ -102,6 +102,7 @@ impl Log {
         }
         add_scale(&mut line, state, &self.previous, interval_anchors);
         add_waves(&mut line, state, &self.previous);
+        add_shape(&mut line, state);
         if let Some(prior) = self.readout_prior.take() {
             line["readout_prior"] = json!(prior);
         }
@@ -130,6 +131,13 @@ pub(super) fn trust(state: &State) -> Vec<f64> {
     (0..TILES).map(|tile| state.predictor.trust(tile)).collect()
 }
 
+/// Adds the run's tile shape and compute path: only the candidate shape may use the GPU (CONNECTED.md §Geometry settings).
+pub(super) fn add_shape(value: &mut Value, state: &State) {
+    let eligible = state.geometry == super::super::geometry::Geometry::candidate();
+    value["geometry"] = json!(state.geometry);
+    value["compute_path"] = json!(if eligible { "gpu_eligible" } else { "host" });
+}
+
 /// Adds `anchor_batch` and, above 1, waves and mean tiles stepped per wave since `previous`.
 pub(super) fn add_waves(value: &mut Value, state: &State, previous: &Counters) {
     value["anchor_batch"] = json!(state.options.anchor_batch);
@@ -143,6 +151,9 @@ pub(super) fn add_waves(value: &mut Value, state: &State, previous: &Counters) {
         let tiles = (now.tiles_stepped - old.tiles_stepped) as f64;
         value["tiles_per_wave"] = json!(average(tiles, waves));
         value["phase_seconds"] = crate::causal::connected_phase_clock::report();
+        value["tile_seconds"] = crate::causal::connected_phase_clock::tile_report();
+        value["tile_passes"] = crate::causal::connected_phase_clock::pass_report();
+        value["wait_seconds"] = crate::causal::connected_wait_clock::report();
     }
     if !state.options.wave_order.is_position() {
         value["wave_order"] = json!(state.options.wave_order);

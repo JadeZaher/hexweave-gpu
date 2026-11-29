@@ -3,12 +3,13 @@
 
 use super::super::super::connected_anchor::{Frame, Trace};
 use super::super::super::connected_deep::{Batch, Gate};
+use super::super::super::connected_phase_clock as clock;
 use super::super::super::connected_signal::{Kind, Record};
-use super::super::super::connected_walk::{self as walk, Steering, Walker, Window};
+use super::super::super::connected_walk::{self as walk, Window};
 use super::super::super::geometry::TILES;
 use super::super::super::norm;
 use super::super::super::store_api::TileStore;
-use super::super::super::connected_state::State;
+use super::super::super::tile::{Reverse, Tile, Visit};
 use super::Replay;
 use anyhow::{ensure, Result};
 
@@ -23,11 +24,26 @@ impl Replay<'_> {
         self.store
     }
 
+    /// Test view of what scoring published: the scratch record memory
+    /// and every tile's overlay traces (trace memory), as exact debug text.
+    #[cfg(test)]
+    pub fn published(&self) -> Result<String> {
+        let traces = self.overlay.as_ref().map(|overlay| {
+            (0..TILES)
+                .map(|tile| format!("{:?}", overlay.traces(tile)))
+                .collect::<String>()
+        });
+        Ok(format!("{:?}{traces:?}", self.state.memory))
+    }
+
     /// Scores `(window bytes, target, key)` positions as one batch: every forward reads the
     /// scratch memory as it stands at batch start, then each position is observed in order.
     pub fn score_batch(&mut self, items: &[(Vec<u8>, u8, u64)]) -> Result<Vec<f32>> {
         // Walk runs: one route per stream block (key div anchor_batch), so a batch splits there.
-        let Some(block) = self.walk.as_ref().map(|_| u64::from(self.state.options.anchor_batch))
+        let Some(block) = self
+            .walk
+            .as_ref()
+            .map(|_| u64::from(self.state.options.anchor_batch))
         else {
             return self.score_run(items);
         };
@@ -60,12 +76,24 @@ impl Replay<'_> {
             .iter()
             .map(|task| task.input_correction.clone())
             .collect();
+        let batch_visits = self.state.options.batch_visits;
         let mut corrections: Vec<Vec<Vec<f32>>> =
             items.iter().map(|_| Vec::with_capacity(TILES)).collect();
         // Every position of the batch took the same route.
         let route: Vec<usize> = traces[0].frames.iter().map(|frame| frame.tile).collect();
         for (depth, &tile_id) in route.iter().enumerate().rev() {
             self.store.read(tile_id, |tile| {
+                let batched = tile.batched(batch_visits);
+                clock::count_pass(clock::EVAL_BACKWARD, batched);
+                if batched {
+                    return observe_batch(
+                        tile,
+                        depth,
+                        (&traces, &prefixes),
+                        &mut upstreams,
+                        &mut corrections,
+                    );
+                }
                 let jobs = traces.iter().zip(&prefixes).zip(&mut upstreams);
                 for (((trace, prefix), upstream), corrected) in jobs.zip(&mut corrections) {
                     let frame = &trace.frames[depth];
@@ -103,8 +131,8 @@ impl Replay<'_> {
         Ok(tasks.iter().map(|task| task.loss).collect())
     }
 
-    /// Pass along the route (sweep path or argmax walk): each tile read once and run for every prefix of consecutive
-    /// `keys`; under deep rows each tile below the first also reads the replay's own deep-row
+    /// Pass along the route (sweep path or argmax walk): each tile read once and run for every
+    /// prefix of consecutive `keys`; under deep rows each tile below the first also reads the replay's own deep-row
     /// cache and this batch's earlier outputs, and the batch is pushed into that cache.
     pub(super) fn forward_batch(
         &mut self,
@@ -121,7 +149,7 @@ impl Replay<'_> {
         let revisions = std::array::from_fn(|id| self.store.slots[id].meta.revision);
         let shared_revision = state.shared_latent.as_ref().map_or(0, |value| value.step);
         let versions = self.store.versions()?;
-        let geometry = state.geometry;
+        let (geometry, batch_visits) = (state.geometry, state.options.batch_visits);
         let mut inputs: Vec<Vec<f32>> = prefixes
             .iter()
             .map(|p| p.initial(geometry).to_vec())
@@ -130,7 +158,7 @@ impl Replay<'_> {
         // Walk runs: the block's route, decided once (argmax, checkpointed charges never
         // updated) from the previous block's inputs, which this batch's inputs then extend.
         let mut window = self.walk.take();
-        let mut walker = block_walker(state, window.as_mut(), keys)?;
+        let mut walker = walk::block_walker(state, window.as_mut(), keys)?;
         for depth in 0..TILES {
             let tile_id = walker.current();
             let previous: Vec<&[f32]> = match (depth, rows) {
@@ -158,20 +186,33 @@ impl Replay<'_> {
                 let zero = Gate::new(geometry.width);
                 let gate = tile.deep.as_deref().unwrap_or(&zero);
                 let jobs = prefixes.iter().zip(&inputs).zip(&histories).enumerate();
-                let visits = jobs
-                    .map(|(index, ((prefix, input), history))| match rows {
+                let batched = tile.batched(batch_visits);
+                clock::count_pass(clock::EVAL_FORWARD, batched);
+                let visits = if batched {
+                    let visits = jobs.map(|(index, ((prefix, input), history))| Visit {
+                        input,
+                        memory: &prefix.memory,
+                        deep: match rows {
+                            Some((batch, held)) if depth > 0 => {
+                                batch.rows(held, &previous, (index, depth), gate)
+                            }
+                            _ => (Vec::new(), 0.0),
+                        },
+                        history,
+                    });
+                    tile.forward_batch(visits.collect())?
+                } else {
+                    jobs.map(|(index, ((prefix, input), history))| match rows {
                         Some((batch, held)) if depth > 0 && !batch.sources[index].is_empty() => {
                             let deep = batch.rows(held, &previous, (index, depth), gate);
                             tile.forward_deep(input, &prefix.memory, deep, history)
                         }
                         _ => tile.forward_cached(input, &prefix.memory, history),
                     })
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?
+                };
                 if let Some(window) = window.as_mut() {
-                    for ((visit, _), history) in visits.iter().zip(&histories) {
-                        let parts = [&visit.output[..], &visit.heads, &visit.latent, &history[..]];
-                        window.observe(geometry, depth, parts)?;
-                    }
+                    window.observe_visits(geometry, depth, (&visits, &histories))?;
                 }
                 let action = walker.advance(tile)?;
                 Ok((visits, action))
@@ -211,7 +252,7 @@ impl Replay<'_> {
             window.route.get_or_insert((route.tiles, route.actions));
             self.walk = Some(window);
         }
-        Ok(frames
+        let traces: Vec<Trace> = frames
             .into_iter()
             .zip(inputs)
             .map(|(frames, output)| Trace {
@@ -220,7 +261,16 @@ impl Replay<'_> {
                 versions,
                 read: None,
             })
-            .collect())
+            .collect();
+        super::super::super::connected_tile_wave::observe_frozen(
+            (&traces, prefixes),
+            (
+                self.overlay.is_some(),
+                self.deep.as_ref().map_or(0, |cache| cache.bytes()),
+            ),
+            self.state.geometry,
+        );
+        Ok(traces)
     }
 
     /// Test hook: start this replay's block window from `window` (a training window).
@@ -255,23 +305,34 @@ impl Replay<'_> {
     }
 }
 
-/// The batch's route builder: the sweep path, the block's already decided route, or a new
-/// argmax walk from the previous block's inputs; enters the keys' block (one per batch).
-fn block_walker(state: &State, window: Option<&mut Window>, keys: &[u64]) -> Result<Walker> {
-    let Some(window) = window else {
-        return Ok(Walker::new(None, None));
-    };
-    let length = u64::from(state.options.anchor_batch);
-    let block = keys.first().map_or(0, |key| key / length);
-    ensure!(
-        keys.iter().all(|key| key / length == block),
-        "walk evaluation batch spans two blocks"
-    );
-    window.begin(block);
-    if let Some(route) = &window.route {
-        return Ok(Walker::fixed(route.clone()));
+/// One tile's observe backward for the whole batch (no parameter sink), per-position
+/// corrections first in order, as the per-visit loop records them.
+fn observe_batch(
+    tile: &Tile,
+    depth: usize,
+    (traces, prefixes): (&[Trace], &[super::Prefix]),
+    upstreams: &mut [Vec<f32>],
+    corrections: &mut [Vec<Vec<f32>>],
+) -> Result<()> {
+    for ((trace, upstream), corrected) in traces.iter().zip(upstreams.iter()).zip(corrections) {
+        ensure!(
+            tile.version == trace.frames[depth].version,
+            "stale connected anchor frame"
+        );
+        corrected.push(norm::unit_clip(upstream)?);
     }
-    let steering = Steering::of(&state.options, state.walk.as_ref())
-        .ok_or_else(|| anyhow::anyhow!("walk evaluation without charges"))?;
-    Ok(Walker::deciding(steering, None, window, state.geometry))
+    let jobs = (traces.iter().zip(prefixes).zip(upstreams.iter()))
+        .map(|((trace, prefix), upstream)| Reverse {
+            cache: &trace.frames[depth].cache,
+            memory: &prefix.memory,
+            upstream,
+            prefix: None,
+            deep: None,
+        })
+        .collect();
+    let results = tile.backward_batch(jobs, None)?;
+    for (upstream, (result, _)) in upstreams.iter_mut().zip(results) {
+        *upstream = result;
+    }
+    Ok(())
 }

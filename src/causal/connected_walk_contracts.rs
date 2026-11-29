@@ -28,7 +28,7 @@ use std::path::Path;
 const V: u32 = 4;
 
 /// FP32 tile-order walk waves of 8 with the given switches (memory history on).
-fn options(inversion: bool, turn: bool) -> Result<Options> {
+pub(super) fn options(inversion: bool, turn: bool) -> Result<Options> {
     Ok(serde_json::from_value(json!({
         "precision":"fp32","lanes":2,"workers":2,"credit_mode":"anchor_exact",
         "route_training":"walk","walk_visits":V,"route_inversion":inversion,"route_turn":turn,
@@ -37,7 +37,7 @@ fn options(inversion: bool, turn: bool) -> Result<Options> {
     }))?)
 }
 
-fn knobs() -> tuning::Scoped {
+pub(super) fn knobs() -> tuning::Scoped {
     tuning::scoped(Knobs {
         connected: true,
         connected_fp32: true,
@@ -45,7 +45,7 @@ fn knobs() -> tuning::Scoped {
     })
 }
 
-fn text_corpus(root: &Path) -> Result<Corpus> {
+pub(super) fn text_corpus(root: &Path) -> Result<Corpus> {
     let text: Vec<u8> = b"the cat sat on the mat. a dog ran by; "
         .iter()
         .cycle()
@@ -56,7 +56,7 @@ fn text_corpus(root: &Path) -> Result<Corpus> {
 }
 
 /// A fresh state and capped store over `corpus` under `options`.
-fn arm(root: &Path, corpus: &Corpus, options: Options) -> Result<(State, Store)> {
+pub(super) fn arm(root: &Path, corpus: &Corpus, options: Options) -> Result<(State, Store)> {
     let state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
     let mut store = Store::new_precision(
         &root.join("tiles"),
@@ -70,7 +70,11 @@ fn arm(root: &Path, corpus: &Corpus, options: Options) -> Result<(State, Store)>
 }
 
 /// One wave; returns its loss and each tile's version increase.
-fn wave(state: &mut State, store: &mut Store, corpus: &Corpus) -> Result<(f32, Vec<u64>)> {
+pub(super) fn wave(
+    state: &mut State,
+    store: &mut Store,
+    corpus: &Corpus,
+) -> Result<(f32, Vec<u64>)> {
     let before = store.versions()?;
     let options = state.options;
     let loss = unit_in(

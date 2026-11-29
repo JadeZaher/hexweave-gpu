@@ -19,8 +19,23 @@ fixed memory bound. Publication is secondary.
    moving and which have settled, not from fixed schedules.
 5. MXFP4: 4-bit weights are part of the design; every result has an FP32 twin until
    parity is shown on more than one seed.
+   Sequencing (owner, 2026-11-29): the search for a candidate runs in FP32. Quantization is
+   applied after training, to the first candidate that forms sentence-level reasoning over a
+   reasonable training horizon at a competitive number of anchors, using a per-tile capacity
+   setting (`docs/HONEY-GROUPS.md` 22.1). Training-time 4-bit twins are not required before then.
 6. Memory bound: four CPU threads, 1 GiB device reserve, 12 GiB owned-tree RSS
-   ceiling (`AGENTS.md`).
+   ceiling (`AGENTS.md`). The bound is part of the goal: performance gains are made inside it
+   (bounded tile residency, one tile's weights on the device, bounded held activations);
+   relaxing it to go faster is out of scope (owner, 2026-11-29).
+   What is fixed is the dial, not the model: tile shape (width, FFN, heads) and tile count may
+   change freely as long as a memory dial always exists and is honoured, so that memory in use
+   is set by the dial and never by the size of the model (owner, 2026-11-29).
+
+## Data (owner, 2026-11-29)
+The candidate search trains on the stories-only corpus (`work/corpora/tinystories`). The mixed
+stories-and-encyclopedia corpus returns after a candidate passes the sentence-level reasoning
+gate, as an experiment in its own right. Milestone figures below were measured on the mixed
+corpus and are not comparable with stories-only runs.
 
 ## Milestones (best held-out bits per byte, same corpus)
 | Milestone | Target | State |

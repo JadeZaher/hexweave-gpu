@@ -20,7 +20,11 @@ pub(super) use route::{Mean, Move, Walker, WaveRoute};
 
 #[path = "connected_walk_window.rs"]
 mod window;
-pub(super) use window::Window;
+pub(super) use window::{block_walker, Window};
+
+#[path = "connected_walk_step.rs"]
+mod step;
+pub(super) use step::{route_step, RouteStep};
 
 #[path = "connected_walk_telemetry.rs"]
 mod telemetry;
@@ -257,3 +261,7 @@ pub(super) fn settle(state: &mut State, route: &WaveRoute, loss: f64) -> Result<
 #[cfg(test)]
 #[path = "connected_walk_contracts.rs"]
 mod contracts;
+
+#[cfg(test)]
+#[path = "connected_walk_batch_contracts.rs"]
+mod batch_contracts;
