@@ -57,6 +57,65 @@ fn forced_nats_equal_the_evaluation_scorer_in_every_memory_and_wave_order() -> R
     Ok(())
 }
 
+/// Items of unequal context and continuation lengths, so units differ and some span several batches.
+fn varied_items() -> Vec<Item> {
+    let item = |id: &str, context: &str, good: &str, bad: &str| Item {
+        id: id.into(),
+        family: "mixed".into(),
+        register: String::new(),
+        context: context.into(),
+        good: good.into(),
+        bad: bad.into(),
+    };
+    vec![
+        item("a", "Hi", " ab", " cd"),
+        item("b", "a dog", " ran by the mat", " the by mat ran"),
+        item("c", "the", " cat sat.", " on"),
+        item("d", "x", " abcdefghijk", " kjihgfedcba"),
+    ]
+}
+
+#[test]
+fn fleet_scoring_equals_one_continuation_at_a_time_bit_for_bit() -> Result<()> {
+    let _guard = tuning::scoped(tuning::Knobs::core(0.003, 7));
+    let fp32 = |extra: Value| -> Result<Options> {
+        let mut base = json!({"precision":"fp32","lanes":2,"workers":2,"credit_mode":"anchor_exact",
+            "route_training":"sweep","wave_order":"tile","anchor_batch":4,"memory_lag":4});
+        base.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        Ok(serde_json::from_value(base)?)
+    };
+    let walk = json!({"route_training":"walk","walk_visits":4,"route_horizon":2,"route_kappa":1.5,
+        "prefix_conv":true,"rope":true,"log_spans":true});
+    let deep = json!({"deep_rows":4,"history":false,"prefix_conv":true,"rope":true,"log_spans":true});
+    let cases = [
+        ("position order keeps the exact path", fixture()?),
+        ("tile order, records", fixture_with(fp32(json!({}))?)?),
+        ("tile order, trace memory", fixture_with(fp32(json!({"memory_kind":"trace"}))?)?),
+        ("tile order, walk route", fixture_with(fp32(walk)?)?),
+        ("tile order, deep rows", fixture_with(fp32(deep)?)?),
+    ];
+    let items = varied_items();
+    for preamble in [None, Some(b"abc defg".as_slice())] {
+        for (label, case) in &cases {
+            let run = |mode| score_with(&case.config, &case.name, &items, (Geometry::fixture(), mode), preamble);
+            let exact = run(Mode::Exact)?;
+            // One lane per pass (the bound admits a single continuation) and every lane at once.
+            let (single, all) = (run(Mode::Fleet(1))?, run(Mode::Fleet(u64::MAX))?);
+            assert_eq!(single["items"], exact["items"], "{label}: one lane per pass");
+            assert_eq!(all["items"], exact["items"], "{label}: all lanes in one wave");
+            let (reads, shared) = (&single["batching"]["tile_reads"], &all["batching"]["tile_reads"]);
+            if label.starts_with("position") {
+                assert_eq!(all["batching"]["mode"], "exact", "{label}");
+            } else {
+                assert_eq!(all["batching"]["lanes_peak"], 2 * items.len(), "{label}");
+                assert_eq!(single["batching"]["lanes_peak"], 1, "{label}");
+                assert!(shared.as_u64() < reads.as_u64(), "{label}: shared passes read fewer tiles");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn scoring_is_read_only_repeatable_and_tallies_families() -> Result<()> {
     let _guard = tuning::scoped(tuning::Knobs::core(0.003, 7));

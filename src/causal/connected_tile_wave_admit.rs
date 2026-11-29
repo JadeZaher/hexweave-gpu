@@ -17,7 +17,7 @@ pub(in crate::causal) const MAX_TILE_ANCHOR_BATCH: u32 = 512;
 const MAX_ROUTES: usize = 7;
 
 /// Admission bound on the estimated activations one tile-order wave holds.
-const MAX_WAVE_ACTIVATION_BYTES: u64 = 256 << 20;
+pub(in crate::causal) const MAX_WAVE_ACTIVATION_BYTES: u64 = 256 << 20;
 
 /// How an anchor wave walks its positions and tiles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +99,17 @@ pub(in crate::causal) fn estimate_bytes(
     geometry: Geometry,
     window: usize,
 ) -> u64 {
+    fleet_bytes(options, geometry, window, (options.anchor_batch as usize, 1))
+}
+
+/// `estimate_bytes` for `positions` in flight at once across `replays` frozen replays (the score
+/// fleet): per-position terms scale with positions, the overlay and deep cache with replays.
+pub(in crate::causal) fn fleet_bytes(
+    options: &Options,
+    geometry: Geometry,
+    window: usize,
+    (positions, replays): (usize, usize),
+) -> u64 {
     // Landmark spans have no closed-form row count; the window bounds them.
     let rows = if options.log_spans {
         super::super::connected_landmark::log_spans(window).len()
@@ -132,8 +143,8 @@ pub(in crate::causal) fn estimate_bytes(
     };
     // The rolling deep-row cache (CONNECTED.md §Deep rows).
     let cache = (TILES - 1) * deep * width * 4;
-    let wave = u64::from(options.anchor_batch) * position as u64 * 4;
-    wave + (overlay + cache + scratch_bytes(geometry)) as u64
+    let wave = positions as u64 * position as u64 * 4;
+    wave + (replays * (overlay + cache) + scratch_bytes(geometry)) as u64
 }
 
 /// Tile-sized f32 sets the estimate allows at once, an upper bound the dial tests check against the
@@ -242,6 +253,28 @@ pub(in crate::causal) fn observe_frozen<'a>(
         0
     };
     observe_activation(held + overlay + deep_cache);
+}
+
+/// Records what one fleet pass holds at its backward start: every unit's prefixes, frames and
+/// readout gradients, plus each replay's overlay and deep-row cache (`replays`, `deep_cache`).
+pub(in crate::causal) fn observe_fleet<'a>(
+    units: impl Iterator<Item = (&'a [super::Trace], &'a [Prefix], &'a [super::Task])>,
+    (replays, deep_cache): (usize, usize),
+    geometry: Geometry,
+    overlay: bool,
+) -> usize {
+    let float = std::mem::size_of::<f32>();
+    let mut held = deep_cache + small_scratch_bytes(geometry);
+    for (traces, prefixes, tasks) in units {
+        held += traces.iter().map(trace_bytes).sum::<usize>()
+            + prefixes.iter().map(prefix_bytes).sum::<usize>()
+            + tasks.iter().map(|t| t.embedding_gradient.len() * float).sum::<usize>();
+    }
+    if overlay {
+        held += replays * TILES * super::super::connected_trace::bytes(geometry.width);
+    }
+    observe_activation(held);
+    held
 }
 
 /// Test hook: clears this thread's measured peak so each phase of a flow is read on its own.

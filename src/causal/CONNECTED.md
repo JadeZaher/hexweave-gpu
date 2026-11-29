@@ -1411,6 +1411,25 @@ after `context` (sum over the continuation bytes of -log2 p(byte | everything be
   evaluation does (`probe::score_with`), so memory reads see earlier batches only; records and
   trace memory, with and without deep rows, take the same path as evaluation. The test ties the
   per-byte sum to `probe::score` (`nll_sum`), the held-out evaluation scorer, on the same bytes.
+- Fleet scoring (tile-order runs; `connected_eval_fleet*.rs`): continuations of different items
+  are independent, so many go through each tile pass together. Each continuation keeps its own
+  `Lane` (scratch state, trace overlay, deep-row cache, walk window: what a `Replay` holds
+  besides the store) and its own units (the `anchor_batch` chunks of `positions.chunks`, split
+  at block boundaries under walk routes). A pass takes the next unit of every active lane and
+  runs forward then backward tile by tile, one tile read per distinct route tile and depth
+  (a sweep route puts every unit on one tile; walk routes group by tile). Each unit does what
+  `Replay::forward_batch`/`score_run` do: memory reads see the lane at unit start, records or
+  overlay writes follow in position order, and nothing crosses lanes, so bits equal the
+  one-continuation path (`HEXWEAVE_SCORE_EXACT=1` runs that path; the contract test compares
+  both for position, tile, trace, walk and deep-row runs). Good and bad continuations are
+  separate lanes: their first unit mixes the shared context positions with continuation bytes
+  in one batch, so no exact sharing of the context warm-up exists; the shared context is
+  recomputed. Position-order runs have no tile-major pass and keep the exact path.
+  Residency is unchanged (one tile leased at a time). The lanes of a wave are admitted while
+  `fleet_bytes` (the run-admission estimate with positions and replays as arguments, equal to
+  `estimate_bytes` for one batch) stays within `MAX_WAVE_ACTIVATION_BYTES`; each pass logs the
+  measured held bytes (`batching.peak_activation_bytes`, counted at backward start like the
+  wave peak, plus the readout gradients) next to `bound_bytes`.
 - Preamble: `--preamble-file <path>` replaces the fixed passage. The window is then the newest
   `data.window` bytes of preamble + context (the trainer's window rule), with no held-out text
   at all; a preamble shorter than the window is not padded. Bytes are raw, so a preamble can

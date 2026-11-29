@@ -26,7 +26,8 @@ mod admit;
 pub(super) use admit::estimate_bytes;
 use admit::rate_scale;
 pub(super) use admit::{
-    max_batch, observe_activation, observe_frozen, peak_activation, validate, validate_run, WaveOrder,
+    fleet_bytes, max_batch, observe_activation, observe_fleet, observe_frozen, peak_activation,
+    validate, validate_run, WaveOrder, MAX_WAVE_ACTIVATION_BYTES,
 };
 #[cfg(test)]
 pub(super) use admit::reset_peak_activation;

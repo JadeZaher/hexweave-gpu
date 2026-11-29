@@ -10,6 +10,7 @@ use super::{Read, Traces};
 use anyhow::{ensure, Result};
 
 /// Every tile's traces as copied from the store when the replay began.
+#[derive(Clone)]
 pub(in crate::causal) struct Overlay {
     tiles: Vec<Traces>,
     /// `anchor_batch` (the half-life unit) and whether credit traces are written.
