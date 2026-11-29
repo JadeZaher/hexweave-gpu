@@ -1246,3 +1246,31 @@ counts are estimates until the finer clock (H0) confirms them.
 H1 comes first: it can stay bitwise identical to today's results, needs no new kernel, and
 removes the two largest avoidable costs. Device memory under G3: one tile's weights and gradient
 sum (about 2.3 MB), the wave's windows and one tile's caches; never a second tile's weights.
+
+### 18.5 Sentence-level scores (owner direction 2026-11-29)
+The five word-level measures cannot tell a model that strings real words together from one that
+forms sentences that mean something. Two sentence-level scores are added to every rubric row.
+
+**Reasoning score (deterministic, from the model's own probabilities).** A fixed set of minimal
+pairs: a short context and two continuations of matched length, one that makes sense and one
+that does not. The model is right when it gives the sensible continuation fewer bits. Six
+families: word order (same words, shuffled); agreement; reference (the thing just introduced
+against an unrelated thing); cause and effect (a fitting consequence against a contrary one);
+contrast and negation; sentence completion. All words in both continuations occur in the training
+text with similar frequency, so the test measures composition, not vocabulary. Reported per
+family and overall, placed between the byte-bigram model's accuracy on the same pairs (0) and
+all correct (100). Needs no sampling and no judge, so it is exact and repeatable. Tool:
+`hexweave score` (teacher-forced bits for given continuations) and
+`datasets/rubric/minimal_pairs.jsonl`.
+
+**Judged sentence score (on the generated samples).** Each stored sample is rated by a fixed
+judge instruction (`docs/rubric-judge.md`) on three 0-3 scales: are the sentences grammatical;
+do they mean something; do they follow from the prompt. Samples are exported blind and shuffled
+together with bigram-floor and real-text samples, so the judge is calibrated in the same batch
+and cannot tell which run a sample came from. The judge is a small Claude model run from the
+session; its ratings are imported into the rubric row. This score is noisier than the reasoning
+score and is used to check that the reasoning score and the samples agree.
+
+**Repeat measure (changed 2026-11-29).** `no_repeats` is now the share of bytes outside runs of
+three or more identical characters, on an absolute scale (0 when a tenth of the bytes are in
+such runs), because bigram text and real text both sit near 1 and cannot anchor it.
