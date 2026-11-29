@@ -58,3 +58,11 @@ apply 18.6 / 17.4, flush 8.0 / 7.9, credit 5.8 / 5.6. Phase gather 101 -> 60, ro
 Identity: all four runs end with the same train loss and byte-identical checkpoint tiles.
 Failure hypothesis rejected for this config: +33% anchors/s, far beyond the 0.6% run spread.
 Next costs: apply (Adam step) and shared bookkeeping (phase `shared` ~51 s) are now the largest.
+
+## Stage B/C (2026-11-29, all batched, sync_tiles false, 3 other hexweave.exe processes live)
+| arm | anchors/s | observe s | decode s | hash s |
+|---|---|---|---|---|
+| 2426a0e7d9a2 (before) | 26.39 / 25.80 | 45.1 / 46.8 | 19.9 / 20.2 | 15.0 |
+| predictor kernels | 30.08 / 29.40 | 24.6 / 25.3 | 19.9 / 20.2 | 15.0 |
+| + verify_tiles false | 32.26 / 31.31 | 24.8 / 25.3 | 9.5 / 10.0 | 5.0 |
+All runs: identical final train loss.
