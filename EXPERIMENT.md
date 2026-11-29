@@ -62,4 +62,14 @@ process-wide telemetry sum, the E latent's owner id, a `u32` visit bitset) is si
 wrongly at run time: a panic at 37 tiles, or changed bytes at 7 or 19.
 
 ## Result
-(filled after the build)
+Built and tested at `a19a1d7` (`work/bins/geometry-dial-2cfde019df70.exe`): lib tests 228 passed
+(default) and 227 (`tiles19`; one test is `cfg(not(tiles19))`), integration suites 28 each, 0
+failed. The 19-tile flow test now runs in both builds; a new one-process test trains, checkpoints,
+resumes bitwise, scores, evaluates and generates at radius 1, 2 and 3 and a radius-2 walk with
+`0 < held <= estimate` and peak resident <= workers. Real run: `probe-rotation` on the live
+19-tile `honey-i1` checkpoint a000000098304 (256 positions) returns a report identical to the
+baseline `main-45f58e706f3a` binary's (`loss` 1.5917505472898483). Hypothesis confirmed in part:
+default-constructed per-tile collections (store `written`, generation routes, lane sums, GPU wave
+queues, telemetry intervals) and the E latent owner needed explicit sizing or mapping; the `u32`
+visit bitset of the core path would have wrapped at 37 tiles and is now `u64`. No result of a 7-
+or 19-tile configuration changed.
