@@ -1,5 +1,6 @@
 //! Tile-order anchor waves: every position forward and backward one tile at a time along the
-//! sweep path, each tile stepped while loaded; see CONNECTED.md §Tile-order waves.
+//! wave's route (sweep path or walk), each tile stepped while loaded; see CONNECTED.md
+//! §Tile-order waves and §Walk routes.
 
 use super::connected_anchor::{Credit, Trace};
 use super::connected_config::Options;
@@ -11,6 +12,7 @@ use super::connected_state::State;
 use super::connected_step::{self, Tally};
 use super::connected_store::Store;
 use super::connected_update::UpdateMetrics;
+use super::connected_walk as walk;
 use super::execution::TrainingSource;
 use super::geometry::TILES;
 use super::norm;
@@ -70,7 +72,10 @@ pub(super) fn wave<S: TrainingSource>(
         })
         .transpose()?;
     let rows = batch.as_ref().zip(held.as_ref());
-    let (mut traces, reads) = forward(state, store, &options, &revisions, (&windows, rows))?;
+    let steering = walk::Steering::of(&options, state.walk.as_ref());
+    let walker = walk::Walker::new(steering, walk::random(state, state.anchors));
+    let route = (&revisions, walker);
+    let (mut traces, reads, route) = forward(state, store, &options, route, (&windows, rows))?;
     let clock = lap(phase_clock::ROUTE, clock);
     let tasks = traces
         .iter()
@@ -82,6 +87,9 @@ pub(super) fn wave<S: TrainingSource>(
     let scale = rate_scale(&options, mean);
     // The tile step's schedule anchor is the wave's last, as at the position-order boundary.
     let anchor = state.anchors + length - 1;
+    // Walk routes train on the wave's mean advantage against the wave-start baseline.
+    let losses = tasks.iter().map(|task| f64::from(task.loss)).sum::<f64>();
+    let advantage = (losses / tasks.len() as f64) as f32 - state.baseline;
     let (adjoints, updates) = backward(
         state,
         store,
@@ -89,6 +97,7 @@ pub(super) fn wave<S: TrainingSource>(
         (windows.as_slice(), traces.as_mut_slice(), reads.as_slice()),
         (&tasks, rows),
         (anchor, scale),
+        (&route, rate, advantage),
         clock,
     )?;
     if let (Some(batch), Some(cache)) = (&batch, held.as_mut()) {
@@ -122,6 +131,9 @@ pub(super) fn wave<S: TrainingSource>(
         updates,
     )?;
     store.quiescent()?;
+    if options.walks() {
+        walk::settle(state, &route)?;
+    }
     let clock = lap(phase_clock::SHARED, clock);
     restart::settle(state, store, source, &start, visited, length)?;
     lap(phase_clock::SETTLE, clock);

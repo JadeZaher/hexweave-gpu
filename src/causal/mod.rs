@@ -70,6 +70,7 @@ mod connected_update;
 mod connected_update_scale;
 mod connected_wave;
 mod connected_tile_wave;
+mod connected_walk;
 mod connected_trace;
 mod core_ahead;
 mod core_batch;

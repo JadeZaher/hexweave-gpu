@@ -3,6 +3,10 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
+#[path = "geometry_turn.rs"]
+mod turn;
+pub(super) use turn::{turn, unturn, wedge, WEDGES};
+
 pub(super) const VOCAB: usize = 256;
 /// Hex radius of the tile mesh: 1 (7 tiles) by default, 2 (19 tiles) with `tiles19`.
 #[cfg(not(feature = "tiles19"))]

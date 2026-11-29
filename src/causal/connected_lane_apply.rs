@@ -261,9 +261,14 @@ pub(super) fn route_step(
         }
     };
     store.commit(lease)?;
-    state.counters.route_updates += 1;
-    state.counters.tile_transitions += update.transitions as u64;
-    state.counters.opposed_momentum += update.opposed_momentum as u64;
-    track_rms(&mut state.counters, tile, update.max_rms);
+    count_route(&mut state.counters, tile, &update);
     Ok(())
+}
+
+/// Counts one applied route step.
+pub(super) fn count_route(counters: &mut Counters, tile: usize, update: &UpdateMetrics) {
+    counters.route_updates += 1;
+    counters.tile_transitions += update.transitions as u64;
+    counters.opposed_momentum += update.opposed_momentum as u64;
+    track_rms(counters, tile, update.max_rms);
 }

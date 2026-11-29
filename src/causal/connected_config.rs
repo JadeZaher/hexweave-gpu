@@ -74,6 +74,17 @@ pub(super) struct Options {
     pub route_training: RouteTraining,
     #[serde(default, skip_serializing_if = "super::connected_route::is_zero")]
     pub route_explore: f64,
+    /// Walk routes (CONNECTED.md §Walk routes): tiles per walk, 0 without walks.
+    #[serde(skip_serializing_if = "super::connected_walk::is_zero")]
+    pub walk_visits: u32,
+    #[serde(skip_serializing_if = "super::connected_walk::is_off")]
+    pub route_inversion: bool,
+    #[serde(skip_serializing_if = "super::connected_walk::is_off")]
+    pub route_turn: bool,
+    #[serde(skip_serializing_if = "super::connected_walk::is_default_horizon")]
+    pub route_horizon: u32,
+    #[serde(skip_serializing_if = "super::connected_walk::is_default_kappa")]
+    pub route_kappa: f64,
     #[serde(skip_serializing_if = "super::connected_wave::is_one")]
     pub anchor_batch: u32,
     #[serde(skip_serializing_if = "super::connected_wave::is_one")]
@@ -154,6 +165,11 @@ impl Default for Options {
             slice_mode: SliceMode::Full,
             route_training: RouteTraining::Sampled,
             route_explore: 0.0,
+            walk_visits: 0,
+            route_inversion: false,
+            route_turn: false,
+            route_horizon: super::connected_walk::DEFAULT_HORIZON,
+            route_kappa: super::connected_walk::DEFAULT_KAPPA,
             anchor_batch: 1,
             tail_queries: 1,
             wave_order: super::connected_tile_wave::WaveOrder::Position,

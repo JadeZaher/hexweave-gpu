@@ -24,6 +24,8 @@ pub(super) enum RouteTraining {
     Greedy,
     /// Every tile once per anchor along a fixed path; see CONNECTED.md §Sweep routes.
     Sweep,
+    /// One learned no-revisit walk per tile-order wave; see CONNECTED.md §Walk routes.
+    Walk,
 }
 
 impl RouteTraining {
@@ -39,6 +41,7 @@ pub(super) fn is_zero(value: &f64) -> bool {
 
 /// Admission: `route_explore` in [0, 1), and nonzero only with greedy training routes.
 pub(super) fn validate(options: &Options) -> Result<()> {
+    super::connected_walk::validate(options)?;
     let explore = options.route_explore;
     ensure!(
         explore.is_finite() && (0.0..1.0).contains(&explore),
@@ -94,6 +97,7 @@ pub(super) fn lane(options: &Options, state: &State, index: usize, depth: usize)
         random: random(options, state.seed, &[state.anchors], seed),
         bonus: None,
         sweep: options.route_training == RouteTraining::Sweep,
+        walk: None,
     }
 }
 
@@ -113,6 +117,7 @@ pub(super) fn draw(options: &Options, state: &State, key: &[u64], seed: u64) -> 
         random: random(options, state.seed, key, seed),
         bonus: balance::bonus(options, state.balance.as_ref()),
         sweep: options.route_training == RouteTraining::Sweep,
+        walk: None,
     }
 }
 
@@ -123,6 +128,8 @@ pub(super) struct Draw {
     pub bonus: Option<[f32; TILES]>,
     /// Follow the fixed sweep path instead of choosing actions.
     pub sweep: bool,
+    /// Walk the route with these frozen charges and turn (CONNECTED.md §Walk routes).
+    pub walk: Option<super::connected_walk::Steering>,
 }
 
 impl Draw {
@@ -131,6 +138,7 @@ impl Draw {
         random: None,
         bonus: None,
         sweep: false,
+        walk: None,
     };
 
     /// Evaluation, completion and refill under `options`: argmax, or the sweep path in a sweep run.
@@ -138,6 +146,14 @@ impl Draw {
         Self {
             sweep: options.route_training == RouteTraining::Sweep,
             ..Self::GREEDY
+        }
+    }
+
+    /// `greedy` for a frozen `state`: a walk run's argmax walk under its checkpointed charges.
+    pub fn frozen(state: &State) -> Self {
+        Self {
+            walk: super::connected_walk::Steering::of(&state.options, state.walk.as_ref()),
+            ..Self::greedy(&state.options)
         }
     }
 

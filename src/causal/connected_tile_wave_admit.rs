@@ -40,15 +40,16 @@ pub(in crate::causal) fn max_batch(options: &Options) -> u32 {
     }
 }
 
-/// Tile-order admission: sweep routes, waves, `resident_tiles == workers`, no contextual rows,
+/// Tile-order admission: sweep or walk routes, waves, `resident_tiles == workers`, no contextual rows,
 /// and a memory lag reaching the previous wave.
 pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
     if options.wave_order == WaveOrder::Position {
         return Ok(());
     }
     ensure!(
-        options.route_training == RouteTraining::Sweep && options.anchor_batch > 1,
-        "connected wave_order tile requires route_training sweep and anchor_batch above 1"
+        matches!(options.route_training, RouteTraining::Sweep | RouteTraining::Walk)
+            && options.anchor_batch > 1,
+        "connected wave_order tile requires route_training sweep or walk and anchor_batch above 1"
     );
     ensure!(
         options.resident() == options.workers && options.write_behind_tiles == 0,

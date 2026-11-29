@@ -155,6 +155,9 @@ pub(super) fn add_waves(value: &mut Value, state: &State, previous: &Counters) {
     if state.options.deep_rows > 0 {
         value["deep_rows"] = crate::causal::connected_deep::report(&state.options);
     }
+    if state.options.walks() {
+        value["walk"] = crate::causal::connected_walk::report(state);
+    }
     // Same field under both memory kinds so record and trace histories compare directly.
     value["history_norm_mean"] = json!(crate::causal::connected_trace::history_report());
 }

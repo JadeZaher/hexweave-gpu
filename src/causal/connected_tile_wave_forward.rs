@@ -6,7 +6,7 @@ use super::super::connected_config::Options;
 use super::super::connected_deep::{self as deep, Batch, Gate};
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
-use super::super::connected_sweep::path;
+use super::super::connected_walk::{Mean, Walker, WaveRoute};
 use super::super::connected_trace::Read;
 use super::super::execution::TrainingSource;
 use super::super::geometry::TILES;
@@ -77,17 +77,18 @@ pub(in crate::causal) fn build<S: TrainingSource>(
     Ok(windows)
 }
 
-/// Pass 2: along the sweep path, each tile read once and run for every position; record reads
-/// all see the wave-start epoch and shared revision, trace reads the loaded tile's traces.
-/// Returns the traces and, under `memory_kind: trace`, every position's per-depth trace reads.
-/// Under `deep_rows`, tiles below the first also attend the batch's deep rows.
+/// Pass 2: along the route `walker` builds (the sweep path, or a walk decided after each tile
+/// from the positions' mean outputs), each tile read once and run for every position; record
+/// reads all see the wave-start epoch and shared revision, trace reads the loaded tile's traces.
+/// Returns the traces, under `memory_kind: trace` every position's per-depth trace reads, and
+/// the route. Under `deep_rows`, tiles below the first also attend the batch's deep rows.
 pub(in crate::causal) fn forward(
     state: &mut State,
     store: &mut Store,
     options: &Options,
-    revisions: &[u64; TILES],
+    (revisions, mut walker): (&[u64; TILES], Walker),
     (windows, rows): (&[Window], Option<(&Batch, &deep::Cache)>),
-) -> Result<(Vec<Trace>, Vec<Vec<Read>>)> {
+) -> Result<(Vec<Trace>, Vec<Vec<Read>>, WaveRoute)> {
     use super::super::store_api::TileStore;
     let versions = store.versions()?;
     let mut inputs: Vec<Vec<f32>> = windows
@@ -98,8 +99,8 @@ pub(in crate::causal) fn forward(
     let mut reads: Vec<Vec<Read>> = windows.iter().map(|_| Vec::new()).collect();
     let traced = !options.memory_kind.is_records();
     let width = state.geometry.width;
-    for (depth, step) in path().iter().enumerate() {
-        let tile_id = step.tile;
+    for depth in 0..TILES {
+        let tile_id = walker.current();
         let previous: Vec<&[f32]> = match (depth, rows) {
             (1.., Some(_)) => frames.iter().map(|f| &f[depth - 1].output[..]).collect(),
             _ => Vec::new(),
@@ -114,10 +115,10 @@ pub(in crate::causal) fn forward(
                 inputs.iter().map(read).collect::<Result<Vec<_>>>()
             })
             .transpose()?;
-        let visits = store.read(tile_id, |tile| {
+        let (visits, action) = store.read(tile_id, |tile| {
             ensure!(tile.version == versions[tile_id], "anchor tile changed");
             let jobs = windows.iter().zip(&inputs).enumerate();
-            jobs.map(|(index, (window, input))| {
+            let visits = jobs.map(|(index, (window, input))| {
                 let (history, read) = match &records {
                     Some(histories) => (histories[index].clone(), None),
                     None => {
@@ -148,7 +149,14 @@ pub(in crate::causal) fn forward(
                 };
                 Ok((visit, cache, history, read))
             })
-            .collect::<Result<Vec<_>>>()
+            .collect::<Result<Vec<_>>>()?;
+            let mean = walker.decides().then(|| {
+                Mean::of(visits.iter().map(|(visit, _, history, _)| {
+                    [&visit.output[..], &visit.heads, &visit.latent, &history[..]]
+                }))
+            });
+            let action = walker.advance(tile, mean)?;
+            Ok((visits, action))
         })?;
         let rows = frames
             .iter_mut()
@@ -169,12 +177,15 @@ pub(in crate::causal) fn forward(
                 history,
                 heads: visit.heads,
                 latent: visit.latent,
-                action: step.action,
+                action,
                 knot_overflow: visit.knot_overflow,
                 raw_rms: visit.raw_rms,
                 steer: None,
                 cache,
             });
+        }
+        if action.is_none() {
+            break;
         }
     }
     let traces = frames.into_iter().zip(inputs);
@@ -186,5 +197,5 @@ pub(in crate::causal) fn forward(
             read: None,
         })
         .collect();
-    Ok((traces, reads))
+    Ok((traces, reads, walker.finish()))
 }

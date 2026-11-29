@@ -333,7 +333,7 @@ pub(in crate::causal) fn frozen_forward(
         prefix,
         entry,
         state.options.visits,
-        Draw::greedy(&state.options),
+        Draw::frozen(state),
         |tile, input| {
             if let Some(overlay) = overlay {
                 return Ok(overlay.read(tile, input)?.history);

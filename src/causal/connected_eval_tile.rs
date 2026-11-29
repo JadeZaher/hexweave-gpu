@@ -1,10 +1,10 @@
-//! Tile-major frozen scoring for tile-order runs: a batch of positions reads each sweep tile once
+//! Tile-major frozen scoring for tile-order runs: a batch of positions reads each route tile once
 //! for its forward and once for its observe backward; see CONNECTED.md §Tile-order waves.
 
 use super::super::super::connected_anchor::{Frame, Trace};
 use super::super::super::connected_deep::{Batch, Gate};
 use super::super::super::connected_signal::{Kind, Record};
-use super::super::super::connected_sweep::path;
+use super::super::super::connected_walk::{Mean, Steering, Walker};
 use super::super::super::geometry::TILES;
 use super::super::super::norm;
 use super::super::super::store_api::TileStore;
@@ -47,8 +47,9 @@ impl Replay<'_> {
             .collect();
         let mut corrections: Vec<Vec<Vec<f32>>> =
             items.iter().map(|_| Vec::with_capacity(TILES)).collect();
-        for depth in (0..TILES).rev() {
-            let tile_id = path()[depth].tile;
+        // Every position of the batch took the same route.
+        let route: Vec<usize> = traces[0].frames.iter().map(|frame| frame.tile).collect();
+        for (depth, &tile_id) in route.iter().enumerate().rev() {
             self.store.read(tile_id, |tile| {
                 let jobs = traces.iter().zip(&prefixes).zip(&mut upstreams);
                 for (((trace, prefix), upstream), corrected) in jobs.zip(&mut corrections) {
@@ -87,7 +88,7 @@ impl Replay<'_> {
         Ok(tasks.iter().map(|task| task.loss).collect())
     }
 
-    /// Pass along the sweep path: each tile read once and run for every prefix of consecutive
+    /// Pass along the route (sweep path or argmax walk): each tile read once and run for every prefix of consecutive
     /// `keys`; under deep rows each tile below the first also reads the replay's own deep-row
     /// cache and this batch's earlier outputs, and the batch is pushed into that cache.
     pub(super) fn forward_batch(
@@ -111,8 +112,11 @@ impl Replay<'_> {
             .map(|p| p.initial(geometry).to_vec())
             .collect();
         let mut frames: Vec<Vec<Frame>> = prefixes.iter().map(|_| Vec::new()).collect();
-        for (depth, step) in path().iter().enumerate() {
-            let tile_id = step.tile;
+        // Walk runs take the argmax walk under the checkpointed charges, never updating them.
+        let steering = Steering::of(&state.options, state.walk.as_ref());
+        let mut walker = Walker::new(steering, None);
+        for depth in 0..TILES {
+            let tile_id = walker.current();
             let previous: Vec<&[f32]> = match (depth, rows) {
                 (1.., Some(_)) => frames.iter().map(|f| &f[depth - 1].output[..]).collect(),
                 _ => Vec::new(),
@@ -133,19 +137,27 @@ impl Replay<'_> {
                     Ok(state.options.history_input(retrieved))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let visits = self.store.read(tile_id, |tile| {
+            let (visits, action) = self.store.read(tile_id, |tile| {
                 ensure!(tile.version == versions[tile_id], "anchor tile changed");
                 let zero = Gate::new(geometry.width);
                 let gate = tile.deep.as_deref().unwrap_or(&zero);
                 let jobs = prefixes.iter().zip(&inputs).zip(&histories).enumerate();
-                jobs.map(|(index, ((prefix, input), history))| match rows {
-                    Some((batch, held)) if depth > 0 && !batch.sources[index].is_empty() => {
-                        let deep = batch.rows(held, &previous, (index, depth), gate);
-                        tile.forward_deep(input, &prefix.memory, deep, history)
-                    }
-                    _ => tile.forward_cached(input, &prefix.memory, history),
-                })
-                .collect::<Result<Vec<_>>>()
+                let visits = jobs
+                    .map(|(index, ((prefix, input), history))| match rows {
+                        Some((batch, held)) if depth > 0 && !batch.sources[index].is_empty() => {
+                            let deep = batch.rows(held, &previous, (index, depth), gate);
+                            tile.forward_deep(input, &prefix.memory, deep, history)
+                        }
+                        _ => tile.forward_cached(input, &prefix.memory, history),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let mean = walker.decides().then(|| {
+                    Mean::of(visits.iter().zip(&histories).map(|((visit, _), history)| {
+                        [&visit.output[..], &visit.heads, &visit.latent, &history[..]]
+                    }))
+                });
+                let action = walker.advance(tile, mean)?;
+                Ok((visits, action))
             })?;
             let rows = frames.iter_mut().zip(inputs.iter_mut()).zip(histories);
             for (((frames, input), history), (visit, cache)) in rows.zip(visits) {
@@ -158,12 +170,15 @@ impl Replay<'_> {
                     history,
                     heads: visit.heads,
                     latent: visit.latent,
-                    action: step.action,
+                    action,
                     knot_overflow: visit.knot_overflow,
                     raw_rms: visit.raw_rms,
                     steer: None,
                     cache,
                 });
+            }
+            if action.is_none() {
+                break;
             }
         }
         if let (Some(batch), Some(cache)) = (&batch, self.deep.as_mut()) {

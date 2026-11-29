@@ -103,6 +103,7 @@ impl State {
         if let Some(deep) = &self.deep {
             deep.validate(self.geometry, &self.options)?;
         }
+        super::super::connected_walk::validate_state(self)?;
         self.validate_bias()?;
         self.validate_shared()
     }

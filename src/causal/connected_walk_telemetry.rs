@@ -1,0 +1,102 @@
+//! Interval telemetry of walk routes (traffic per tile and wedge, raw first choice, inversion
+//! and turn effects, walk length); process-lifetime sums, never state. See CONNECTED.md
+//! §Walk routes.
+
+use super::super::connected_state::State;
+use super::super::geometry::{TILES, WEDGES};
+use super::{dwell, WaveRoute};
+use serde_json::{json, Value};
+use std::sync::Mutex;
+
+/// Sums since the last report.
+struct Interval {
+    walks: u64,
+    length: u64,
+    traffic: [u64; TILES],
+    wedges: [f64; WEDGES],
+    first: [u64; TILES],
+    first_halt: u64,
+    firsts: u64,
+    decisions: u64,
+    factor: f64,
+    inverted: u64,
+    turned: u64,
+}
+
+const EMPTY: Interval = Interval {
+    walks: 0,
+    length: 0,
+    traffic: [0; TILES],
+    wedges: [0.0; WEDGES],
+    first: [0; TILES],
+    first_halt: 0,
+    firsts: 0,
+    decisions: 0,
+    factor: 0.0,
+    inverted: 0,
+    turned: 0,
+};
+
+static INTERVAL: Mutex<Interval> = Mutex::new(EMPTY);
+
+/// Adds one training wave's executed route and its per-wedge tile counts.
+pub(super) fn observe(route: &WaveRoute, wedges: &[usize; WEDGES]) {
+    let Ok(mut interval) = INTERVAL.lock() else {
+        return;
+    };
+    interval.walks += 1;
+    interval.length += route.tiles.len() as u64;
+    for &tile in &route.tiles {
+        interval.traffic[tile] += 1;
+    }
+    let outer = (route.tiles.len() - 1).max(1) as f64;
+    for (sum, count) in interval.wedges.iter_mut().zip(wedges) {
+        *sum += *count as f64 / outer;
+    }
+    let stats = &route.stats;
+    match stats.first {
+        Some(Some(tile)) => interval.first[tile] += 1,
+        Some(None) => interval.first_halt += 1,
+        None => {}
+    }
+    interval.firsts += u64::from(stats.first.is_some());
+    interval.decisions += stats.decisions;
+    interval.factor += stats.factor_sum;
+    interval.inverted += stats.inverted;
+    interval.turned += stats.turned;
+}
+
+/// The interval's walk report plus the state's turn, charges and staleness; resets the sums.
+pub(in crate::causal) fn report(state: &State) -> Value {
+    let Some(charges) = &state.walk else {
+        return Value::Null;
+    };
+    let Ok(mut interval) = INTERVAL.lock() else {
+        return Value::Null;
+    };
+    let share = |count: f64, total: u64| (total > 0).then(|| count / total as f64);
+    let walks = interval.walks;
+    let options = &state.options;
+    let fair = f64::from(options.walk_visits - 1) / (TILES - 1) as f64;
+    let result = json!({
+        "visits": options.walk_visits,
+        "inversion": options.route_inversion,
+        "turn_enabled": options.route_turn,
+        "walks": walks,
+        "mean_length": share(interval.length as f64, walks),
+        "tile_share": interval.traffic.map(|c| share(c as f64, walks)),
+        "wedge_share": interval.wedges.map(|c| share(c, walks)),
+        "raw_first_share": interval.first.map(|c| share(c as f64, interval.firsts)),
+        "raw_first_halt_share": share(interval.first_halt as f64, interval.firsts),
+        "mean_inversion_factor": share(interval.factor, interval.decisions),
+        "inversion_changed": share(interval.inverted as f64, interval.decisions),
+        "turn_changed": share(interval.turned as f64, interval.decisions),
+        "turn": charges.turn,
+        "dwell": dwell(options.route_kappa),
+        "tile_charge": charges.tiles.iter().map(|c| c / fair).collect::<Vec<_>>(),
+        "wedge_charge": charges.wedges.iter().map(|c| c * WEDGES as f64).collect::<Vec<_>>(),
+        "waves_since_visit_max": charges.last.iter().map(|l| charges.waves - l).max(),
+    });
+    *interval = EMPTY;
+    result
+}
