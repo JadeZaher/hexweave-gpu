@@ -2,19 +2,41 @@
 
 Usage (from the repository root):
   python -B scripts/honey_rubric.py reference                 build floor and ceiling (cached)
-  python -B scripts/honey_rubric.py score <run> [--checkpoint aNNNNNNNNNNNN]
+  python -B scripts/honey_rubric.py score <run> [--checkpoint aNNNNNNNNNNNN] [--score-binary exe]
   python -B scripts/honey_rubric.py table                     every scored run, one row each
-Reads only the public training text. See docs/HONEY-GROUPS.md section 18.
+  python -B scripts/honey_rubric.py judge-export <out.jsonl> <run> [<run> ...]
+  python -B scripts/honey_rubric.py judge-import <ratings.jsonl> <key.json>
+Reads only the public training text. See docs/HONEY-GROUPS.md section 18 and docs/rubric-judge.md.
+Runs, corpora and binaries are found in the main checkout when this is a worktree (HEXWEAVE_DATA_ROOT
+overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides).
 """
-import argparse, collections, json, pathlib, random, re, subprocess, sys, time
+import argparse, collections, hashlib, json, math, os, pathlib, random, re, subprocess, sys, time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import honey_judge  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-TRAIN = ROOT / "work/corpora/mixed-tiny-wiki/train.txt"
-OUT = ROOT / "work/rubric"
+
+
+def data_root():
+    """The checkout that holds work/: this one, else the main checkout of the worktree's repository."""
+    if os.environ.get("HEXWEAVE_DATA_ROOT"):
+        return pathlib.Path(os.environ["HEXWEAVE_DATA_ROOT"])
+    if (ROOT / "work/corpora").exists():
+        return ROOT
+    common = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True)
+    return (ROOT / common.stdout.strip()).resolve().parent if common.returncode == 0 else ROOT
+
+
+DATA = data_root()
+TRAIN = DATA / "work/corpora/mixed-tiny-wiki/train.txt"
+OUT = pathlib.Path(os.environ.get("HEXWEAVE_RUBRIC_OUT") or DATA / "work/rubric")
+PAIRS = ROOT / "datasets/rubric/minimal_pairs.jsonl"
 FIT_BYTES = 10_000_000          # vocabulary, word pairs and the bigram floor are fitted on this prefix
 CEILING_FROM = 11_000_000       # real-text samples are drawn after this offset, unseen by the fit
 BENCH_ANCHORS = 98_304
 SAMPLE_BYTES, SEEDS = 200, (1, 2, 3, 4, 5)
+PROMPT_BYTES = 330                # preceding real text given as the prompt of a ceiling sample
 PROMPTS = {
     "story": "Once upon a time, there was a little girl named Lily. She loved to play outside in the "
              "garden with her dog. One day, Lily and her dog went to the park. They saw a big tree and "
@@ -53,6 +75,18 @@ def fit():
     return fitted
 
 
+def word_counts():
+    """Training-prefix word counts (cached), the frequencies the minimal pairs are matched on."""
+    cache = OUT / "word-counts.json"
+    if cache.exists():
+        return collections.Counter(json.loads(cache.read_text(encoding="utf-8")))
+    raw = TRAIN.open("rb").read(FIT_BYTES)
+    counts = collections.Counter(re.findall(r"[a-z]+", raw.decode("utf-8", errors="replace").lower()))
+    OUT.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(counts), encoding="utf-8")
+    return counts
+
+
 def measure(samples, fitted):
     """Raw rubric measures over (register, text) samples; each in [0, 1], higher is better."""
     words_total = real = long_total = long_real = pair_total = pair_seen = 0
@@ -81,11 +115,8 @@ def measure(samples, fitted):
     }
 
 
-def reference(fitted):
+def build_reference(fitted):
     """Floor: byte-bigram samples after each prompt. Ceiling: real training text after the fit prefix."""
-    cache = OUT / "reference.json"
-    if cache.exists():
-        return json.loads(cache.read_text())
     generator = random.Random(7)
     floor = []
     for register, prompt in PROMPTS.items():
@@ -96,20 +127,120 @@ def reference(fitted):
                 byte = generator.choices(choices, weights)[0]
                 produced.append(byte)
             floor.append((register, produced.decode("utf-8", errors="replace")))
-    ceiling = []
+    ceiling, ceiling_prompts = [], []
     with TRAIN.open("rb") as handle:
         handle.seek(0, 2)
         end = handle.tell()
         for _ in range(len(SEEDS) * 8):
-            handle.seek(generator.randrange(CEILING_FROM, end - SAMPLE_BYTES))
+            at = generator.randrange(CEILING_FROM, end - SAMPLE_BYTES)
+            handle.seek(at)
             text = handle.read(SAMPLE_BYTES).decode("utf-8", errors="replace")
             # Real text carries its own register; half are counted as "story" only if marker-free text is expected.
             ceiling.append(("story" if not re.search(r"[=@]|<unk>", text) else "wiki", text))
-    result = {"floor": measure(floor, fitted), "ceiling": measure(ceiling, fitted)}
+            # The real passage before it is the judge's prompt, trimmed to whole words.
+            handle.seek(at - PROMPT_BYTES)
+            ceiling_prompts.append(handle.read(PROMPT_BYTES).decode("utf-8", errors="replace").split(" ", 1)[-1])
+    result = {"floor": measure(floor, fitted), "ceiling": measure(ceiling, fitted),
+              "floor_samples": floor,
+              "ceiling_samples": [[*pair, prompt] for pair, prompt in zip(ceiling, ceiling_prompts)]}
     # A story continuation in real text carries no wiki markers by definition.
     result["ceiling"]["register"] = 1.0
-    cache.write_text(json.dumps(result, indent=1))
     return result
+
+
+def reference(fitted):
+    """Cached floor and ceiling, their sample texts, and the bigram accuracy on the current minimal pairs."""
+    cache = OUT / "reference.json"
+    stored = json.loads(cache.read_text()) if cache.exists() else {}
+    changed = "floor_samples" not in stored
+    if changed:
+        stored = build_reference(fitted)
+    if PAIRS.exists():
+        digest = hashlib.sha256(PAIRS.read_bytes()).hexdigest()
+        if stored.get("pairs_sha256") != digest:
+            stored["sentence_floor"] = bigram_tally(load_pairs(), fitted["bigram"])
+            stored["pairs_sha256"], changed = digest, True
+    if changed:
+        OUT.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(stored, indent=1))
+    return stored
+
+
+def load_pairs():
+    """The minimal-pair items, one JSON object per line."""
+    lines = PAIRS.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def bigram_bits(context, continuation, bigram):
+    """Bits the add-one-smoothed byte-bigram model assigns `continuation` bytes after `context`."""
+    previous, bits = context[-1], 0.0
+    for byte in continuation:
+        keys, counts = bigram.get(previous, ([], []))
+        hits = dict(zip(keys, counts)).get(byte, 0)
+        bits -= math.log2((hits + 1) / (sum(counts) + 256))
+        previous = byte
+    return bits
+
+
+def tally(rows):
+    """Per-family and overall {n, correct} from rows carrying `family` and `correct`."""
+    families = collections.defaultdict(lambda: {"n": 0, "correct": 0})
+    for row in rows:
+        families[row["family"]]["n"] += 1
+        families[row["family"]]["correct"] += bool(row["correct"])
+    total = {"n": sum(f["n"] for f in families.values()), "correct": sum(f["correct"] for f in families.values())}
+    return {"families": dict(families), "overall": total}
+
+
+def bigram_tally(pairs, bigram):
+    """The byte-bigram model's tally on the minimal pairs: right when the good side has fewer bits."""
+    rows = []
+    for pair in pairs:
+        context = pair["context"].encode()
+        good, bad = (bigram_bits(context, pair[side].encode(), bigram) for side in ("good", "bad"))
+        rows.append({"family": pair["family"], "correct": good < bad})
+    return tally(rows)
+
+
+def accuracy(counts):
+    """Share correct of a {n, correct} tally."""
+    return counts["correct"] / counts["n"] if counts["n"] else 0.0
+
+
+def placed_reasoning(value, floor):
+    """Accuracy placed from the floor (0) to all correct (100), clipped; a floor below chance counts as chance."""
+    floor = max(floor, 0.5)
+    return 100.0 * min(1.0, max(0.0, (value - floor) / (1.0 - floor))) if floor < 1.0 else 0.0
+
+
+def sentence_row(report, floor_tally):
+    """Per-family and overall accuracy, bigram floor and placed reasoning score from a `hexweave score` report."""
+    def entry(counts, floor):
+        value = {**counts, "accuracy": accuracy(counts), "floor": accuracy(floor)}
+        return {**value, "reason": placed_reasoning(value["accuracy"], value["floor"])}
+    empty = {"n": 0, "correct": 0}
+    return {"overall": entry(report["overall"], floor_tally["overall"]),
+            "families": {name: entry(report["families"][name], floor_tally["families"].get(name, empty))
+                         for name in sorted(report["families"])}}
+
+
+def score_binary(option):
+    """The binary for `hexweave score`: the option, else the newest sentence-score build, else the release build."""
+    if option:
+        return pathlib.Path(option)
+    built = sorted((DATA / "work/bins").glob("sentence-score-*.exe"), key=lambda path: path.stat().st_mtime)
+    return built[-1] if built else DATA / "work/target/release/hexweave.exe"
+
+
+def sentence_scores(run, checkpoint, binary, floor_tally):
+    """Runs `hexweave score` on the pair set (cwd the data root so config paths resolve) and places it."""
+    done = subprocess.run(
+        [str(binary), "score", "--config", f"work/core-runs/{run}.json", "--checkpoint", checkpoint,
+         "--input", str(PAIRS)], cwd=DATA, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if done.returncode != 0:
+        raise SystemExit(f"score failed: {done.stderr[-400:]}")
+    return {**sentence_row(json.loads(done.stdout), floor_tally), "binary": binary.name}
 
 
 def language(raw, bounds):
@@ -143,7 +274,7 @@ def log_facts(run, anchors):
     return facts
 
 
-def score(run, checkpoint):
+def score(run, checkpoint, binary=None):
     """Samples the run's checkpoint with its own pinned binary and writes the rubric row."""
     fitted = fit()
     bounds = reference(fitted)
@@ -162,10 +293,14 @@ def score(run, checkpoint):
             reply = json.loads(done.stdout)
             samples.append((register, reply.get("completion") or reply.get("text") or reply.get("generated") or ""))
     raw = measure(samples, fitted)
+    sentence = sentence_scores(run, checkpoint, score_binary(binary), bounds["sentence_floor"])
     row = {"run": run, "checkpoint": checkpoint, "anchors": anchors, "raw": raw,
            "placed": language(raw, bounds), **log_facts(run, anchors),
            "sampling_seconds": round(time.time() - started),
-           "examples": {register: text for register, text in samples[::len(SEEDS)]}}
+           "examples": {register: text for register, text in samples[::len(SEEDS)]},
+           "samples": [{"register": register, "seed": SEEDS[index % len(SEEDS)], "text": text}
+                       for index, (register, text) in enumerate(samples)],
+           "sentence": sentence}
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{run}-{checkpoint}.json").write_text(json.dumps(row, indent=1), encoding="utf-8")
     return row
@@ -175,16 +310,51 @@ def table():
     """One row per scored run."""
     rows = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(OUT.glob("*-a0*.json"))]
     width = max((len(row["run"]) for row in rows), default=10)
-    print(f"{'run':<{width}}  anchors  bits/byte  language  real  long  pairs  norep  regis  train-min  anc/s")
+    print(f"{'run':<{width}}  anchors  bits/byte  language  real  long  pairs  norep  regis  reason  sent-acc"
+          "  train-min  anc/s")
     for row in rows:
         placed, bits = row["placed"], row.get("bits_per_byte")
+        overall = (row.get("sentence") or {}).get("overall")
+        reason = f"{overall['reason']:>6.0f}" if overall else f"{'-':>6}"
+        sentence = f"{100 * overall['accuracy']:>8.1f}" if overall else f"{'-':>8}"
         minutes = (row.get("training_seconds") or 0) / 60
         print(f"{row['run']:<{width}}  {row['anchors']:>7}  "
               f"{(f'{bits:.3f}' if bits else '-'):>9}  {placed['language']:>8.1f}  "
               f"{placed['real_words']:>4.0f}  {placed['long_real_words']:>4.0f}  {placed['word_pairs']:>5.0f}  "
-              f"{placed['no_repeats']:>5.0f}  {placed['register']:>5.0f}  {minutes:>9.0f}  "
+              f"{placed['no_repeats']:>5.0f}  {placed['register']:>5.0f}  {reason}  {sentence}  {minutes:>9.0f}  "
               f"{row.get('anchors_per_second') or 0:>5.1f}")
     print("language and its parts: 0 = byte-bigram samples, 100 = real training text")
+    print("reason: 0 = byte-bigram accuracy on the minimal pairs (chance if lower), 100 = all correct; "
+          "sent-acc: raw % correct")
+
+
+def judge_export(path, runs, checkpoint):
+    """Blind, shuffled judge file of the runs' stored samples plus the floor and ceiling samples."""
+    bounds = reference(fit())
+    groups = {}
+    for run in runs:
+        row = json.loads((OUT / f"{run}-{checkpoint}.json").read_text(encoding="utf-8"))
+        groups[f"{run}@{checkpoint}"] = [
+            {"register": sample["register"], "prompt": PROMPTS[sample["register"]], "text": sample["text"]}
+            for sample in row["samples"]]
+    groups["floor"] = [{"register": register, "prompt": PROMPTS[register], "text": text}
+                       for register, text in bounds["floor_samples"]]
+    groups["ceiling"] = [{"register": register, "prompt": prompt, "text": text}
+                         for register, text, prompt in bounds["ceiling_samples"]]
+    return honey_judge.export(groups, pathlib.Path(path))
+
+
+def judge_import(ratings, key):
+    """Writes per-source judged means into each run's row; returns them (floor and ceiling included)."""
+    means = honey_judge.import_ratings(pathlib.Path(ratings), pathlib.Path(key))
+    for source, value in means.items():
+        if "@" in source:
+            run, checkpoint = source.split("@")
+            path = OUT / f"{run}-{checkpoint}.json"
+            row = json.loads(path.read_text(encoding="utf-8"))
+            row["judged"] = value
+            path.write_text(json.dumps(row, indent=1), encoding="utf-8")
+    return means
 
 
 def main():
@@ -195,13 +365,26 @@ def main():
     scoring = commands.add_parser("score")
     scoring.add_argument("run")
     scoring.add_argument("--checkpoint", default=f"a{BENCH_ANCHORS:012d}")
+    scoring.add_argument("--score-binary", help="binary with `score` (default: newest work/bins/sentence-score-*.exe)")
     commands.add_parser("table")
+    exporting = commands.add_parser("judge-export")
+    exporting.add_argument("out")
+    exporting.add_argument("runs", nargs="+")
+    exporting.add_argument("--checkpoint", default=f"a{BENCH_ANCHORS:012d}")
+    importing = commands.add_parser("judge-import")
+    importing.add_argument("ratings")
+    importing.add_argument("key")
     arguments = parser.parse_args()
     if arguments.command == "reference":
         print(json.dumps(reference(fit()), indent=1))
     elif arguments.command == "score":
-        row = score(arguments.run, arguments.checkpoint)
-        print(json.dumps({key: row[key] for key in ("run", "anchors", "bits_per_byte", "placed")}, indent=1))
+        row = score(arguments.run, arguments.checkpoint, arguments.score_binary)
+        print(json.dumps({key: row[key] for key in ("run", "anchors", "bits_per_byte", "placed", "sentence")},
+                         indent=1))
+    elif arguments.command == "judge-export":
+        print(json.dumps(judge_export(arguments.out, arguments.runs, arguments.checkpoint), indent=1))
+    elif arguments.command == "judge-import":
+        print(json.dumps(judge_import(arguments.ratings, arguments.key), indent=1))
     else:
         table()
 
