@@ -24,6 +24,7 @@ PROMPTS = {
             "century . During the war the town was heavily damaged , and most of the old buildings "
             "were rebuilt in the following years . The population of the city in 2010 was ",
 }
+REPEAT_ZERO = 0.10              # share of bytes inside runs of 3+ identical characters that scores 0
 MEASURES = ("real_words", "long_real_words", "word_pairs", "no_repeats", "register")
 
 
@@ -66,7 +67,7 @@ def measure(samples, fitted):
         long_real += sum(word in fitted["vocabulary"] for word in long)
         pair_total += max(len(words) - 1, 0)
         pair_seen += sum(pair in fitted["pairs"] for pair in zip(words, words[1:]))
-        repeats += len(re.findall(r"(.)\1\1", text))
+        repeats += sum(len(found.group(0)) for found in re.finditer(r"(.)\1{2,}", text))
         size += len(text)
         if register == "story":
             story += 1
@@ -75,7 +76,7 @@ def measure(samples, fitted):
         "real_words": real / max(words_total, 1),
         "long_real_words": long_real / max(long_total, 1),
         "word_pairs": pair_seen / max(pair_total, 1),
-        "no_repeats": 1.0 - min(1.0, repeats / max(size / 100.0, 1.0)),
+        "no_repeats": 1.0 - repeats / max(size, 1),
         "register": story_clean / max(story, 1),
         "words": words_total, "bytes": size, "samples": len(samples),
     }
@@ -116,6 +117,10 @@ def language(raw, bounds):
     """Each measure placed between floor (0) and ceiling (100), clipped; and their mean."""
     placed = {}
     for name in MEASURES:
+        if name == "no_repeats":
+            # Absolute scale: bigram and real text both sit near 1, so they cannot anchor it.
+            placed[name] = 100.0 * max(0.0, 1.0 - (1.0 - raw[name]) / REPEAT_ZERO)
+            continue
         low, high = bounds["floor"][name], bounds["ceiling"][name]
         placed[name] = 100.0 * min(1.0, max(0.0, (raw[name] - low) / (high - low))) if high > low else 0.0
     placed["language"] = sum(placed[name] for name in MEASURES) / len(MEASURES)
@@ -165,7 +170,8 @@ def score(run, checkpoint):
     row = {"run": run, "checkpoint": checkpoint, "anchors": anchors, "raw": raw,
            "placed": language(raw, bounds), **log_facts(run, anchors),
            "sampling_seconds": round(time.time() - started),
-           "examples": {register: text for register, text in samples[::len(SEEDS)]}}
+           "examples": {register: text for register, text in samples[::len(SEEDS)]},
+           "samples": samples}
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{run}-{checkpoint}.json").write_text(json.dumps(row, indent=1), encoding="utf-8")
     return row
