@@ -34,6 +34,9 @@ alone is not.
   what could change it, tuning arms (`docs/HONEY-GROUPS.md` 16.5, ids F1..). Only the owner
   drops an idea.
 - **No parked "deferred" items** in reports; do the work or queue it with an owner and next action.
+- **FP32 first, quantize after.** The candidate search runs in FP32; quantization is post-training,
+  on the first candidate that passes the sentence-level reasoning gate, guided by a per-tile
+  capacity setting (spec 22.1). No training-time MXFP4 twins until then.
 - **No conventional-transformer ceiling baseline** (declined: different class of model).
 - Never use the Workflow tool. Subagent tiers: haiku / sonnet / opus; executor-high only for
   architecture-level slices. Author and reviewer are always separate agents.

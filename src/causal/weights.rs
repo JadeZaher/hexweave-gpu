@@ -10,7 +10,7 @@ use crate::ternary::TernaryMatrix;
 use anyhow::{ensure, Context, Result};
 
 /// Rows `[start, start + count)` of row-major `weights` (with `cols` columns) times `input`.
-fn rows_product(
+pub(super) fn rows_product(
     weights: &[f32],
     cols: usize,
     start: usize,
@@ -35,7 +35,7 @@ fn rows_product(
 }
 
 /// Transpose of `rows_product`: the row block's columns weighted by `input`.
-fn rows_transpose(
+pub(super) fn rows_transpose(
     weights: &[f32],
     cols: usize,
     start: usize,

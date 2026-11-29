@@ -151,6 +151,9 @@ pub(super) fn add_waves(value: &mut Value, state: &State, previous: &Counters) {
         let tiles = (now.tiles_stepped - old.tiles_stepped) as f64;
         value["tiles_per_wave"] = json!(average(tiles, waves));
         value["phase_seconds"] = crate::causal::connected_phase_clock::report();
+        value["tile_seconds"] = crate::causal::connected_phase_clock::tile_report();
+        value["tile_passes"] = crate::causal::connected_phase_clock::pass_report();
+        value["wait_seconds"] = crate::causal::connected_wait_clock::report();
     }
     if !state.options.wave_order.is_position() {
         value["wave_order"] = json!(state.options.wave_order);

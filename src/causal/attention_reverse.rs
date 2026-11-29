@@ -154,7 +154,7 @@ fn head_backward(
 /// `dL/dg` of one head: `sum_j q_j (c_j - c_mean)`, with `c = row . dL/dsummary`, `q_j =
 /// exp(s_j) / Z` and `c_mean` the probability-weighted mean over the attended rows; nonzero at
 /// g = 0, where the deep rows hold no probability.
-fn gate_gradient<'a>(
+pub(super) fn gate_gradient<'a>(
     cache: &Cache,
     head: usize,
     (attended, probabilities): (impl Iterator<Item = &'a [f32]>, &[f32]),
@@ -171,7 +171,7 @@ fn gate_gradient<'a>(
         .sum()
 }
 
-fn score_adjoint<'a>(
+pub(super) fn score_adjoint<'a>(
     rows: impl Iterator<Item = &'a [f32]>,
     summary: &[f32],
     probabilities: &[f32],
@@ -187,7 +187,7 @@ fn score_adjoint<'a>(
 }
 
 /// Row adjoints of one head; `distance_of(pos)` is row `pos`'s rope distance.
-fn add_prefix(
+pub(super) fn add_prefix(
     prefix: &mut [f32],
     (scores, probabilities): (&[f32], &[f32]),
     key: &[f32],
