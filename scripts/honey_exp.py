@@ -16,6 +16,22 @@ LOCK = ROOT / "work" / "build.lock"
 MIN_FREE_GB = 6.0
 
 
+TEMPLATE = """# Experiment: {name}
+
+Fill every heading before code is written (docs/HONEY-GROUPS.md 18.4).
+
+## Question
+## Reference arm (same bench line: 98,304 anchors)
+## Ledger rows this responds to (F-ids from 16.5), or "new idea"
+## What this changes that those rows said could change the outcome
+## Arms
+## Signals to read first
+## Pre-registered failure hypothesis
+## Tuning arms if it fails
+## Result (written when the experiment ends, before merge or parking)
+"""
+
+
 class MemoryStatus(ctypes.Structure):
     """Win32 MEMORYSTATUSEX."""
     _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
@@ -44,6 +60,7 @@ def new(name, base):
         raise SystemExit(f"{tree} already exists")
     TREES.mkdir(exist_ok=True)
     run(["git", "worktree", "add", "-b", f"exp/{name}", str(tree), base], ROOT)
+    (tree / "EXPERIMENT.md").write_text(TEMPLATE.format(name=name), encoding="utf-8")
     print(f"worktree {tree} on branch exp/{name}; build with: honey_exp.py build {name}")
 
 
