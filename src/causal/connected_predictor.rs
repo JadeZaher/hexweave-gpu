@@ -1,5 +1,8 @@
 //! Calibrated observed-credit FP32 predictor with explicit Adam state; see CONNECTED.md.
 
+#[path = "connected_predictor_kernels.rs"]
+mod kernels;
+
 use super::connected_calibration::Calibration;
 use super::connected_signal::{cosine, length, Kind, Record};
 use super::geometry::{Geometry, TILES};
@@ -118,17 +121,9 @@ impl Predictor {
         let f = feature_count(self.geometry);
         norm::vector(features, f)?;
         let scale = (f as f64).sqrt().recip();
-        let values: Vec<f32> = self
-            .weights
-            .chunks_exact(f)
-            .map(|row| {
-                (row.iter()
-                    .zip(features)
-                    .map(|(w, x)| f64::from(*w) * f64::from(*x))
-                    .sum::<f64>()
-                    * scale)
-                    .tanh() as f32
-            })
+        let values: Vec<f32> = kernels::row_sums(&self.weights, features)
+            .into_iter()
+            .map(|sum| (sum * scale).tanh() as f32)
             .collect();
         norm::vector(&values, self.geometry.width)?;
         Ok(values)
@@ -198,14 +193,16 @@ impl Predictor {
         let exponent = self.steps().min(1_048_576) as i32;
         let b1 = 1.0 - 0.9f64.powi(exponent);
         let b2 = 1.0 - 0.999f64.powi(exponent);
-        for (index, weight) in self.weights.iter_mut().enumerate() {
-            let g = upstream[index / f] * f64::from(features[index % f]) * scale;
-            let m = 0.9 * f64::from(self.moments[2 * index]) + 0.1 * g;
-            let v = 0.999 * f64::from(self.moments[2 * index + 1]) + 0.001 * g * g;
-            self.moments[2 * index] = m as f32;
-            self.moments[2 * index + 1] = v as f32;
-            *weight = (f64::from(*weight) - rate * (m / b1) / ((v / b2).sqrt() + 1e-8)) as f32;
-        }
+        norm::vector(features, f)?;
+        ensure!(
+            upstream.len() * f == self.weights.len(),
+            "predictor upstream shape"
+        );
+        kernels::adam(
+            (&mut self.weights, &mut self.moments),
+            (upstream, features),
+            (scale, rate, b1, b2),
+        );
         self.validate(self.geometry)
     }
 }
