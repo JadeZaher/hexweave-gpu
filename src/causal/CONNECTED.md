@@ -1216,6 +1216,18 @@ after `context` (sum over the continuation bytes of -log2 p(byte | everything be
   evaluation does (`probe::score_with`), so memory reads see earlier batches only; records and
   trace memory, with and without deep rows, take the same path as evaluation. The test ties the
   per-byte sum to `probe::score` (`nll_sum`), the held-out evaluation scorer, on the same bytes.
+- Preamble: `--preamble-file <path>` replaces the fixed passage. The window is then the newest
+  `data.window` bytes of preamble + context (the trainer's window rule), with no held-out text
+  at all; a preamble shorter than the window is not padded. Bytes are raw, so a preamble can
+  carry the corpus document separator 0x03 and newlines. The rubric builds in-register
+  preambles (whole training documents of the item's register, `scripts/honey_preamble.py`).
+- `hexweave complete --prompt-file <path>` takes the whole prompt from a file (valid UTF-8,
+  otherwise raw: 0x03 and newlines allowed). `story_opening` pads with `window - prompt.len()`
+  held-out bytes (`decoding.rs:104`), so a prompt of at least `window` bytes gets no fixed
+  passage; generation then starts from a lone 0x03 lead and `recent_window` keeps the newest
+  bytes (`connected_eval_replay.rs:251-267`). Connected prompts may now be up to 16,384 bytes
+  (`MAX_LANDMARK_BYTES`, was the 1,024-byte geometry context); `window` is still checked against
+  the landmark ceiling. The 4K log_spans configs use `data.window` 4095.
 - Output has no clocks or paths, so two calls print identical text. Scratch is
   `work/inference/` under the working directory and is removed.
 

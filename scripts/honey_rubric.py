@@ -11,7 +11,8 @@ Sampling and scoring put a preamble of real documents of the prompt's register b
 passage, and rows say which was used. --cross-register also runs each register after the other's preamble.
 Reads only the public training text. See docs/HONEY-GROUPS.md section 18 and docs/rubric-judge.md.
 Runs, corpora and binaries are found in the main checkout when this is a worktree (HEXWEAVE_DATA_ROOT
-overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides).
+overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides);
+HEXWEAVE_PAIRS names another pair file (a subset for a quick check).
 """
 import argparse, collections, hashlib, json, math, os, pathlib, random, re, subprocess, sys, time
 
@@ -34,7 +35,7 @@ def data_root():
 DATA = data_root()
 TRAIN = DATA / "work/corpora/mixed-tiny-wiki/train.txt"
 OUT = pathlib.Path(os.environ.get("HEXWEAVE_RUBRIC_OUT") or DATA / "work/rubric")
-PAIRS = ROOT / "datasets/rubric/minimal_pairs.jsonl"
+PAIRS = pathlib.Path(os.environ.get("HEXWEAVE_PAIRS") or ROOT / "datasets/rubric/minimal_pairs.jsonl")
 FIT_BYTES = 10_000_000          # vocabulary, word pairs and the bigram floor are fitted on this prefix
 CEILING_FROM = 11_000_000       # real-text samples are drawn after this offset, unseen by the fit
 BENCH_ANCHORS = 98_304
