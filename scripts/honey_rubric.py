@@ -392,12 +392,16 @@ def supports_prompt_file(binary):
 def sample_text(binary, run, checkpoint, prompt, seed, prompt_file=None):
     """One nucleus sample (top-p 0.9, temperature 0.8) of 200 bytes after `prompt` or a prompt file."""
     source = ["--prompt-file", str(prompt_file)] if prompt_file else ["--prompt", prompt]
-    done = subprocess.run(
-        [str(binary), "complete", "--config", f"work/core-runs/{run}.json", "--checkpoint", checkpoint,
-         *source, "--max-new-bytes", str(SAMPLE_BYTES), "--top-p", "0.9", "--temperature", "0.8",
-         "--seed", str(seed)], cwd=DATA, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    command = [str(binary), "complete", "--config", f"work/core-runs/{run}.json", "--checkpoint", checkpoint,
+               *source, "--max-new-bytes", str(SAMPLE_BYTES), "--top-p", "0.9", "--temperature", "0.8",
+               "--seed", str(seed)]
+    for attempt in range(4):    # retries: process start can fail while trainers load the machine
+        done = subprocess.run(command, cwd=DATA, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if done.returncode == 0:
+            break
+        time.sleep(30 * (attempt + 1))
     if done.returncode != 0:
-        raise SystemExit(f"complete failed: {done.stderr[-400:]}")
+        raise SystemExit(f"complete failed (exit {done.returncode}): {done.stderr[-400:]} {done.stdout[-200:]}")
     reply = json.loads(done.stdout)
     return reply.get("completion") or reply.get("text") or reply.get("generated") or ""
 
