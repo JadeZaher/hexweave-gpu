@@ -72,11 +72,13 @@ pub(super) fn wave<S: TrainingSource>(
     let rows = batch.as_ref().zip(held.as_ref());
     let (mut traces, reads) = forward(state, store, &options, &revisions, (&windows, rows))?;
     let clock = lap(phase_clock::ROUTE, clock);
+    let started = Instant::now();
     let tasks = traces
         .iter()
         .zip(&windows)
         .map(|(trace, window)| state.shared.task(&trace.output, window.target))
         .collect::<Result<Vec<_>>>()?;
+    phase_clock::tile_lap(phase_clock::TASK, started);
     let clock = lap(phase_clock::GATHER, clock);
     let mean = windows.iter().map(|window| window.scale).sum::<f64>() / windows.len() as f64;
     let scale = rate_scale(&options, mean);
@@ -105,12 +107,14 @@ pub(super) fn wave<S: TrainingSource>(
     }
     state.deep = held;
     let clock = Instant::now();
+    let started = clock;
     let credits = windows
         .iter()
         .zip(tasks)
         .zip(adjoints)
         .map(|((window, task), adjoint)| credit(&state.shared, window, task, adjoint))
         .collect::<Result<Vec<_>>>()?;
+    phase_clock::tile_lap(phase_clock::CREDIT, started);
     let clock = lap(phase_clock::GATHER, clock);
     let (loss, visited) = positions(
         state,

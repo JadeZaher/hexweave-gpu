@@ -1003,6 +1003,17 @@ upper bound under landmark spans). Logs and the report add `wave_order` and
 (process lifetime); `paging.peak_resident` is the store's loaded-tile peak. Untested: the
 GPU wave queue under tile order (19 flushes per wave) and any quality effect.
 
+### Tile clock
+Under `anchor_batch > 1` the run log carries `tile_seconds` beside `phase_seconds`
+(`connected_phase_clock.rs`, docs/HONEY-GROUPS.md §19 H0): cumulative process-lifetime
+seconds of `attn_fwd`, `pulse_fwd`, `ffn_fwd`, `norm_route` (visit validation, the residual
+RMS norms and the output assembly, forward and backward), `ffn_bwd`, `pulse_bwd`, `attn_bwd`
+(including routing policy credit when present), `grad_object` (per-visit `TileGradients`
+allocation, its two validations and the accumulator add; under batched visits the final
+check of the tile sum), `task` and `credit` (tile-order readout and credit passes), and
+`flush` and `apply` inside the tile step. The parts nest inside the phases; they are
+relaxed atomic counters and never state. Evaluation and completion visits also count.
+
 ### Trace memory
 `connected.memory_kind: "trace"` (default `"records"`, then omitted from serialization so
 earlier identities hold) replaces the source of every tile's `history` input with the tile's

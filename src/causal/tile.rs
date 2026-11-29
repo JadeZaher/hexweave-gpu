@@ -1,5 +1,6 @@
 //! One routed attention/FFN/modulation block and its two-phase adjoint; see STUDY.md.
 
+use super::connected_phase_clock::{tile_lap, ATTN_FWD, FFN_FWD, NORM_ROUTE, PULSE_FWD};
 use super::geometry::{Geometry, EVIDENCE_RULE, MATRIX_COUNT};
 use super::tile_gradients::TileGradients;
 use super::{attention, ffn, norm, pulse, routing};
@@ -234,6 +235,7 @@ impl Tile {
         deep: Vec<f32>,
         history: &[f32],
     ) -> Result<Cache> {
+        let clock = std::time::Instant::now();
         let d = self.geometry.width;
         norm::vector(input, d)?;
         norm::vector(history, d)?;
@@ -250,7 +252,9 @@ impl Tile {
         );
         norm::finite(&deep)?;
         ensure!(deep.len().is_multiple_of(d), "invalid deep row shape");
+        let clock = tile_lap(NORM_ROUTE, clock);
         let attention = attention::forward_rows(self, input, memory, deep)?;
+        let clock = tile_lap(ATTN_FWD, clock);
         let knobs = super::tuning::current();
         let u: Vec<_> = input
             .iter()
@@ -258,7 +262,9 @@ impl Tile {
             .map(|(x, o)| x + knobs.attention_mix * o)
             .collect();
         let normalized = norm::rms(&u)?;
+        let clock = tile_lap(NORM_ROUTE, clock);
         let pulse = pulse::forward(self, &normalized.values, history)?;
+        let clock = tile_lap(PULSE_FWD, clock);
         let ffn = ffn::forward_visit(
             self,
             &normalized.values,
@@ -267,6 +273,7 @@ impl Tile {
             memory,
             history,
         )?;
+        let clock = tile_lap(FFN_FWD, clock);
         let output: Vec<_> = u
             .iter()
             .enumerate()
@@ -278,6 +285,7 @@ impl Tile {
         } else {
             None
         };
+        tile_lap(NORM_ROUTE, clock);
         Ok(Cache {
             attention,
             normalized,

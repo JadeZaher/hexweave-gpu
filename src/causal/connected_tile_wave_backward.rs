@@ -5,7 +5,7 @@ use super::super::connected_anchor::Frame;
 use super::super::connected_config::Options;
 use super::super::connected_deep::{self as deep, Batch};
 use super::super::connected_lane_apply::Accumulator;
-use super::super::connected_phase_clock::{self as phase_clock, lap};
+use super::super::connected_phase_clock::{self as phase_clock, lap, tile_lap};
 use super::super::connected_restart as restart;
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
@@ -78,7 +78,9 @@ pub(super) fn backward(
                 adjoint
                     .norms
                     .push(super::super::connected_signal::length(&adjoint.upstream));
+                let started = Instant::now();
                 let mut gradient = TileGradients::zeros(geometry, tile_id)?;
+                tile_lap(phase_clock::GRAD_OBJECT, started);
                 let deep = match (&mut credit, rows) {
                     (Some(credit), Some((batch, held))) => {
                         Some((credit, (batch, held, previous.as_slice()), gate))
@@ -98,7 +100,9 @@ pub(super) fn backward(
                     let gate = Traces::gate_gradient(read, &history_adjoint);
                     gates.iter_mut().zip(gate).for_each(|(sum, g)| *sum += g);
                 }
+                let started = Instant::now();
                 sum.add_exact(tile_id, gradient)?;
+                tile_lap(phase_clock::GRAD_OBJECT, started);
             }
             Ok(())
         })?;
@@ -189,7 +193,9 @@ fn step_tile(
     };
     let mut lease = store.checkout(tile)?;
     let update = (|| {
+        let started = Instant::now();
         super::super::gpu_live::flush_wave_tile(lease.tile(), &mut mean, count)?;
+        let started = tile_lap(phase_clock::FLUSH, started);
         restart::observe_gradient(state, tile, &mean);
         let factor =
             super::super::connected_balance::rate_factor_at(&options, state, tile, anchor)?;
@@ -202,6 +208,7 @@ fn step_tile(
         if let Some(gradient) = &deep_gradient {
             deep::train(tile_ref, gradient, rate);
         }
+        tile_lap(phase_clock::APPLY, started);
         Ok(update)
     })();
     match update {
