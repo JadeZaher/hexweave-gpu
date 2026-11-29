@@ -441,7 +441,8 @@ def score(run, checkpoint, binary=None, padding="in-register", cross=False, all_
 
 def table():
     """One row per scored run."""
-    rows = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(OUT.glob("*-a0*.json"))]
+    rows = [row for row in (json.loads(path.read_text(encoding="utf-8")) for path in sorted(OUT.glob("*-a0*.json")))
+            if "run" in row]
     width = max((len(row["run"]) for row in rows), default=10)
     print(f"{'run':<{width}}  anchors  bits/byte  language  real  long  pairs  norep  regis  reason  sent-acc"
           "  train-min  anc/s  pad  n    ref")

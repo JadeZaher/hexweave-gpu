@@ -27,6 +27,7 @@ Both bench-line models sit at or near the bigram floor on every family (about 50
 If the floor is above chance on a family, rewrite that family's pairs so the differing words match in letters and frequency and re-run the check. If models sit at chance, keep the set for later bench lines (196,608 and up) and rely on the judged score meanwhile. If scores depend on the window padding, add a second fixed padding passage and report both.
 
 ## Result (written when the experiment ends, before merge or parking)
+Fleet scoring (stage 2): continuations of different items share each tile pass (`connected_eval_fleet*.rs`, CONNECTED.md Score probe). On honey-i1-stories-only at a000000098304, 157 story items (314 continuations): 72 s fleet against 142 s one continuation at a time, bits identical on all 157 items and on 20 items at a000000032768 too. The earlier 7 s per continuation did not reproduce on the merged baseline (0.74 s per continuation, same for the pre-merge binary), so tile loading is no longer the cost: store read time was 1.2 s of 18.8 s on 20 items, and building each position's 4,095-byte prefix is as large as the tile forward. The sha256 re-verify is therefore left on. Sentence accuracy on the story items: 89/157 (56.7 percent) at 98,304 and 86/157 (54.8 percent) at 32,768 against a stories-corpus bigram floor of 80/157 (51.0 percent).
 
 ## Baseline experiment (merged): geometry-dial
 
