@@ -21,6 +21,10 @@ use std::path::Path;
 mod math;
 use math::Map;
 
+#[path = "connected_rotation_mixes.rs"]
+mod mixes;
+use mixes::Mixes;
+
 /// Positions per tile-major batch.
 const BATCH: usize = 32;
 
@@ -32,10 +36,11 @@ pub(in super::super) fn rotation_path(
     config: &Path,
     checkpoint: &str,
     positions: usize,
+    mixes: bool,
 ) -> Result<Value> {
     let config: Config = serde_json::from_slice(&std::fs::read(config)?)?;
     config.validate()?;
-    rotation(&config, checkpoint, positions, Geometry::candidate())
+    rotation(&config, checkpoint, positions, mixes, Geometry::candidate())
 }
 
 /// `rotation_path` on a parsed config and explicit geometry; refuses any state change.
@@ -43,6 +48,7 @@ pub(super) fn rotation(
     config: &Config,
     checkpoint: &str,
     positions: usize,
+    mixes: bool,
     geometry: Geometry,
 ) -> Result<Value> {
     ensure!(
@@ -91,7 +97,7 @@ pub(super) fn rotation(
     let corpus = Corpus::open(root, manifest, (*window).max(32))?;
     let mut store = loaded.store;
     let before = fingerprint(&state, &mut store)?;
-    let mut report = measure(&state, &mut store, &corpus, positions)?;
+    let mut report = measure(&state, &mut store, &corpus, (positions, mixes))?;
     ensure!(
         before == fingerprint(&state, &mut store)?
             && hash == io::checkpoint_hash(&snapshot, geometry)?,
@@ -117,18 +123,24 @@ struct Samples {
 }
 
 /// Fits on the first half of `positions` training-stream positions, reports on the second.
-fn measure(state: &State, store: &mut Store, corpus: &Corpus, positions: usize) -> Result<Value> {
+fn measure(
+    state: &State,
+    store: &mut Store,
+    corpus: &Corpus,
+    (positions, mixes): (usize, bool),
+) -> Result<Value> {
     tuning::set_connected(&state.options);
     // A scratch copy: memory reads update its counters, never the loaded state.
     let mut probe = State::restore(&state.payloads()?, state.geometry, state.seed)?;
     probe.attach_view(store.view)?;
     let width = state.geometry.width;
     let half = positions / 2;
-    let fit = collect(&mut probe, store, corpus, half, None)?;
+    let fit = collect(&mut probe, store, corpus, half, (None, None))?;
     let skips: Vec<Map> = INTERIOR
         .map(|j| Map::rotation(&fit.inputs[j], &fit.outputs[j], width))
         .collect();
-    let held = collect(&mut probe, store, corpus, half, Some(&skips))?;
+    let mut mixed = mixes.then(Mixes::new);
+    let held = collect(&mut probe, store, corpus, half, (Some(&skips), mixed.as_mut()))?;
     let pairs: Vec<Value> = (0..TILES - 1)
         .map(|k| {
             let (x, y) = (&fit.outputs[k], &fit.outputs[k + 1]);
@@ -156,7 +168,8 @@ fn measure(state: &State, store: &mut Store, corpus: &Corpus, positions: usize) 
     let mean = |key: &str, values: &[Value]| {
         values.iter().filter_map(|v| v[key].as_f64()).sum::<f64>() / values.len() as f64
     };
-    Ok(json!({
+    let mixes = mixed.map(|sums| sums.report(count, held.loss / count, &skips));
+    let mut report = json!({
         "probe": "rotation-v1", "positions": positions, "fit_positions": half,
         "report_positions": held.count, "loss": held.loss / count,
         "pairs": pairs, "skips": skips,
@@ -165,17 +178,21 @@ fn measure(state: &State, store: &mut Store, corpus: &Corpus, positions: usize) 
             "linear": mean("linear", &pairs),
             "identity_skip_loss": mean("identity_skip_loss", &skips),
             "rotation_skip_loss": mean("rotation_skip_loss", &skips)},
-    }))
+    });
+    if let Some(mixes) = mixes {
+        report["mixes"] = mixes;
+    }
+    Ok(report)
 }
 
 /// `count` consecutive positions from the probe cursor in tile-major batches; with `skips`,
-/// also each interior skip's continuation loss.
+/// also each interior skip's continuation loss, and with `mixes` the W0 weight-mean losses.
 fn collect(
     probe: &mut State,
     store: &mut Store,
     corpus: &Corpus,
     count: usize,
-    skips: Option<&[Map]>,
+    (skips, mut mixes): (Option<&[Map]>, Option<&mut Mixes>),
 ) -> Result<Samples> {
     let options: Options = probe.options;
     let mut samples = Samples {
@@ -211,6 +228,9 @@ fn collect(
                 skips,
                 &mut samples.skipped,
             )?;
+        }
+        if let Some(mixes) = mixes.as_deref_mut() {
+            mixes.add(probe, store, (&windows, &traces))?;
         }
         for _ in 0..size {
             corpus.advance_anchor(&mut probe.cursor)?;

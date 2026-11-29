@@ -6,7 +6,7 @@ use std::path::Path;
 mod causal_cli;
 
 const USAGE: &str = "hexweave plan --config <path>\nhexweave smoke [--steps 4] [--seed 7]\nhexweave causal plan\nhexweave train --config <core-run.json>\nhexweave complete --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --prompt <text> [--max-new-bytes 160] [--top-p P [--temperature 1.0] [--seed 0]] [--trace-bytes 0..16] [--feedback generated|prompt-only] [--quantize-audit]\nhexweave reach --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--spans 32]
-hexweave probe-rotation --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 4096]";
+hexweave probe-rotation --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 4096] [--mixes]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -136,22 +136,28 @@ fn reach(args: &[String]) -> Result<serde_json::Value> {
 }
 
 fn probe_rotation(args: &[String]) -> Result<serde_json::Value> {
-    let (mut config, mut checkpoint, mut positions) = (None, None, None);
-    for pair in args.chunks(2) {
-        match (pair[0].as_str(), pair.get(1)) {
+    const FORM: &str =
+        "expected probe-rotation --config <path> --checkpoint <name> [--positions N] [--mixes]";
+    let (mut config, mut checkpoint, mut positions, mut mixes) = (None, None, None, false);
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        if flag == "--mixes" && !mixes {
+            mixes = true;
+            continue;
+        }
+        match (flag.as_str(), rest.next()) {
             ("--config", Some(value)) if config.is_none() => config = Some(value),
             ("--checkpoint", Some(value)) if checkpoint.is_none() => checkpoint = Some(value),
             ("--positions", Some(value)) if positions.is_none() => {
                 positions = Some(value.parse().context("invalid positions")?)
             }
-            _ => {
-                bail!("expected probe-rotation --config <path> --checkpoint <name> [--positions N]")
-            }
+            _ => bail!(FORM),
         }
     }
     let config = config.context("probe-rotation needs --config")?;
     let checkpoint = checkpoint.context("probe-rotation needs --checkpoint")?;
-    hexweave::causal::probe_rotation(Path::new(config), checkpoint, positions.unwrap_or(4096))
+    let positions = positions.unwrap_or(4096);
+    hexweave::causal::probe_rotation(Path::new(config), checkpoint, positions, mixes)
 }
 
 fn train(args: &[String]) -> Result<serde_json::Value> {

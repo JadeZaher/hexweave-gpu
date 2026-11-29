@@ -1194,6 +1194,23 @@ The first half fits, the second half reports.
   entry state, the window's newest row, with no tile). Intermediate states are post-visit
   normalized exactly as the final one. The probe refuses `deep_rows` checkpoints (its skip
   continuations do not rebuild deep rows).
+- Weight mixes (`--mixes`, default off: without it the JSON is unchanged; W0 of
+  HONEY-GROUPS.md §22; `connected_rotation_mixes.rs`, `connected_rotation_mean.rs`): a
+  `mixes` block of report-half losses. For each consecutive path pair (j, j+1) with tiles A, B
+  and mean tile M: `mean_once` (steps j, j+1 replaced by one pass through M), `mean_twice`
+  (two passes through M), `a_twice`, `b_twice` (two passes through A or B: the control for
+  losing the other tile's weights) and `mean_both` (both steps stay, each runs M). `far_pairs`
+  (j, j+9, j in 0,2..10 while on the path) report `mean_both`, `a_both`, `b_both` (both steps
+  run A, or B). Each row carries the unreplaced loss and the identity-skip losses of its two
+  steps (null at the path ends); `mean` and `far_mean` average over pairs. M averages, in the
+  FP32 weight views the forward reads (`Tile::weights`; for MXFP4 runs those are the
+  dequantized views, so M is an FP32 mean of two quantized views), Q K V O G A DOWN CURVE U and
+  rows `[0, 2d)` of P; ROUTER and P's route rows stay each tile's own (unused on the sweep path; their shapes differ by tile, so each tile's mean copy keeps its own). Each
+  pass keeps its tile object's identity: `tile.id` (FFN slice mask) and memory (records at
+  `tile.id`, or the tile's traces); `mean_once` and `mean_twice` use A's, `mean_both` uses A's
+  at step j and B's at step j+1. Residency: pairs run one at a time, tile-major over the
+  remaining steps; a pair holds clones of A and B (read one after the other through the store,
+  so its resident cap holds) plus the derived mean; none is written back.
 
 ### Lambert plasticity (experimental)
 

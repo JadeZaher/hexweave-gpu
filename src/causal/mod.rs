@@ -241,10 +241,11 @@ pub fn probe_rotation(
     config: &std::path::Path,
     checkpoint: &str,
     positions: usize,
+    mixes: bool,
 ) -> anyhow::Result<serde_json::Value> {
     std::thread::scope(|scope| {
         scope
-            .spawn(|| connected_completion::rotation_path(config, checkpoint, positions))
+            .spawn(|| connected_completion::rotation_path(config, checkpoint, positions, mixes))
             .join()
             .map_err(|_| anyhow::anyhow!("rotation probe thread panicked"))?
     })
