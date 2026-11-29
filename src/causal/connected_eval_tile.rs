@@ -8,6 +8,7 @@ use super::super::super::connected_sweep::path;
 use super::super::super::geometry::TILES;
 use super::super::super::norm;
 use super::super::super::store_api::TileStore;
+use super::super::super::tile::{Reverse, Tile, Visit};
 use super::Replay;
 use anyhow::{ensure, Result};
 
@@ -45,11 +46,21 @@ impl Replay<'_> {
             .iter()
             .map(|task| task.input_correction.clone())
             .collect();
+        let batch_visits = self.state.options.batch_visits;
         let mut corrections: Vec<Vec<Vec<f32>>> =
             items.iter().map(|_| Vec::with_capacity(TILES)).collect();
         for depth in (0..TILES).rev() {
             let tile_id = path()[depth].tile;
             self.store.read(tile_id, |tile| {
+                if tile.batched(batch_visits) {
+                    return observe_batch(
+                        tile,
+                        depth,
+                        (&traces, &prefixes),
+                        &mut upstreams,
+                        &mut corrections,
+                    );
+                }
                 let jobs = traces.iter().zip(&prefixes).zip(&mut upstreams);
                 for (((trace, prefix), upstream), corrected) in jobs.zip(&mut corrections) {
                     let frame = &trace.frames[depth];
@@ -105,7 +116,7 @@ impl Replay<'_> {
         let revisions = std::array::from_fn(|id| self.store.slots[id].meta.revision);
         let shared_revision = state.shared_latent.as_ref().map_or(0, |value| value.step);
         let versions = self.store.versions()?;
-        let geometry = state.geometry;
+        let (geometry, batch_visits) = (state.geometry, state.options.batch_visits);
         let mut inputs: Vec<Vec<f32>> = prefixes
             .iter()
             .map(|p| p.initial(geometry).to_vec())
@@ -138,6 +149,20 @@ impl Replay<'_> {
                 let zero = Gate::new(geometry.width);
                 let gate = tile.deep.as_deref().unwrap_or(&zero);
                 let jobs = prefixes.iter().zip(&inputs).zip(&histories).enumerate();
+                if tile.batched(batch_visits) {
+                    let visits = jobs.map(|(index, ((prefix, input), history))| Visit {
+                        input,
+                        memory: &prefix.memory,
+                        deep: match rows {
+                            Some((batch, held)) if depth > 0 => {
+                                batch.rows(held, &previous, (index, depth), gate)
+                            }
+                            _ => Vec::new(),
+                        },
+                        history,
+                    });
+                    return tile.forward_batch(visits.collect());
+                }
                 jobs.map(|(index, ((prefix, input), history))| match rows {
                     Some((batch, held)) if depth > 0 && !batch.sources[index].is_empty() => {
                         let deep = batch.rows(held, &previous, (index, depth), gate);
@@ -209,4 +234,36 @@ impl Replay<'_> {
         }
         Ok(())
     }
+}
+
+/// One tile's observe backward for the whole batch (no parameter sink), per-position
+/// corrections first in order, as the per-visit loop records them.
+fn observe_batch(
+    tile: &Tile,
+    depth: usize,
+    (traces, prefixes): (&[Trace], &[super::Prefix]),
+    upstreams: &mut [Vec<f32>],
+    corrections: &mut [Vec<Vec<f32>>],
+) -> Result<()> {
+    for ((trace, upstream), corrected) in traces.iter().zip(upstreams.iter()).zip(corrections) {
+        ensure!(
+            tile.version == trace.frames[depth].version,
+            "stale connected anchor frame"
+        );
+        corrected.push(norm::unit_clip(upstream)?);
+    }
+    let jobs = (traces.iter().zip(prefixes).zip(upstreams.iter()))
+        .map(|((trace, prefix), upstream)| Reverse {
+            cache: &trace.frames[depth].cache,
+            memory: &prefix.memory,
+            upstream,
+            prefix: None,
+            deep: None,
+        })
+        .collect();
+    let results = tile.backward_batch(jobs, None)?;
+    for (upstream, (result, _)) in upstreams.iter_mut().zip(results) {
+        *upstream = result;
+    }
+    Ok(())
 }

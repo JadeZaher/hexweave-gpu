@@ -94,6 +94,9 @@ pub(super) struct Options {
     /// Deep-row adjoints reach earlier same-wave positions (false: detached rows).
     #[serde(skip_serializing_if = "is_true")]
     pub deep_rows_credit: bool,
+    /// Tile order runs a loaded tile's N visits batched (bitwise equal; never run identity).
+    #[serde(skip_serializing)]
+    pub batch_visits: bool,
     #[serde(default, skip_serializing)]
     pub write_behind_tiles: usize,
     #[serde(default, skip_serializing)]
@@ -162,6 +165,7 @@ impl Default for Options {
             wave_rate_scale: true,
             deep_rows: 0,
             deep_rows_credit: true,
+            batch_visits: true,
             write_behind_tiles: 0,
             resident_tiles: None,
             history: true,
@@ -276,9 +280,10 @@ impl Options {
         Ok(())
     }
 
-    /// These options with `paging`'s store-only controls, which a resume may change.
+    /// These options with `paging`'s store-only and execution controls, which a resume may change.
     pub fn with_paging(self, paging: &Self) -> Self {
         Self {
+            batch_visits: paging.batch_visits,
             write_behind_tiles: paging.write_behind_tiles,
             resident_tiles: paging.resident_tiles,
             ..self

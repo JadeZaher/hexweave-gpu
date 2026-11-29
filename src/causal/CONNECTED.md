@@ -1014,6 +1014,36 @@ check of the tile sum), `task` and `credit` (tile-order readout and credit passe
 `flush` and `apply` inside the tile step. The parts nest inside the phases; they are
 relaxed atomic counters and never state. Evaluation and completion visits also count.
 
+### Batched visits
+`connected.batch_visits` (default true; never serialized, so never run identity, and a resume
+may change it through `Options::with_paging`) runs a loaded tile's N tile-order visits as one
+batch: `Tile::forward_batch` / `backward_batch` (`tile_batch.rs`, `tile_batch_reverse.rs`,
+`attention_batch.rs`), called from pass 2, pass 4 and tile-major evaluation. Results are
+bitwise equal to one visit at a time (docs/HONEY-GROUPS.md §19 H1;
+`connected_batch_contracts.rs`), for three reasons:
+
+- Position lanes (`position_lanes.rs`): a product runs one AVX2 lane per position over a
+  transposed input; each lane computes `acc = acc + w * x` per column in column order from
+  the seed `f32: Sum` itself uses (taken from `std::iter::empty::<f32>().sum()`), mul and add
+  separately rounded, so it is `rows_product`'s iterator sum exactly. Transposes keep each
+  output element's row order and run lanes across columns, reusing each weight row for all
+  positions in 64-column blocks. Tails pad lanes (discarded); no AVX2 means scalar loops.
+- Direct accumulation: each position's weight terms add `(l * scale) * r` straight into the
+  tile's exact sum (`Accumulator::exact_sum`), in cursor order. This equals building a zeroed
+  `TileGradients` per visit and adding it because every sum element receives at most one term
+  per visit (heads own disjoint K/V rows, CURVE entries are per channel and segment, policy
+  credit never runs in a wave) and the sum is never -0.0 (it starts at +0.0, and a rounded
+  sum is -0.0 only when both addends are), so `s + (0 + t) == s + t`. The per-call
+  whole-matrix finite scans are replaced by one `validate` of the sum per tile.
+- Everything else per position (rope dots, softmax, curve, slice seed, deep-row credit, trace
+  gate gradients, the GPU FFN-backward queue) runs the per-visit code in cursor order, and
+  per-visit telemetry (`deep::observe_rows`, trace reads) is fed the same values in order.
+
+A tile runs batched only with an explicit weight view (`precision` not ternary) and host
+attention and FFN (`gpu_live::host_batch`: rope or no device, and inside a wave without
+`full_gpu_visits`), which applies those refusals' state change once. The windowed FFN slice
+still computes full products and masks after them (`ffn.rs`); unchanged in H1.
+
 ### Trace memory
 `connected.memory_kind: "trace"` (default `"records"`, then omitted from serialization so
 earlier identities hold) replaces the source of every tile's `history` input with the tile's

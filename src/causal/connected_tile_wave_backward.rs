@@ -15,7 +15,7 @@ use super::super::connected_update::{apply, Mode, UpdateMetrics};
 use super::super::geometry::TILES;
 use super::super::norm;
 use super::super::shared::Task;
-use super::super::tile::{Cache, Tile};
+use super::super::tile::{Cache, Reverse, Tile};
 use super::super::tile_gradients::TileGradients;
 use super::{admit, Adjoint, Trace, Window};
 use anyhow::{ensure, Context, Result};
@@ -65,6 +65,17 @@ pub(super) fn backward(
         store.read(tile_id, |tile| {
             let zero = deep::Gate::new(geometry.width);
             let gate = tile.deep.as_deref().unwrap_or(&zero);
+            if tile.batched(options.batch_visits) {
+                let deep = match (&mut credit, rows) {
+                    (Some(credit), Some((batch, held))) => {
+                        Some((credit, (batch, held, previous.as_slice()), gate))
+                    }
+                    _ => None,
+                };
+                let positions = (windows, &*traces, adjoints.as_mut_slice());
+                let at = (depth, options.deep_rows_credit);
+                return batch_backward(tile, positions, at, deep, (&mut sum, &mut gates), reads);
+            }
             let jobs = windows.iter().zip(traces.iter()).zip(adjoints.iter_mut());
             for (index, ((window, trace), adjoint)) in jobs.enumerate() {
                 let frame = &trace.frames[depth];
@@ -170,6 +181,85 @@ fn frame_backward(
             None,
         ),
     }
+}
+
+/// Pass 4 for one loaded tile as one batch: the per-visit bookkeeping in cursor order around
+/// one `backward_batch` whose weight terms add straight into the tile's exact sum, checked
+/// once (CONNECTED.md §Batched visits).
+fn batch_backward(
+    tile: &Tile,
+    (windows, traces, adjoints): (&[Window], &[Trace], &mut [Adjoint]),
+    (depth, upstream_credit): (usize, bool),
+    mut deep: Option<Deep<'_, '_>>,
+    (sum, gates): (&mut Accumulator, &mut [f64; COUNT]),
+    reads: &[Vec<Read>],
+) -> Result<()> {
+    for (trace, adjoint) in traces.iter().zip(adjoints.iter_mut()) {
+        let frame = &trace.frames[depth];
+        ensure!(
+            frame.tile == tile.id && tile.version == frame.version,
+            "stale connected anchor frame"
+        );
+        adjoint
+            .corrections
+            .push(norm::unit_clip(&adjoint.upstream)?);
+        adjoint
+            .norms
+            .push(super::super::connected_signal::length(&adjoint.upstream));
+    }
+    let mut sinks: Vec<Option<Vec<f32>>> = (traces.iter())
+        .map(|trace| {
+            let attended = Tile::deep_rows(&trace.frames[depth].cache);
+            (deep.is_some() && !attended.is_empty()).then(|| vec![0.0; attended.len()])
+        })
+        .collect();
+    let started = Instant::now();
+    let visits = u32::try_from(traces.len())?;
+    let summed = sum.exact_sum(tile.id, tile.geometry, visits)?;
+    tile_lap(phase_clock::GRAD_OBJECT, started);
+    let jobs = traces
+        .iter()
+        .zip(windows)
+        .zip(adjoints.iter_mut())
+        .zip(&mut sinks);
+    let jobs = jobs
+        .map(|(((trace, window), adjoint), rows)| {
+            let Adjoint {
+                upstream, prefix, ..
+            } = adjoint;
+            Reverse {
+                cache: &trace.frames[depth].cache,
+                memory: &window.prefix.memory,
+                upstream,
+                prefix: Some(prefix.as_mut_slice()),
+                deep: rows.as_deref_mut(),
+            }
+        })
+        .collect();
+    let results = tile.backward_batch(jobs, Some(&mut *summed))?;
+    let started = Instant::now();
+    summed.validate(tile.geometry, tile.id)?;
+    tile_lap(phase_clock::GRAD_OBJECT, started);
+    let positions = adjoints.iter_mut().zip(results).zip(sinks);
+    for (index, ((adjoint, (upstream, history_adjoint)), rows)) in positions.enumerate() {
+        if let (Some(rows), Some((credit, (batch, held, previous), gate))) = (rows, deep.as_mut()) {
+            credit.add(
+                batch,
+                held,
+                previous,
+                (index, depth),
+                gate,
+                &rows,
+                upstream_credit,
+            );
+        }
+        adjoint.upstream = upstream;
+        if let Some(read) = reads.get(index).and_then(|reads| reads.get(depth)) {
+            let gate = Traces::gate_gradient(read, &history_adjoint);
+            gates.iter_mut().zip(gate).for_each(|(sum, g)| *sum += g);
+        }
+    }
+    Ok(())
 }
 
 /// One tile's unit-gain mean local step at `local_rate x scale x factor(anchor)`; the GPU wave

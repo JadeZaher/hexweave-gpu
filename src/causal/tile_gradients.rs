@@ -49,6 +49,18 @@ pub(super) fn outer(
 }
 
 pub(super) fn add_outer(output: &mut [f32], left: &[f32], right: &[f32], scale: f32) -> Result<()> {
+    accumulate_outer(output, left, right, scale)?;
+    norm::finite(output)
+}
+
+/// `add_outer` without the whole-output finite scan: batched visits add every position's
+/// term straight into the tile sum and check that sum once (CONNECTED.md §Batched visits).
+pub(super) fn accumulate_outer(
+    output: &mut [f32],
+    left: &[f32],
+    right: &[f32],
+    scale: f32,
+) -> Result<()> {
     ensure!(
         !left.is_empty() && !right.is_empty(),
         "empty outer product shape"
@@ -65,5 +77,5 @@ pub(super) fn add_outer(output: &mut [f32], left: &[f32], right: &[f32], scale: 
             *value += (l * scale) * r;
         }
     }
-    norm::finite(output)
+    Ok(())
 }

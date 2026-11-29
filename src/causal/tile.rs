@@ -17,6 +17,13 @@ mod deep;
 #[path = "tile_reverse.rs"]
 mod reverse;
 
+#[path = "tile_batch.rs"]
+mod batch;
+pub(super) use batch::{Reverse, Visit};
+
+#[path = "tile_batch_reverse.rs"]
+mod batch_reverse;
+
 #[derive(Clone)]
 pub(super) struct Tile {
     pub geometry: Geometry,
@@ -237,21 +244,7 @@ impl Tile {
     ) -> Result<Cache> {
         let clock = std::time::Instant::now();
         let d = self.geometry.width;
-        norm::vector(input, d)?;
-        norm::vector(history, d)?;
-        ensure!(
-            !memory.is_empty()
-                && memory.len().is_multiple_of(d)
-                && memory.len() / d <= self.geometry.context,
-            "invalid immutable prefix shape"
-        );
-        norm::finite(memory)?;
-        ensure!(
-            history.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() <= 1.000002,
-            "history exceeds unit correction bound"
-        );
-        norm::finite(&deep)?;
-        ensure!(deep.len().is_multiple_of(d), "invalid deep row shape");
+        self.check_visit(input, memory, &deep, history)?;
         let clock = tile_lap(NORM_ROUTE, clock);
         let attention = attention::forward_rows(self, input, memory, deep)?;
         let clock = tile_lap(ATTN_FWD, clock);

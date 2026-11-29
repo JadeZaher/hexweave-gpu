@@ -143,7 +143,7 @@ fn head_backward(
     Ok(query)
 }
 
-fn score_adjoint<'a>(
+pub(super) fn score_adjoint<'a>(
     rows: impl Iterator<Item = &'a [f32]>,
     summary: &[f32],
     probabilities: &[f32],
@@ -159,7 +159,7 @@ fn score_adjoint<'a>(
 }
 
 /// Row adjoints of one head; `distance_of(pos)` is row `pos`'s rope distance.
-fn add_prefix(
+pub(super) fn add_prefix(
     prefix: &mut [f32],
     (scores, probabilities): (&[f32], &[f32]),
     key: &[f32],

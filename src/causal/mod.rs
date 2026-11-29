@@ -10,6 +10,7 @@ mod assay_state;
 mod assay_update;
 mod attention;
 mod attention_reverse;
+mod attention_batch;
 mod checkpoint_state;
 mod child_io;
 mod config;
@@ -114,6 +115,7 @@ mod history;
 mod immutable;
 mod mxfp4;
 mod norm;
+mod position_lanes;
 mod positions;
 mod predictor;
 #[cfg(test)]

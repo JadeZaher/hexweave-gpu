@@ -221,3 +221,7 @@ fn positions<S: TrainingSource>(
 #[cfg(test)]
 #[path = "connected_tile_wave_contracts.rs"]
 mod contracts;
+
+#[cfg(test)]
+#[path = "connected_batch_contracts.rs"]
+mod batch_contracts;
