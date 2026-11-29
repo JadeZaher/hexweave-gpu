@@ -3,43 +3,19 @@
 //! §Walk routes.
 
 use super::super::connected_sweep::path;
-use super::super::geometry::{mesh, turn, unturn, START_TILE, TILES};
+use super::super::geometry::{mesh, turn, unturn, Geometry, START_TILE, TILES};
 use super::super::tile::Tile;
 use super::super::{norm, routing};
+use super::window::Window;
 use super::Steering;
 use anyhow::{ensure, Result};
 
-/// The wave's mean decision inputs over its positions at one tile.
+/// Mean decision inputs at one depth: the previous block's router inputs (connected_walk_window).
 pub(in crate::causal) struct Mean {
     pub output: Vec<f32>,
     pub heads: Vec<f32>,
     pub latent: Vec<f32>,
     pub history: Vec<f32>,
-}
-
-impl Mean {
-    /// Element-wise means of `(output, heads, latent, history)` rows, summed in f64.
-    pub fn of<'a>(rows: impl Iterator<Item = [&'a [f32]; 4]> + Clone) -> Self {
-        let column = |part: usize| {
-            let mut sum: Vec<f64> = Vec::new();
-            let mut count = 0usize;
-            for row in rows.clone() {
-                sum.resize(row[part].len(), 0.0);
-                sum.iter_mut()
-                    .zip(row[part])
-                    .for_each(|(s, v)| *s += f64::from(*v));
-                count += 1;
-            }
-            let count = count.max(1) as f64;
-            sum.into_iter().map(|s| (s / count) as f32).collect()
-        };
-        Self {
-            output: column(0),
-            heads: column(1),
-            latent: column(2),
-            history: column(3),
-        }
-    }
 }
 
 /// One walk decision taken at a tile: the learned slot, the executed distribution its gradient
@@ -58,6 +34,8 @@ pub(in crate::causal) struct Stats {
     pub factor_sum: f64,
     pub inverted: u64,
     pub turned: u64,
+    /// Largest |centred raw logit| over legal moves of any decision.
+    pub logit_max: f64,
     /// The raw (unadjusted, unmasked) argmax destination of the first decision; None for halt.
     pub first: Option<Option<usize>>,
 }
@@ -80,6 +58,8 @@ pub(in crate::causal) struct Choice {
     pub factor: f64,
     pub inverted: bool,
     pub turned: bool,
+    /// Largest |raw logit - mean legal raw logit| (size of the raw preference).
+    pub logit_max: f64,
 }
 
 /// The executed tile of each action slot at `tile` under turn k: slot j of the router's frame
@@ -173,6 +153,17 @@ pub(in crate::causal) fn decide(
         None => slot,
     };
     let argmax = routing::choose(&distribution, &mut None)?;
+    let legal_logits = || {
+        legal
+            .iter()
+            .zip(logits)
+            .filter(|(n, _)| n.is_some())
+            .map(|(_, l)| f64::from(*l))
+    };
+    let centre = legal_logits().sum::<f64>() / legal_logits().count() as f64;
+    let logit_max = legal_logits()
+        .map(|l| (l - centre).abs())
+        .fold(0.0, f64::max);
     let unturned = mesh().neighbors(tile)?;
     Ok(Some(Choice {
         slot,
@@ -181,15 +172,19 @@ pub(in crate::causal) fn decide(
         factor,
         inverted: steering.factors.is_some() && argmax != plain,
         turned: unturned.get(slot).copied() != targets[slot],
+        logit_max,
     }))
 }
 
-/// Builds a wave route one tile at a time: the sweep path (no steering) or a walk.
+/// Builds a wave route one tile at a time: the sweep path (no steering), a walk decided from
+/// the previous block's mean inputs, or a route already decided for this block (`fixed`).
 pub(in crate::causal) struct Walker {
     steering: Option<Steering>,
     random: Option<u64>,
     visited: [bool; TILES],
     route: WaveRoute,
+    inputs: Option<(Geometry, Window)>,
+    fixed: Option<(Vec<usize>, Vec<Option<usize>>)>,
 }
 
 impl Walker {
@@ -205,6 +200,33 @@ impl Walker {
                 tiles: vec![START_TILE],
                 ..WaveRoute::default()
             },
+            inputs: None,
+            fixed: None,
+        }
+    }
+
+    /// A walk deciding from `window`'s previous-block means.
+    pub fn deciding(
+        steering: Steering,
+        random: Option<u64>,
+        window: &Window,
+        geometry: Geometry,
+    ) -> Self {
+        let inputs = Window {
+            previous: window.previous.clone(),
+            ..Window::default()
+        };
+        Self {
+            inputs: Some((geometry, inputs)),
+            ..Self::new(Some(steering), random)
+        }
+    }
+
+    /// Replays a route already decided for this block.
+    pub fn fixed(route: (Vec<usize>, Vec<Option<usize>>)) -> Self {
+        Self {
+            fixed: Some(route),
+            ..Self::new(None, None)
         }
     }
 
@@ -217,20 +239,17 @@ impl Walker {
             .expect("a route starts at the centre")
     }
 
-    /// Whether `advance` reads the mean inputs (walks below their length).
-    pub fn decides(&self) -> bool {
-        self.steering
-            .is_some_and(|s| self.route.tiles.len() < s.visits)
-    }
-
     /// After running the current tile: its action and the next tile, or None at the route's end.
-    pub fn advance(&mut self, tile: &Tile, mean: Option<Mean>) -> Result<Option<usize>> {
+    pub fn advance(&mut self, tile: &Tile) -> Result<Option<usize>> {
         let depth = self.route.tiles.len() - 1;
-        let action = match (self.steering, mean) {
-            (None, _) => path()[depth]
+        let action = match (&self.fixed, self.steering) {
+            (Some((tiles, actions)), _) => actions[depth].map(|a| (a, tiles[depth + 1], None)),
+            (None, None) => path()[depth]
                 .action
                 .map(|a| (a, path()[depth + 1].tile, None)),
-            (Some(steering), Some(mean)) if self.decides() => {
+            (None, Some(steering)) if self.route.tiles.len() < steering.visits => {
+                let (geometry, inputs) = self.inputs.as_ref().expect("a deciding walk has inputs");
+                let mean = inputs.mean(*geometry, depth, geometry.routes(tile.id)?)?;
                 let logits = routing::logits(tile, &mean.output, &mean.heads, &mean.history)?;
                 if depth == 0 {
                     // Raw argmax over all slots; equal logits take the lowest index.
@@ -258,6 +277,7 @@ impl Walker {
             stats.factor_sum += choice.factor;
             stats.inverted += u64::from(choice.inverted);
             stats.turned += u64::from(choice.turned);
+            stats.logit_max = stats.logit_max.max(choice.logit_max);
             self.route.moves.push(Move {
                 tile: tile.id,
                 slot,

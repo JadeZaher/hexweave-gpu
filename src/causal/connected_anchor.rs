@@ -5,7 +5,7 @@ use super::geometry::{Geometry, TILES};
 use super::shared::{Prefix, Shared};
 use super::store_api::TileStore;
 use super::tile_gradients::TileGradients;
-use super::connected_walk::{Mean, Walker};
+use super::connected_walk::Walker;
 use super::{norm, routing};
 use anyhow::{ensure, Result};
 
@@ -96,18 +96,14 @@ pub(super) fn forward_from<S: TileStore>(
     mut draw: super::connected_route::Draw,
     mut memory: impl FnMut(usize, &[f32]) -> Result<Vec<f32>>,
 ) -> Result<Trace> {
-    // A sweep ignores `visits` and walks every tile (CONNECTED.md §Sweep routes); a walk run
-    // takes its argmax walk of `walk_visits` (CONNECTED.md §Walk routes).
-    let mut walker = (draw.sweep || draw.walk.is_some()).then(|| Walker::new(draw.walk, None));
+    // A sweep ignores `visits` and walks every tile (CONNECTED.md §Sweep routes); walk runs
+    // route through the replay's block window instead (CONNECTED.md §Walk routes).
+    let mut walker = draw.sweep.then(|| Walker::new(None, None));
     ensure!(
         walker.is_some() || (1..=4).contains(&visits),
         "invalid connected visit bound"
     );
-    let visits = match (&walker, draw.walk) {
-        (_, Some(walk)) => walk.visits,
-        (Some(_), None) => TILES,
-        (None, None) => visits,
-    };
+    let visits = if walker.is_some() { TILES } else { visits };
     let mesh = super::geometry::mesh();
     let versions = store.versions()?;
     let (input, read) = entry;
@@ -120,9 +116,7 @@ pub(super) fn forward_from<S: TileStore>(
             ensure!(tile.version == versions[tile_id], "anchor tile changed");
             let (forward, cache) = tile.forward_cached(&input, &prefix.memory, &history)?;
             let choice = if let Some(walker) = walker.as_mut() {
-                let row = [&forward.output[..], &forward.heads, &forward.latent, &history];
-                let mean = walker.decides().then(|| Mean::of(std::iter::once(row)));
-                walker.advance(tile, mean)?.map(|action| (action, None))
+                walker.advance(tile)?.map(|action| (action, None))
             } else if depth + 1 == visits {
                 None
             } else {

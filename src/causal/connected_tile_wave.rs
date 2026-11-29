@@ -72,10 +72,13 @@ pub(super) fn wave<S: TrainingSource>(
         })
         .transpose()?;
     let rows = batch.as_ref().zip(held.as_ref());
-    let steering = walk::Steering::of(&options, state.walk.as_ref());
-    let walker = walk::Walker::new(steering, walk::random(state, state.anchors));
-    let route = (&revisions, walker);
+    let (walker, mut window) = walker(state, &options);
+    let route = (&revisions, walker, window.as_mut());
     let (mut traces, reads, route) = forward(state, store, &options, route, (&windows, rows))?;
+    walk::log_routes(state.anchors..state.anchors + length, &route.tiles);
+    if let (Some(charges), Some(window)) = (state.walk.as_mut(), window) {
+        charges.window = window;
+    }
     let clock = lap(phase_clock::ROUTE, clock);
     let tasks = traces
         .iter()
@@ -87,9 +90,10 @@ pub(super) fn wave<S: TrainingSource>(
     let scale = rate_scale(&options, mean);
     // The tile step's schedule anchor is the wave's last, as at the position-order boundary.
     let anchor = state.anchors + length - 1;
-    // Walk routes train on the wave's mean advantage against the wave-start baseline.
-    let losses = tasks.iter().map(|task| f64::from(task.loss)).sum::<f64>();
-    let advantage = (losses / tasks.len() as f64) as f32 - state.baseline;
+    // Walk routes train on the wave's mean loss against the route baseline before this wave.
+    let losses = tasks.iter().map(|task| f64::from(task.loss)).sum::<f64>() / tasks.len() as f64;
+    let baseline = state.walk.as_ref().map_or(0.0, |charges| charges.baseline);
+    let advantage = (losses - baseline) as f32;
     let (adjoints, updates) = backward(
         state,
         store,
@@ -132,12 +136,29 @@ pub(super) fn wave<S: TrainingSource>(
     )?;
     store.quiescent()?;
     if options.walks() {
-        walk::settle(state, &route)?;
+        walk::settle(state, &route, losses)?;
     }
     let clock = lap(phase_clock::SHARED, clock);
     restart::settle(state, store, source, &start, visited, length)?;
     lap(phase_clock::SETTLE, clock);
     Ok((loss / length as f64) as f32)
+}
+
+/// The wave's route builder: the sweep path, or a walk deciding from the previous wave's
+/// inputs, with the block window taken out of the state to gather this wave's.
+fn walker(state: &mut State, options: &Options) -> (walk::Walker, Option<walk::Window>) {
+    let steering = walk::Steering::of(options, state.walk.as_ref());
+    let random = walk::random(state, state.anchors);
+    let block = state.anchors / u64::from(options.anchor_batch);
+    match (steering, state.walk.as_mut()) {
+        (Some(steering), Some(charges)) => {
+            let mut window = std::mem::take(&mut charges.window);
+            window.begin(block);
+            let walker = walk::Walker::deciding(steering, random, &window, state.geometry);
+            (walker, Some(window))
+        }
+        _ => (walk::Walker::new(None, None), None),
+    }
 }
 
 /// Pass 5a: a position's window adjoint into its E, conv and gate credit, as `gather` ends.

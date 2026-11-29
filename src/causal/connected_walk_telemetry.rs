@@ -4,7 +4,7 @@
 
 use super::super::connected_state::State;
 use super::super::geometry::{TILES, WEDGES};
-use super::{dwell, WaveRoute};
+use super::{crossing, dwell, min_factor, WaveRoute};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
@@ -21,6 +21,8 @@ struct Interval {
     factor: f64,
     inverted: u64,
     turned: u64,
+    logit_max: f64,
+    advances: u64,
 }
 
 const EMPTY: Interval = Interval {
@@ -35,12 +37,14 @@ const EMPTY: Interval = Interval {
     factor: 0.0,
     inverted: 0,
     turned: 0,
+    logit_max: 0.0,
+    advances: 0,
 };
 
 static INTERVAL: Mutex<Interval> = Mutex::new(EMPTY);
 
 /// Adds one training wave's executed route and its per-wedge tile counts.
-pub(super) fn observe(route: &WaveRoute, wedges: &[usize; WEDGES]) {
+pub(super) fn observe(route: &WaveRoute, wedges: &[usize; WEDGES], advanced: bool) {
     let Ok(mut interval) = INTERVAL.lock() else {
         return;
     };
@@ -64,6 +68,8 @@ pub(super) fn observe(route: &WaveRoute, wedges: &[usize; WEDGES]) {
     interval.factor += stats.factor_sum;
     interval.inverted += stats.inverted;
     interval.turned += stats.turned;
+    interval.logit_max = interval.logit_max.max(stats.logit_max);
+    interval.advances += u64::from(advanced);
 }
 
 /// The interval's walk report plus the state's turn, charges and staleness; resets the sums.
@@ -93,6 +99,11 @@ pub(in crate::causal) fn report(state: &State) -> Value {
         "turn_changed": share(interval.turned as f64, interval.decisions),
         "turn": charges.turn,
         "dwell": dwell(options.route_kappa),
+        "turn_advances": interval.advances,
+        "raw_logit_max": interval.logit_max,
+        "min_reachable_factor": min_factor(options.walk_visits, options.route_kappa),
+        "factor_crossing": crossing(options.route_kappa, 0.0),
+        "baseline": charges.baseline,
         "tile_charge": charges.tiles.iter().map(|c| c / fair).collect::<Vec<_>>(),
         "wedge_charge": charges.wedges.iter().map(|c| c * WEDGES as f64).collect::<Vec<_>>(),
         "waves_since_visit_max": charges.last.iter().map(|l| charges.waves - l).max(),

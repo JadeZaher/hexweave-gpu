@@ -33,11 +33,12 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
         ensure!(
             options.walk_visits == 0
                 && !options.route_inversion
+                && !options.route_inversion_soft
                 && !options.route_turn
                 && is_default_horizon(&options.route_horizon)
                 && is_default_kappa(&options.route_kappa),
-            "connected walk_visits, route_inversion, route_turn, route_horizon and route_kappa \
-             require route_training walk"
+            "connected walk_visits, route_inversion, route_inversion_soft, route_turn, route_horizon \
+             and route_kappa require route_training walk"
         );
         return Ok(());
     }
@@ -68,6 +69,20 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
             && options.restart.is_none_or(|restart| restart.replay == 0),
         "connected route_training walk refuses route_explore, balance, shared, replay and \
          restart.replay"
+    );
+    ensure!(
+        !options.route_inversion_soft || options.route_inversion,
+        "connected route_inversion_soft requires route_inversion"
+    );
+    // A tile on every walk has u = (TILES-1)/(V-1); if s stays >= 0 there, nothing flips.
+    let floor = super::min_factor(options.walk_visits, options.route_kappa);
+    ensure!(
+        !options.route_inversion || floor < 0.0 || options.route_inversion_soft,
+        "connected route_inversion cannot flip a preference at walk_visits {} and route_kappa \
+         {} (minimum reachable s(u) = {floor:.3} >= 0); raise kappa, lower walk_visits or set \
+         route_inversion_soft",
+        options.walk_visits,
+        options.route_kappa
     );
     // Tail groups (tail_queries > 1) only share pass-1 window builds, so they are admitted.
     ensure!(

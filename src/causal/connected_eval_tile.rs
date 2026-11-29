@@ -4,10 +4,11 @@
 use super::super::super::connected_anchor::{Frame, Trace};
 use super::super::super::connected_deep::{Batch, Gate};
 use super::super::super::connected_signal::{Kind, Record};
-use super::super::super::connected_walk::{Mean, Steering, Walker};
+use super::super::super::connected_walk::{self as walk, Steering, Walker, Window};
 use super::super::super::geometry::TILES;
 use super::super::super::norm;
 use super::super::super::store_api::TileStore;
+use super::super::super::connected_state::State;
 use super::Replay;
 use anyhow::{ensure, Result};
 
@@ -25,6 +26,20 @@ impl Replay<'_> {
     /// Scores `(window bytes, target, key)` positions as one batch: every forward reads the
     /// scratch memory as it stands at batch start, then each position is observed in order.
     pub fn score_batch(&mut self, items: &[(Vec<u8>, u8, u64)]) -> Result<Vec<f32>> {
+        // Walk runs: one route per stream block (key div anchor_batch), so a batch splits there.
+        let Some(block) = self.walk.as_ref().map(|_| u64::from(self.state.options.anchor_batch))
+        else {
+            return self.score_run(items);
+        };
+        let mut losses = Vec::with_capacity(items.len());
+        for run in items.chunk_by(|a, b| a.2 / block == b.2 / block) {
+            losses.extend(self.score_run(run)?);
+        }
+        Ok(losses)
+    }
+
+    /// `score_batch` for positions sharing one route.
+    fn score_run(&mut self, items: &[(Vec<u8>, u8, u64)]) -> Result<Vec<f32>> {
         ensure!(
             self.context.is_none() && self.state.sections.is_none(),
             "tile-major evaluation refuses contextual rows and shared sections"
@@ -112,9 +127,10 @@ impl Replay<'_> {
             .map(|p| p.initial(geometry).to_vec())
             .collect();
         let mut frames: Vec<Vec<Frame>> = prefixes.iter().map(|_| Vec::new()).collect();
-        // Walk runs take the argmax walk under the checkpointed charges, never updating them.
-        let steering = Steering::of(&state.options, state.walk.as_ref());
-        let mut walker = Walker::new(steering, None);
+        // Walk runs: the block's route, decided once (argmax, checkpointed charges never
+        // updated) from the previous block's inputs, which this batch's inputs then extend.
+        let mut window = self.walk.take();
+        let mut walker = block_walker(state, window.as_mut(), keys)?;
         for depth in 0..TILES {
             let tile_id = walker.current();
             let previous: Vec<&[f32]> = match (depth, rows) {
@@ -151,12 +167,13 @@ impl Replay<'_> {
                         _ => tile.forward_cached(input, &prefix.memory, history),
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let mean = walker.decides().then(|| {
-                    Mean::of(visits.iter().zip(&histories).map(|((visit, _), history)| {
-                        [&visit.output[..], &visit.heads, &visit.latent, &history[..]]
-                    }))
-                });
-                let action = walker.advance(tile, mean)?;
+                if let Some(window) = window.as_mut() {
+                    for ((visit, _), history) in visits.iter().zip(&histories) {
+                        let parts = [&visit.output[..], &visit.heads, &visit.latent, &history[..]];
+                        window.observe(geometry, depth, parts)?;
+                    }
+                }
+                let action = walker.advance(tile)?;
                 Ok((visits, action))
             })?;
             let rows = frames.iter_mut().zip(inputs.iter_mut()).zip(histories);
@@ -188,6 +205,12 @@ impl Replay<'_> {
                 .collect();
             batch.push(cache, &outputs);
         }
+        if let Some(mut window) = window {
+            let route = walker.finish();
+            walk::log_routes(keys.iter().copied(), &route.tiles);
+            window.route.get_or_insert((route.tiles, route.actions));
+            self.walk = Some(window);
+        }
         Ok(frames
             .into_iter()
             .zip(inputs)
@@ -198,6 +221,12 @@ impl Replay<'_> {
                 read: None,
             })
             .collect())
+    }
+
+    /// Test hook: start this replay's block window from `window` (a training window).
+    #[cfg(test)]
+    pub fn seed_walk(&mut self, window: Window) {
+        self.walk = Some(window);
     }
 
     /// Publishes one position's observed records, as `observe` does for a single position.
@@ -224,4 +253,25 @@ impl Replay<'_> {
         }
         Ok(())
     }
+}
+
+/// The batch's route builder: the sweep path, the block's already decided route, or a new
+/// argmax walk from the previous block's inputs; enters the keys' block (one per batch).
+fn block_walker(state: &State, window: Option<&mut Window>, keys: &[u64]) -> Result<Walker> {
+    let Some(window) = window else {
+        return Ok(Walker::new(None, None));
+    };
+    let length = u64::from(state.options.anchor_batch);
+    let block = keys.first().map_or(0, |key| key / length);
+    ensure!(
+        keys.iter().all(|key| key / length == block),
+        "walk evaluation batch spans two blocks"
+    );
+    window.begin(block);
+    if let Some(route) = &window.route {
+        return Ok(Walker::fixed(route.clone()));
+    }
+    let steering = Steering::of(&state.options, state.walk.as_ref())
+        .ok_or_else(|| anyhow::anyhow!("walk evaluation without charges"))?;
+    Ok(Walker::deciding(steering, None, window, state.geometry))
 }

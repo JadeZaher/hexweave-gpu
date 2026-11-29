@@ -6,7 +6,7 @@ use super::super::connected_config::Options;
 use super::super::connected_deep::{self as deep, Batch, Gate};
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
-use super::super::connected_walk::{Mean, Walker, WaveRoute};
+use super::super::connected_walk::{self as walk, Walker, WaveRoute};
 use super::super::connected_trace::Read;
 use super::super::execution::TrainingSource;
 use super::super::geometry::TILES;
@@ -77,8 +77,8 @@ pub(in crate::causal) fn build<S: TrainingSource>(
     Ok(windows)
 }
 
-/// Pass 2: along the route `walker` builds (the sweep path, or a walk decided after each tile
-/// from the positions' mean outputs), each tile read once and run for every position; record
+/// Pass 2: along the route `walker` builds (the sweep path, or a walk decided from the previous
+/// wave's inputs in `window`, which gathers this wave's), /// from the positions' mean outputs), each tile read once and run for every position; record
 /// reads all see the wave-start epoch and shared revision, trace reads the loaded tile's traces.
 /// Returns the traces, under `memory_kind: trace` every position's per-depth trace reads, and
 /// the route. Under `deep_rows`, tiles below the first also attend the batch's deep rows.
@@ -86,7 +86,7 @@ pub(in crate::causal) fn forward(
     state: &mut State,
     store: &mut Store,
     options: &Options,
-    (revisions, mut walker): (&[u64; TILES], Walker),
+    (revisions, mut walker, mut window): (&[u64; TILES], Walker, Option<&mut walk::Window>),
     (windows, rows): (&[Window], Option<(&Batch, &deep::Cache)>),
 ) -> Result<(Vec<Trace>, Vec<Vec<Read>>, WaveRoute)> {
     use super::super::store_api::TileStore;
@@ -99,6 +99,7 @@ pub(in crate::causal) fn forward(
     let mut reads: Vec<Vec<Read>> = windows.iter().map(|_| Vec::new()).collect();
     let traced = !options.memory_kind.is_records();
     let width = state.geometry.width;
+    let geometry = state.geometry;
     for depth in 0..TILES {
         let tile_id = walker.current();
         let previous: Vec<&[f32]> = match (depth, rows) {
@@ -150,12 +151,14 @@ pub(in crate::causal) fn forward(
                 Ok((visit, cache, history, read))
             })
             .collect::<Result<Vec<_>>>()?;
-            let mean = walker.decides().then(|| {
-                Mean::of(visits.iter().map(|(visit, _, history, _)| {
-                    [&visit.output[..], &visit.heads, &visit.latent, &history[..]]
-                }))
-            });
-            let action = walker.advance(tile, mean)?;
+            // Walks: this block's router inputs decide the next block's route.
+            if let Some(window) = window.as_deref_mut() {
+                for (visit, _, history, _) in &visits {
+                    let parts = [&visit.output[..], &visit.heads, &visit.latent, &history[..]];
+                    window.observe(geometry, depth, parts)?;
+                }
+            }
+            let action = walker.advance(tile)?;
             Ok((visits, action))
         })?;
         let rows = frames

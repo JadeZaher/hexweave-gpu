@@ -19,6 +19,7 @@ use super::super::tile::Tile;
 use super::super::tile_gradients::TileGradients;
 use super::super::tuning::{self, Knobs};
 use super::*;
+use super::{ARGMAX, ROUTES};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -31,7 +32,7 @@ fn options(inversion: bool, turn: bool) -> Result<Options> {
     Ok(serde_json::from_value(json!({
         "precision":"fp32","lanes":2,"workers":2,"credit_mode":"anchor_exact",
         "route_training":"walk","walk_visits":V,"route_inversion":inversion,"route_turn":turn,
-        "route_horizon":2,"wave_order":"tile","anchor_batch":8,"memory_lag":8,
+        "route_horizon":2,"route_kappa":1.5,"wave_order":"tile","anchor_batch":8,"memory_lag":8,
         "prefix_conv":true,"rope":true,"log_spans":true,
     }))?)
 }
@@ -341,6 +342,13 @@ fn walk_admission() -> Result<()> {
         ),
         (json!({"tail_queries":8,"walk_visits":TILES}), true),
         (json!({"walk_visits":1}), false),
+        // At V = TILES every tile has u = 1, so s >= 0: inversion only as the soft variant.
+        (json!({"walk_visits":TILES,"route_inversion":true}), false),
+        (
+            json!({"walk_visits":TILES,"route_inversion":true,"route_inversion_soft":true}),
+            true,
+        ),
+        (json!({"route_inversion_soft":true}), false),
         (json!({"walk_visits":TILES + 1}), false),
         (json!({"route_kappa":2.0}), false),
         (json!({"route_horizon":0}), false),
@@ -358,7 +366,66 @@ fn walk_admission() -> Result<()> {
         assert_eq!(config(connected)?.validate().is_ok(), admitted, "{shown}");
     }
     // Defaults stay out of the options identity.
-    let plain: Value = serde_json::to_value(options(false, false)?)?;
-    assert!(plain.get("route_inversion").is_none() && plain.get("route_kappa").is_none());
+    let plain: Value = serde_json::to_value(Options::default())?;
+    for key in [
+        "walk_visits",
+        "route_inversion",
+        "route_inversion_soft",
+        "route_turn",
+    ] {
+        assert!(plain.get(key).is_none(), "{key}");
+    }
+    assert!(plain.get("route_horizon").is_none() && plain.get("route_kappa").is_none());
+    Ok(())
+}
+
+#[test]
+fn training_evaluation_and_completion_take_the_same_block_route() -> Result<()> {
+    let _guard = knobs();
+    ARGMAX.with(|argmax| argmax.set(true));
+    let out = fresh("walk-blocks")?;
+    let corpus = text_corpus(&out)?;
+    // Memory history off, so evaluation inputs do not depend on how a span is chunked.
+    let options = Options {
+        history: false,
+        ..options(false, false)?
+    };
+    let (mut trained, mut trained_store) = arm(&out.join("trained"), &corpus, options)?;
+    let (mut frozen, mut frozen_store) = arm(&out.join("frozen"), &corpus, options)?;
+    wave(&mut trained, &mut trained_store, &corpus)?;
+    wave(&mut frozen, &mut frozen_store, &corpus)?;
+    ROUTES.with(|log| log.take());
+    // Block 1 (positions 8..16) is decided from block 0's inputs with the post-block-0 tiles.
+    wave(&mut trained, &mut trained_store, &corpus)?;
+    let training = ROUTES.with(|log| log.take());
+    let window = frozen.walk.as_ref().expect("walk charges").window.clone();
+    let text = b"a dog ran by the mat; the cat sat. a dog ran by the mat".to_vec();
+    let items: Vec<(Vec<u8>, u8, u64)> = (8..24)
+        .map(|t| (window_before(&text, t, corpus.window), text[t], t as u64))
+        .collect();
+    let mut runs = Vec::new();
+    // Tile-major evaluation in two chunkings, then one position at a time (completion's path).
+    for chunk in [3, 16, 1] {
+        let mut replay = Replay::new(&frozen, &mut frozen_store)?;
+        replay.seed_walk(window.clone());
+        for part in items.chunks(chunk) {
+            match chunk {
+                1 => {
+                    replay.score_at(&part[0].0, part[0].1, part[0].2, 0)?;
+                }
+                _ => {
+                    replay.score_batch(part)?;
+                }
+            }
+        }
+        runs.push(ROUTES.with(|log| log.take()));
+    }
+    ARGMAX.with(|argmax| argmax.set(false));
+    assert_eq!(runs[0].len(), 16);
+    assert!(
+        runs.iter().all(|run| run == &runs[0]),
+        "routes depend on chunking"
+    );
+    assert_eq!(&runs[0][..8], &training[..]);
     Ok(())
 }

@@ -32,6 +32,8 @@ pub(in crate::causal) struct Replay<'a> {
     overlay: Option<Overlay>,
     /// This replay's own deep-row cache, empty at its start (never the training cache).
     deep: Option<super::super::connected_deep::Cache>,
+    /// Walk runs: this replay's own block window, empty at its start (never the training one).
+    walk: Option<super::super::connected_walk::Window>,
 }
 
 impl<'a> Replay<'a> {
@@ -54,6 +56,7 @@ impl<'a> Replay<'a> {
         Ok(Self {
             overlay,
             deep: super::super::connected_deep::fresh(&state.options),
+            walk: state.options.walks().then(Default::default),
             context: connected_context::fresh(state.geometry, &state.options),
             state: scratch,
             store,
@@ -88,7 +91,7 @@ impl<'a> Replay<'a> {
         key: u64,
         raw_before: usize,
     ) -> Result<f32> {
-        if self.deep.is_some() {
+        if self.deep.is_some() || self.walk.is_some() {
             // Deep rows: one tile-major position, reading and filling the replay's cache.
             return Ok(self.score_batch(&[(bytes.to_vec(), target, key)])?[0]);
         }
@@ -266,11 +269,11 @@ impl<'a> Replay<'a> {
             }
             let key = text.len() as u64;
             let prefix = self.prefix(recent_window(&text, window), key, 0)?;
-            let trace = match self.deep {
-                Some(_) => self
+            let trace = match self.deep.is_some() || self.walk.is_some() {
+                true => self
                     .forward_batch(std::slice::from_ref(&prefix), &[key])?
                     .remove(0),
-                None => frozen_forward(
+                false => frozen_forward(
                     &self.state,
                     self.store,
                     self.read,
@@ -323,6 +326,7 @@ pub(in crate::causal) fn frozen_forward(
     prefix: &Prefix,
     overlay: Option<&Overlay>,
 ) -> Result<Trace> {
+    anyhow::ensure!(!state.options.walks(), "walk runs score through the block window");
     let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
     let shared_revision = state.shared_latent.as_ref().map_or(0, |value| value.step);
     let sections = state.sections.as_ref().filter(|_| read);
@@ -333,7 +337,7 @@ pub(in crate::causal) fn frozen_forward(
         prefix,
         entry,
         state.options.visits,
-        Draw::frozen(state),
+        Draw::greedy(&state.options),
         |tile, input| {
             if let Some(overlay) = overlay {
                 return Ok(overlay.read(tile, input)?.history);

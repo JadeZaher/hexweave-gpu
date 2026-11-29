@@ -79,6 +79,9 @@ pub(super) struct Options {
     pub walk_visits: u32,
     #[serde(skip_serializing_if = "super::connected_walk::is_off")]
     pub route_inversion: bool,
+    /// Admit inversion that can never flip a preference (min reachable s(u) >= 0).
+    #[serde(skip_serializing_if = "super::connected_walk::is_off")]
+    pub route_inversion_soft: bool,
     #[serde(skip_serializing_if = "super::connected_walk::is_off")]
     pub route_turn: bool,
     #[serde(skip_serializing_if = "super::connected_walk::is_default_horizon")]
@@ -167,6 +170,7 @@ impl Default for Options {
             route_explore: 0.0,
             walk_visits: 0,
             route_inversion: false,
+            route_inversion_soft: false,
             route_turn: false,
             route_horizon: super::connected_walk::DEFAULT_HORIZON,
             route_kappa: super::connected_walk::DEFAULT_KAPPA,

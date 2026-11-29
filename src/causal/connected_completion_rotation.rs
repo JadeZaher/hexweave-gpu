@@ -191,7 +191,7 @@ fn collect(
         let windows = build(probe, corpus, &options, size as u64)?;
         let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
         // The probe measures the sweep path; walk runs are refused below.
-        let sweep = (&revisions, super::super::connected_walk::Walker::new(None, None));
+        let sweep = (&revisions, super::super::connected_walk::Walker::new(None, None), None);
         let (traces, _, _) = forward(probe, store, &options, sweep, (&windows, None))?;
         for (trace, window) in traces.iter().zip(&windows) {
             samples.loss += f64::from(probe.shared.task(&trace.output, window.target)?.loss);

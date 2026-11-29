@@ -97,7 +97,6 @@ pub(super) fn lane(options: &Options, state: &State, index: usize, depth: usize)
         random: random(options, state.seed, &[state.anchors], seed),
         bonus: None,
         sweep: options.route_training == RouteTraining::Sweep,
-        walk: None,
     }
 }
 
@@ -117,7 +116,6 @@ pub(super) fn draw(options: &Options, state: &State, key: &[u64], seed: u64) -> 
         random: random(options, state.seed, key, seed),
         bonus: balance::bonus(options, state.balance.as_ref()),
         sweep: options.route_training == RouteTraining::Sweep,
-        walk: None,
     }
 }
 
@@ -128,8 +126,6 @@ pub(super) struct Draw {
     pub bonus: Option<[f32; TILES]>,
     /// Follow the fixed sweep path instead of choosing actions.
     pub sweep: bool,
-    /// Walk the route with these frozen charges and turn (CONNECTED.md §Walk routes).
-    pub walk: Option<super::connected_walk::Steering>,
 }
 
 impl Draw {
@@ -138,7 +134,6 @@ impl Draw {
         random: None,
         bonus: None,
         sweep: false,
-        walk: None,
     };
 
     /// Evaluation, completion and refill under `options`: argmax, or the sweep path in a sweep run.
@@ -149,13 +144,6 @@ impl Draw {
         }
     }
 
-    /// `greedy` for a frozen `state`: a walk run's argmax walk under its checkpointed charges.
-    pub fn frozen(state: &State) -> Self {
-        Self {
-            walk: super::connected_walk::Steering::of(&state.options, state.walk.as_ref()),
-            ..Self::greedy(&state.options)
-        }
-    }
 
     /// Chooses an action, each neighbour's logit raised by its destination's bonus when present.
     pub fn route(

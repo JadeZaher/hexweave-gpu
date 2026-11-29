@@ -1012,23 +1012,37 @@ and refused without walk. Implementation: `connected_walk.rs` (charges, factor, 
 `connected_walk_route.rs` (decisions, `Walker`, `WaveRoute`), `connected_walk_admit.rs`,
 `connected_walk_telemetry.rs`; `rot` and wedges in `geometry_turn.rs`.
 
-- **Route.** Pass 2 runs the current tile for all N positions, then decides the next move from
-  the element-wise mean (f64 sums) of their outputs, heads, latents and histories, through the
-  tile's own `routing::logits`. `Walker` builds the route; with no steering it replays
-  `connected_sweep::path()` exactly (the sweep identity tests are unchanged), so pass 4,
-  tile-major evaluation (`connected_eval_tile.rs`, which reads the route back from frame 0) and
-  the single-position `forward_from` (completion, `score_at`) all iterate the built route.
+- **Route, one per block.** Positions fall in blocks of N = `anchor_batch` by stream position
+  (training: anchor index div N, so a block is a wave; evaluation and completion: the position
+  key div N). A block's route is decided once, before any of its positions is needed, from the
+  previous observed block's router inputs: per depth d, the element-wise mean (f64 sums,
+  `connected_walk_window.rs`) of the outputs, heads, latents and histories of that block's
+  positions at depth d, fed to the depth-d tile's own `routing::logits`. Heads are stored
+  padded to the centre's 7 route slots and sliced to the deciding tile's; a depth the previous
+  block did not reach (or the first block) reads zeros. The window lives in `State.walk` for
+  training (checkpointed) and in each `Replay`'s scratch for evaluation and completion (empty at
+  its start, never the training one). `Replay::score_batch` splits a batch at block boundaries
+  and later batches of a block reuse its decided route; `score_at` and generation take the same
+  tile-major path one position at a time, so routes do not depend on chunking.
+  What still differs: training's window was gathered under the previous wave's pre-step tiles,
+  evaluation's under the frozen checkpoint, and a partly observed evaluation block contributes
+  only its observed positions. `Walker` with no steering replays `connected_sweep::path()`
+  exactly (the sweep identity tests are unchanged); pass 4 and tile-major evaluation iterate
+  the built route; `forward_from` refuses walk runs.
 - **No revisits.** Visited tiles are masked (probability 0, softmax over legal slots only); halt
   is always masked, so a walk has exactly V tiles unless every neighbour is visited, when it
   ends early. A sampled draw that rounds past the legal mass takes the last legal slot.
 - **Selection.** Training samples with SplitMix64 seeded by `hash(seed, [wave start anchor,
   WALK])`, so a wave's walk is a function of its index; evaluation and completion take the
-  argmax under the checkpoint's charges and turn (`Draw::frozen`, `Steering::of`) and never
-  update them (a `Replay` works on a restored copy of the state anyway).
+  argmax under the checkpoint's charges and turn (`Steering::of`) and never update them (a
+  `Replay` works on a restored copy of the state anyway).
 - **Inversion.** Per decision the legal logits are centred; a move with centred logit l > 0 to
   tile t uses `l s(u_t)`, l <= 0 is left as is, then softmax. `s(u) = 2 u e^(1-u) - kappa` for
   u >= 1, 1 below; u = the tile's charge divided by fair share (V-1)/(TILES-1); the centre is
-  exempt (factor 1, and it is always visited first). The factors are frozen for the wave.
+  exempt (factor 1, and it is always visited first). The factors are frozen for the wave. A tile
+  on every walk has u = (TILES-1)/(V-1), so the smallest reachable s is s((TILES-1)/(V-1));
+  admission refuses `route_inversion` when that is >= 0 (nothing can flip: V >= 8 at kappa 1 on
+  19 tiles) unless `route_inversion_soft: true`.
 - **Turn.** `rot` is (q, r) -> (-r, q + r) on axial coordinates, a 60° turn about the centre;
   `geometry_turn::check` verifies, for the 7- and 19-tile meshes, that it is a permutation fixing
   only the centre, of order 6, mapping neighbours to neighbours, and the wedge test that it
@@ -1037,9 +1051,13 @@ and refused without walk. Implementation: `connected_walk.rs` (charges, factor, 
   turn k the executed tile t is treated as the router's frame tile c = rot^-k(t): action slot j
   means "go to rot^k(neighbours(c)[j])", a neighbour of t because rot is an automorphism. At
   k = 0 that is today's `neighbours(t)[j]`. A tile and its turned image have the same degree, so
-  every slot exists. Masks and inversion apply to the executed tiles.
+  every slot exists. Masks and inversion apply to the executed tiles. `Mesh::neighbors`
+  (`topology.rs`) lists neighbours in tile-id order, not a direction order, so the turn is a
+  coordinate map of each neighbour, not a shift of slot indices by k.
 - **Gradient.** One policy-gradient step per decided tile per wave, at the shared `rate` and the
-  tile's route gain, with advantage = the wave's mean loss minus the wave-start baseline, applied
+  tile's route gain, with advantage = the wave's mean loss minus the route baseline as it stood
+  before the wave (`Charges.baseline`, an exponential mean of wave losses over tau waves from
+  ln 256, not the per-position `state.baseline`), scored on the block's decision inputs, applied
   in pass 4 inside the tile's lease after the GPU queue drain and before its local step (so it is
   scored on the tile version that decided). `routing::policy_on` takes the executed
   distribution: the masked softmax (exact for a masked softmax), or under inversion the adjusted
@@ -1051,9 +1069,10 @@ and refused without walk. Implementation: `connected_walk.rs` (charges, factor, 
   mask the executed distribution is `routing::probabilities` bit for bit, and `policy` is
   `policy_on` of it.
 - **Charges** (`State.walk`, `connected.json`, present exactly under walk). At each training wave
-  end, after pass 5's bookkeeping: tile charge = exponential share of walks containing the tile,
-  weight `max(1/n, 1/tau)` for the n-th wave (running mean first, as `connected.balance`); wedge
-  charge = exponential share of the walk's non-centre tiles in each wedge (fair 1/6). The turn
+  end, after pass 5's bookkeeping: tile charge = exponential share (weight 1/tau) of walks
+  containing the tile, started at fair share (u = 1; the centre at 1) so early waves do not
+  invert; wedge charge = exponential share of the walk's non-centre tiles in each wedge, started
+  at 1/6. The turn
   advances by one when the receiving wedge (most tiles of the walk; ties to the wedge reached
   first) has charge x 6 above the dwell level, the u >= 1 where s(u) = 1/2. Its closed form is
   -W_{-1}(-c/e), c = (kappa + 1/2)/2, on the lower Lambert branch that `connected_gain::lambert_w`
@@ -1071,7 +1090,13 @@ and refused without walk. Implementation: `connected_walk.rs` (charges, factor, 
   `mean_inversion_factor` (mean s over legal moves per decision), `inversion_changed` (decisions
   whose adjusted argmax differs from the masked raw argmax; in sampled training a proxy),
   `turn_changed` (decisions whose executed tile differs from the unturned slot's), `turn`,
-  `dwell`, `mean_length`, `tile_charge` (u), `wedge_charge` and `waves_since_visit_max`.
+  `dwell`, `turn_advances`, `raw_logit_max` (largest |raw logit - legal mean| of any decision,
+  which shows a growing raw preference for an avoided tile), `min_reachable_factor`,
+  `factor_crossing` (u where s = 0), `baseline`, `mean_length`, `tile_charge` (u),
+  `wedge_charge` and `waves_since_visit_max`.
+- Adam: route steps update only the ROUTER and P route-row regions, each with its own `Latent`
+  step counter (`connected_adam.rs:50`); local steps never touch those regions, so a route step
+  and a local step in one wave do not share bias correction (as in the position-order path).
 - Untested: any quality effect, the candidate geometry and the GPU queue under walks.
 
 ### Trace memory
