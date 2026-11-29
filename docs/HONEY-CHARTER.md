@@ -31,6 +31,12 @@ fixed memory bound. Publication is secondary.
    change freely as long as a memory dial always exists and is honoured, so that memory in use
    is set by the dial and never by the size of the model (owner, 2026-11-29).
 
+## Data (owner, 2026-11-29)
+The candidate search trains on the stories-only corpus (`work/corpora/tinystories`). The mixed
+stories-and-encyclopedia corpus returns after a candidate passes the sentence-level reasoning
+gate, as an experiment in its own right. Milestone figures below were measured on the mixed
+corpus and are not comparable with stories-only runs.
+
 ## Milestones (best held-out bits per byte, same corpus)
 | Milestone | Target | State |
 |---|---|---|

@@ -37,6 +37,10 @@ alone is not.
 - **FP32 first, quantize after.** The candidate search runs in FP32; quantization is post-training,
   on the first candidate that passes the sentence-level reasoning gate, guided by a per-tile
   capacity setting (spec 22.1). No training-time MXFP4 twins until then.
+- **Stories only for the candidate search (owner, 2026-11-29).** Arms train on
+  `work/corpora/tinystories` until an arm passes the sentence-level reasoning gate; encyclopedia
+  text returns afterwards as its own experiment (spec 20.4, 20.5). Run names start `honey-st-`.
+  Reference: `honey-i1-stories-only-fp32-s7-20261129` (2.516 bits per byte, language 71.8).
 - **No conventional-transformer ceiling baseline** (declined: different class of model).
 - Never use the Workflow tool. Subagent tiers: haiku / sonnet / opus; executor-high only for
   architecture-level slices. Author and reviewer are always separate agents.

@@ -1582,3 +1582,20 @@ Rubric rows at 98,304 anchors (old fixed padding; word-level measures only):
   boundaries; more anchors. Tuning arms: I2 (window stops at END), I3 (long single-register
   runs), I4 (reuse against fresh data), and an equal-exposure control (stories only, stopped at
   the anchor count where it has seen 30 KB: its 32,768 checkpoint) scored with the rubric.
+
+### 20.5 Decision: the candidate search runs on stories only (owner, 2026-11-29)
+Approved by the owner after 20.4. Every architecture arm now trains on `work/corpora/tinystories`
+(21 MB of stories; a bench-line run reads its first 98 KB) to the same bench line. The mixed
+corpus returns once an arm passes the sentence-level reasoning gate (22.1), as its own
+experiment (ledger F8 arms I2-I4).
+- **Reference:** I1, `honey-i1-stories-only-fp32-s7-20261129`: tile-order sweep, N = 32, record
+  memory on; 3.198 / 2.770 / 2.516 bits per byte at 32k / 65k / 98k; language 71.8.
+- **Requeued on stories** (names `honey-st-*`): seed-8 copy of I1 (noise band on stories), D0 / Dd
+  / De, rate scaling off, M0 / M1 / M3, L1 / L2 / L4 / L5, N = 128 x K = 8. Non-routing arms use
+  the merged-baseline binary `work/bins/main-45f58e706f3a.exe`; routing arms use
+  `work/bins/routing-2055786e3796.exe` until that branch is merged.
+- **Mixed-corpus arms stopped** when the decision was made: Dd, De and L1 on the mixed corpus
+  (16,992, about 15,000 and about 2,000 anchors). Completed on the mixed corpus and kept as
+  records: sweep, T1, T1n, D0 (3.563 at the bench line with the memory input off, against T1's
+  3.572 and T1n's 3.593: record memory makes no measurable difference).
+- Bits per byte from mixed and stories-only runs are never compared with each other.
