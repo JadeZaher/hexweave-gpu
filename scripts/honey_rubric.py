@@ -12,7 +12,9 @@ passage, and rows say which was used. --cross-register also runs each register a
 Reads only the public training text. See docs/HONEY-GROUPS.md section 18 and docs/rubric-judge.md.
 Runs, corpora and binaries are found in the main checkout when this is a worktree (HEXWEAVE_DATA_ROOT
 overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides);
-HEXWEAVE_PAIRS names another pair file (a subset for a quick check).
+Pair sets (docs/pairs-v2-20261129.md): a stories-only corpus scores `story-360-v2` by default, any other
+corpus `mixed-240-v1`; --pair-set picks one, and each row records its `pair_set` (never compare across).
+HEXWEAVE_PAIRS names another pair file (a subset for a quick check); the row's pair_set then says so.
 The vocabulary, floor, ceiling and preambles of a run come from its own training corpus (data.root of
 its config), cached under work/rubric/<corpus-name>-<path hash>/ with the corpus path, train.txt size and
 sha256 and the fit constants stored in each file (a cache whose stamp differs is rebuilt); a row names that
@@ -39,7 +41,9 @@ def data_root():
 
 DATA = data_root()
 OUT = pathlib.Path(os.environ.get("HEXWEAVE_RUBRIC_OUT") or DATA / "work/rubric")
-PAIRS = pathlib.Path(os.environ.get("HEXWEAVE_PAIRS") or ROOT / "datasets/rubric/minimal_pairs.jsonl")
+PAIR_SETS = {"mixed-240-v1": ROOT / "datasets/rubric/minimal_pairs.jsonl",
+             "story-360-v2": ROOT / "datasets/rubric/story_pairs_v2.jsonl"}
+PAIRS = pathlib.Path(os.environ.get("HEXWEAVE_PAIRS") or PAIR_SETS["mixed-240-v1"])
 DEFAULT_CORPUS_NAME = "mixed-tiny-wiki"
 FIT_BYTES = 10_000_000          # vocabulary, word pairs and the bigram floor are fitted on this prefix
 CEILING_FROM = 11_000_000       # real-text samples are drawn after this offset, unseen by the fit
@@ -215,9 +219,21 @@ def reference(fitted, corpus=None, registers=honey_preamble.REGISTERS):
     return found
 
 
-def load_pairs():
-    """The minimal-pair items, one JSON object per line."""
-    lines = PAIRS.read_text(encoding="utf-8").splitlines()
+def pair_set_for(registers, chosen=None):
+    """The pair-set version: `chosen`, else story-360-v2 for a stories-only corpus, else mixed-240-v1."""
+    return chosen or ("story-360-v2" if list(registers) == ["story"] else "mixed-240-v1")
+
+
+def pair_set_label(name):
+    """The version string a row records; an HEXWEAVE_PAIRS override is named so it is never mistaken for the set."""
+    override = os.environ.get("HEXWEAVE_PAIRS")
+    return f"{name}+override:{pathlib.Path(override).name}" if override else name
+
+
+def load_pairs(name="mixed-240-v1"):
+    """The minimal-pair items of pair set `name` (or the HEXWEAVE_PAIRS file), one JSON object per line."""
+    path = pathlib.Path(os.environ["HEXWEAVE_PAIRS"]) if os.environ.get("HEXWEAVE_PAIRS") else PAIR_SETS[name]
+    lines = path.read_text(encoding="utf-8").splitlines()
     return [json.loads(line) for line in lines if line.strip()]
 
 
@@ -343,11 +359,15 @@ def timed_scores(run, checkpoint, binary, jobs):
     return reports, facts
 
 
-def sentence_scores(run, checkpoint, binary, fitted, padding, preambles, cross=False, all_registers=False):
+def sentence_scores(run, checkpoint, binary, fitted, padding, preambles, cross=False, all_registers=False,
+                    pair_set=None):
     """Runs `hexweave score` on the pair items of the corpus's registers and places them against the
     bigram floor of the same items; in-register uses each register's own preamble, `cross` repeats it with
-    the other register's, and `all_registers` adds the other items apart (the binary's fixed passage)."""
-    items, registers = load_pairs(), list(preambles)
+    the other register's, and `all_registers` adds the other items apart (the binary's fixed passage).
+    `pair_set` defaults by register (pair_set_for) and is recorded in the row."""
+    registers = list(preambles)
+    pair_set = pair_set_for(registers, pair_set)
+    items = load_pairs(pair_set)
     scored = [item for item in items if item["register"] in registers]
     floor = bigram_tally(scored, fitted["bigram"])
     by_register = {register: [item for item in scored if item["register"] == register] for register in registers}
@@ -368,7 +388,7 @@ def sentence_scores(run, checkpoint, binary, fitted, padding, preambles, cross=F
                             "by_register": {register: {"in": accuracy(tally_of(inside)),
                                                        "cross": accuracy(tally_of(outside))}
                                             for register, inside, outside in zip(registers, reports, across)}}
-    row.update(binary=binary.name, registers=registers, items=len(scored), **facts)
+    row.update(binary=binary.name, registers=registers, items=len(scored), pair_set=pair_set_label(pair_set), **facts)
     rest = [item for item in items if item["register"] not in registers]
     if all_registers and rest:
         report = run_score(run, checkpoint, binary, rest)
@@ -453,7 +473,7 @@ def log_facts(run, anchors):
     return facts
 
 
-def score(run, checkpoint, binary=None, padding="in-register", cross=False, all_registers=False):
+def score(run, checkpoint, binary=None, padding="in-register", cross=False, all_registers=False, pair_set=None):
     """Samples the checkpoint (the run's pinned binary when it accepts --prompt-file) and writes the row."""
     corpus = corpus_of(run)
     preambles = honey_preamble.load(corpus.train, CEILING_FROM, corpus.out)
@@ -471,7 +491,7 @@ def score(run, checkpoint, binary=None, padding="in-register", cross=False, all_
         samples += [(register, sample_text(sampler, run, checkpoint, PROMPTS[register], seed, file))
                     for seed in SEEDS]
     raw = measure(samples, fitted)
-    sentence = sentence_scores(run, checkpoint, tool, fitted, padding, preambles, cross, all_registers)
+    sentence = sentence_scores(run, checkpoint, tool, fitted, padding, preambles, cross, all_registers, pair_set)
     row = {"run": run, "checkpoint": checkpoint, "anchors": anchors, "padding": padding, "raw": raw,
            "reference_corpus": {"name": corpus.name, "train": str(corpus.train.relative_to(DATA)),
                                 "fit_bytes": FIT_BYTES, "ceiling_from": CEILING_FROM,
@@ -502,7 +522,7 @@ def table():
             if "run" in row]
     width = max((len(row["run"]) for row in rows), default=10)
     print(f"{'run':<{width}}  anchors  bits/byte  language  real  long  pairs  norep  regis  reason  sent-acc"
-          "  train-min  anc/s  pad  n    ref")
+          "  train-min  anc/s  pad  n    ref  pairs")
     for row in rows:
         placed, bits = row["placed"], row.get("bits_per_byte")
         overall = (row.get("sentence") or {}).get("overall")
@@ -516,13 +536,15 @@ def table():
               f"{row.get('anchors_per_second') or 0:>5.1f}  "
               f"{'reg' if row.get('padding') == 'in-register' else 'fixed':<5} "
               f"{(row.get('sentence') or {}).get('items', '-'):<4} "
-              f"{(row.get('reference_corpus') or {}).get('name', DEFAULT_CORPUS_NAME + '?')}")
+              f"{(row.get('reference_corpus') or {}).get('name', DEFAULT_CORPUS_NAME + '?')}  "
+              f"{(row.get('sentence') or {}).get('pair_set', 'mixed-240-v1?')}")
     print("language and its parts: 0 = byte-bigram samples, 100 = real training text")
     print("reason: 0 = byte-bigram accuracy on the minimal pairs (chance if lower), 100 = all correct; "
           "sent-acc: raw % correct; pad: reg = in-register preambles, fixed = fixed passage "
           "(never compare across); n: pair items scored (story items only for a stories-only corpus); "
           "ref: reference corpus of the floor and ceiling (rows with different ref are not comparable; "
-          "? = row predates the field, assumed the mixed corpus)")
+          "? = row predates the field, assumed the mixed corpus); pairs: pair set of sent-acc and reason "
+          "(rows with different pair sets are not comparable)")
 
 
 def judge_export(path, runs, checkpoint, padding="in-register"):
@@ -571,6 +593,8 @@ def main():
                          help="also run each register after the other's preamble (in-register only)")
     scoring.add_argument("--all-registers", action="store_true",
                          help="also score the items of registers the corpus lacks, apart (fixed passage)")
+    scoring.add_argument("--pair-set", choices=sorted(PAIR_SETS),
+                         help="pair set (default: story-360-v2 for a stories-only corpus, else mixed-240-v1)")
     scoring.add_argument("--score-binary", help="binary with `score` (default: newest work/bins/sentence-score-*.exe)")
     commands.add_parser("table")
     exporting = commands.add_parser("judge-export")
@@ -588,7 +612,8 @@ def main():
         print(json.dumps(reference(fit(corpus), corpus, registers), indent=1))
     elif arguments.command == "score":
         row = score(arguments.run, arguments.checkpoint, arguments.score_binary, arguments.padding,
-                    arguments.cross_register and arguments.padding == "in-register", arguments.all_registers)
+                    arguments.cross_register and arguments.padding == "in-register", arguments.all_registers,
+                    arguments.pair_set)
         print(json.dumps({key: row[key] for key in ("run", "anchors", "padding", "reference_corpus", "bits_per_byte", "placed", "sentence",
                                    "register_cross")
                           if key in row},
