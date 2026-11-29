@@ -45,6 +45,8 @@ impl<'a> Replay<'a> {
         super::super::tuning::set_connected(&state.options);
         let mut scratch = State::restore(&state.payloads()?, state.geometry, state.seed)?;
         scratch.attach_view(store.view)?;
+        // An execution control, not checkpointed state: the caller's choice holds.
+        scratch.options.batch_visits = state.options.batch_visits;
         // Same eviction policy as training (CONNECTED.md §Visit balance).
         scratch.memory = super::super::connected_balance::memory(state.geometry, &state.options)?;
         scratch.epoch = 0;

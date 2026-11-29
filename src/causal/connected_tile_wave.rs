@@ -186,7 +186,9 @@ fn positions<S: TrainingSource>(
         if options.deep_rows > 0 {
             deep::observe_loss(index, traces.len(), tally.loss);
         }
+        let started = Instant::now();
         connected_step::observe(state, trace, credit, &target, revisions, *options)?;
+        let started = phase_clock::tile_lap(phase_clock::OBSERVE, started);
         for frame in &trace.frames {
             state.counters.local_visits[frame.tile] += 1;
         }
@@ -207,6 +209,7 @@ fn positions<S: TrainingSource>(
             state.counters.waves.completed += 1;
             state.counters.waves.tiles_stepped += updates.len() as u64;
         }
+        let started = phase_clock::tile_lap(phase_clock::SHARED_STEP, started);
         let seen = restart::visited(state, &mark);
         connected_step::advance(state, source, &tally)?;
         restart::observe_loss(state, &seen, tally.loss)?;
@@ -214,6 +217,7 @@ fn positions<S: TrainingSource>(
             *count += u64::from(flag);
         }
         loss += f64::from(tally.loss);
+        phase_clock::tile_lap(phase_clock::ADVANCE, started);
     }
     Ok((loss, visited))
 }

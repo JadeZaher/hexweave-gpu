@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::time::Instant;
+
+use super::connected_wait_clock as wait;
 
 pub(super) const MAGIC: &[u8; 8] = b"HWCONN02";
 
@@ -28,7 +31,9 @@ struct Hashed<W> {
 impl<W: Write> Write for Hashed<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let n = self.inner.write(bytes)?;
+        let started = Instant::now();
         self.hash.update(&bytes[..n]);
+        wait::lap(wait::HASH, started);
         self.bytes += n as u64;
         Ok(n)
     }
@@ -183,7 +188,9 @@ pub(super) fn write(
     tile: &Tile,
     values: &Latents,
     last_direction: &[i8],
+    sync: bool,
 ) -> Result<(String, u64)> {
+    let started = Instant::now();
     let mut writer = BufWriter::new(Hashed {
         inner: File::create(path)?,
         hash: Sha256::new(),
@@ -191,7 +198,11 @@ pub(super) fn write(
     });
     encode(&mut writer, tile, values, last_direction)?;
     writer.flush()?;
-    writer.get_ref().inner.sync_all()?;
+    let started = wait::lap(wait::ENCODE, started);
+    if sync {
+        writer.get_ref().inner.sync_all()?;
+    }
+    wait::lap(wait::FSYNC, started);
     Ok((
         format!("{:x}", writer.get_ref().hash.clone().finalize()),
         writer.get_ref().bytes,
@@ -215,11 +226,13 @@ pub(super) fn encode_bytes(
     Ok((format!("{:x}", writer.hash.finalize()), writer.inner))
 }
 
-/// Durably writes already-encoded bundle bytes to `path`.
-pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Writes already-encoded bundle bytes to `path`, durably when `sync`.
+pub(super) fn write_bytes(path: &Path, bytes: &[u8], sync: bool) -> Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    if sync {
+        file.sync_all()?;
+    }
     Ok(())
 }
 

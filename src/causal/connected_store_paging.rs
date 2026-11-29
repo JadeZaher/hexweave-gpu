@@ -170,7 +170,7 @@ impl Store {
         let partial = self
             .root
             .join(format!("tile-{}-{}.partial", entry.id, entry.meta.revision));
-        codec::write_bytes(&partial, &entry.bytes)?;
+        codec::write_bytes(&partial, &entry.bytes, self.sync)?;
         let path = self.place(&partial, entry.id, &entry.meta.hash)?;
         self.stats.writes += 1;
         self.stats.written_bytes += entry.bytes.len() as u64;

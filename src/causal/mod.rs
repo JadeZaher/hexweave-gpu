@@ -33,6 +33,7 @@ mod connected_landmark;
 mod connected_lane_apply;
 mod connected_lanes;
 mod connected_phase_clock;
+mod connected_wait_clock;
 mod connected_plasticity;
 mod connected_precision;
 #[cfg(test)]

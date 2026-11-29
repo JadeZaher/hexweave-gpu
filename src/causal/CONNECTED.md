@@ -1013,6 +1013,28 @@ allocation, its two validations and the accumulator add; under batched visits th
 check of the tile sum), `task` and `credit` (tile-order readout and credit passes), and
 `flush` and `apply` inside the tile step. The parts nest inside the phases; they are
 relaxed atomic counters and never state. Evaluation and completion visits also count.
+`observe`, `shared_step` and `advance` split the tile-order bookkeeping pass (`shared`).
+`tile_passes` counts batched and per-visit tile passes (forward, backward, evaluation forward,
+evaluation backward) so an arm that silently did not batch shows. `wait_seconds`
+(`connected_wait_clock.rs`) laps work that can block: `read_file` (whole tile file read),
+`decode` (parse, finite checks and the sha256 verify), `hash` (sha256 alone, reads and
+writes), `attach` (precision view), `encode` (serialize, hash and file writes), `fsync`,
+`place` (rename or verified duplicate), `checkpoint` and `log`, plus process `cpu_seconds`
+(user + kernel, `GetProcessTimes`) and `wall_seconds`; `paging` already carries bytes and
+counts read and written.
+
+`connected.sync_tiles` (default true, never serialized; a resume may change it) skips the
+fsync of working tile blobs. Results cannot depend on it: within the process a written file
+reads back from the OS cache, and resume reads only checkpoints, whose tile copies are always
+fsynced (`connected_checkpoint_io.rs` `copy`). A crash can leave unsynced working blobs, which
+`remove_obsolete` and the next restore replace.
+
+Tile order still refuses `write_behind_tiles > 0` (`connected_tile_wave_admit.rs` `validate`).
+The pass-4 double lease (read, then `step_tile` checkout) is a cache hit whatever
+`write_behind_tiles` is, since nothing touches the store between them. But write-behind would
+cost here: a tile taken from the pending buffer stays dirty (`take_pending` removes its
+bytes), so its clean eviction in pass 2 encodes and hashes it again. Admitting it needs
+pending bytes kept for unchanged tiles and proof that a publish cannot race a live lease.
 
 ### Batched visits
 `connected.batch_visits` (default true; never serialized, so never run identity, and a resume

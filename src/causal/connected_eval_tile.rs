@@ -3,6 +3,7 @@
 
 use super::super::super::connected_anchor::{Frame, Trace};
 use super::super::super::connected_deep::{Batch, Gate};
+use super::super::super::connected_phase_clock as clock;
 use super::super::super::connected_signal::{Kind, Record};
 use super::super::super::connected_sweep::path;
 use super::super::super::geometry::TILES;
@@ -21,6 +22,18 @@ impl Replay<'_> {
     #[cfg(test)]
     pub fn store(&self) -> &super::Store {
         self.store
+    }
+
+    /// Test view of what scoring published: the scratch record memory
+    /// and every tile's overlay traces (trace memory), as exact debug text.
+    #[cfg(test)]
+    pub fn published(&self) -> Result<String> {
+        let traces = self.overlay.as_ref().map(|overlay| {
+            (0..TILES)
+                .map(|tile| format!("{:?}", overlay.traces(tile)))
+                .collect::<String>()
+        });
+        Ok(format!("{:?}{traces:?}", self.state.memory))
     }
 
     /// Scores `(window bytes, target, key)` positions as one batch: every forward reads the
@@ -52,7 +65,9 @@ impl Replay<'_> {
         for depth in (0..TILES).rev() {
             let tile_id = path()[depth].tile;
             self.store.read(tile_id, |tile| {
-                if tile.batched(batch_visits) {
+                let batched = tile.batched(batch_visits);
+                clock::count_pass(clock::EVAL_BACKWARD, batched);
+                if batched {
                     return observe_batch(
                         tile,
                         depth,
@@ -149,7 +164,9 @@ impl Replay<'_> {
                 let zero = Gate::new(geometry.width);
                 let gate = tile.deep.as_deref().unwrap_or(&zero);
                 let jobs = prefixes.iter().zip(&inputs).zip(&histories).enumerate();
-                if tile.batched(batch_visits) {
+                let batched = tile.batched(batch_visits);
+                clock::count_pass(clock::EVAL_FORWARD, batched);
+                if batched {
                     let visits = jobs.map(|(index, ((prefix, input), history))| Visit {
                         input,
                         memory: &prefix.memory,

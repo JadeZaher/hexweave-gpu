@@ -76,6 +76,8 @@ pub(super) struct Store {
     /// Decoded-bundle cap (leased plus idle cached), `workers` unless `set_paging` raises it.
     resident: usize,
     write_behind: usize,
+    /// Whether working tile blobs are fsynced (`connected.sync_tiles`; checkpoints always are).
+    pub sync: bool,
     pending: Vec<paging::Pending>,
     heat: [f64; TILES],
     leased: [bool; TILES],
@@ -149,6 +151,7 @@ impl Store {
             workers,
             resident: workers,
             write_behind: 0,
+            sync: true,
             pending: Vec::new(),
             heat: [0.0; TILES],
             leased: [false; TILES],

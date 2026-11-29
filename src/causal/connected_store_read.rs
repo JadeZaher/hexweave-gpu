@@ -4,6 +4,7 @@ use super::connected_store::TileMeta;
 use super::connected_store_codec::{
     cap, latent_length, packed_length, DEEP_MAGIC, MAGIC, TRACE_MAGIC,
 };
+use super::connected_wait_clock as wait;
 use super::geometry::{Geometry, MATRIX_COUNT};
 use super::state_codec::decode_tile;
 use super::tile::Tile;
@@ -11,8 +12,9 @@ use super::tuning::{Latent, Latents};
 use anyhow::{ensure, Result};
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::Path;
+use std::time::Instant;
 
 struct Reader<R> {
     file: R,
@@ -34,7 +36,9 @@ impl<R: Read> Reader<R> {
             "truncated connected tile"
         );
         self.file.read_exact(bytes)?;
+        let started = Instant::now();
         self.hash.update(&*bytes);
+        wait::lap(wait::HASH, started);
         self.remaining -= bytes.len() as u64;
         Ok(())
     }
@@ -55,11 +59,14 @@ impl<R: Read> Reader<R> {
         while values.len() < length {
             let count = (length - values.len()).min(buffer.len() / 4) * 4;
             self.bytes(&mut buffer[..count])?;
-            for bytes in buffer[..count].chunks_exact(4) {
-                let value = f32::from_le_bytes(bytes.try_into()?);
-                ensure!(value.is_finite(), "nonfinite connected latent");
-                values.push(value);
-            }
+            // Convert the chunk, then check it: one tight loop each instead of a per-value branch.
+            let first = values.len();
+            let chunk = buffer[..count].chunks_exact(4);
+            values.extend(chunk.map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            ensure!(
+                values[first..].iter().all(|value| value.is_finite()),
+                "nonfinite connected latent"
+            );
         }
         Ok(values)
     }
@@ -71,13 +78,14 @@ pub(super) fn load(path: &Path, geometry: Geometry, id: usize, meta: &TileMeta) 
     let length = file.metadata()?.len();
     let limit = cap(geometry, id)?;
     ensure!(length <= limit, "connected tile exceeds payload bound");
-    decode(
-        BufReader::new(file.take(limit + 1)),
-        length,
-        geometry,
-        id,
-        meta,
-    )
+    // Whole-file read, then decode from memory, so the wait clock separates I/O from decode.
+    let started = Instant::now();
+    let mut bytes = Vec::with_capacity(usize::try_from(length)?);
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    let started = wait::lap(wait::READ_FILE, started);
+    let bundle = decode(bytes.as_slice(), length, geometry, id, meta);
+    wait::lap(wait::DECODE, started);
+    bundle
 }
 
 /// Verifies and decodes write-behind bytes held in RAM exactly as a disk bundle.

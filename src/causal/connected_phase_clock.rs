@@ -25,7 +25,10 @@ pub(super) const TASK: usize = 8;
 pub(super) const CREDIT: usize = 9;
 pub(super) const FLUSH: usize = 10;
 pub(super) const APPLY: usize = 11;
-const TILE_NAMES: [&str; 12] = [
+pub(super) const OBSERVE: usize = 12;
+pub(super) const SHARED_STEP: usize = 13;
+pub(super) const ADVANCE: usize = 14;
+const TILE_NAMES: [&str; 15] = [
     "attn_fwd",
     "pulse_fwd",
     "ffn_fwd",
@@ -38,11 +41,24 @@ const TILE_NAMES: [&str; 12] = [
     "credit",
     "flush",
     "apply",
+    "observe",
+    "shared_step",
+    "advance",
 ];
+
+/// Tile passes by (forward, backward, evaluation forward, evaluation backward) x (batched,
+/// per-visit), so an arm that silently did not batch is visible in the log.
+pub(super) const FORWARD: usize = 0;
+pub(super) const BACKWARD: usize = 1;
+pub(super) const EVAL_FORWARD: usize = 2;
+pub(super) const EVAL_BACKWARD: usize = 3;
+const PASS_NAMES: [&str; 4] = ["forward", "backward", "eval_forward", "eval_backward"];
+
+static PASSES: [[AtomicU64; 2]; 4] = [const { [const { AtomicU64::new(0) }; 2] }; 4];
 
 static NANOS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
-static TILE_NANOS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+static TILE_NANOS: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
 
 /// Adds the time since `started` to `phase` and returns a fresh start.
 pub(super) fn lap(phase: usize, started: Instant) -> Instant {
@@ -54,6 +70,23 @@ pub(super) fn lap(phase: usize, started: Instant) -> Instant {
 pub(super) fn tile_lap(part: usize, started: Instant) -> Instant {
     TILE_NANOS[part].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     Instant::now()
+}
+
+/// Counts one tile pass of `kind`, batched or one visit at a time.
+pub(super) fn count_pass(kind: usize, batched: bool) {
+    PASSES[kind][usize::from(!batched)].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Cumulative batched and per-visit tile passes by kind.
+pub(super) fn pass_report() -> Value {
+    let mut value = json!({});
+    for (name, counts) in PASS_NAMES.iter().zip(&PASSES) {
+        value[*name] = json!({
+            "batched": counts[0].load(Ordering::Relaxed),
+            "per_visit": counts[1].load(Ordering::Relaxed),
+        });
+    }
+    value
 }
 
 /// Cumulative seconds per phase since process start.

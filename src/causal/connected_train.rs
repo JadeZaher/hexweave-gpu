@@ -34,11 +34,13 @@ pub(super) fn run(config: &Config) -> Result<Value> {
         anyhow::bail!("connected training requires a corpus");
     };
     let started = Instant::now();
+    super::connected_wait_clock::start();
     let corpus = Corpus::open(root, manifest_sha256, *window)?;
     std::fs::create_dir_all(&config.out)?;
     let identity = config.identity()?;
     let (mut state, mut store) = open(config, &corpus, options, &identity)?;
     store.set_paging(options.resident(), options.write_behind_tiles)?;
+    store.sync = options.sync_tiles;
     store.refuse_traces = options.memory_kind.is_records();
     store.refuse_deep = options.deep_rows == 0;
     corpus.validate(&state.cursor)?;
@@ -128,7 +130,9 @@ fn drive(
         super::connected_wave::step(state, store, corpus, options, config.rate, true)?;
         *training_seconds += at.elapsed().as_secs_f64();
         if state.anchors.is_multiple_of(config.checkpoint_every) {
+            let saving = Instant::now();
             checkpoint(config, state, store, identity)?;
+            super::connected_wait_clock::lap(super::connected_wait_clock::CHECKPOINT, saving);
         }
         let eval = if state.anchors.is_multiple_of(config.eval_every) {
             Some(evaluate(config, state, store, corpus, log, false)?)
@@ -141,7 +145,9 @@ fn drive(
             None
         };
         if eval.is_some() || last_heartbeat.elapsed() >= Duration::from_secs(5) {
+            let logging = Instant::now();
             log.record(state, store, eval, *training_seconds)?;
+            super::connected_wait_clock::lap(super::connected_wait_clock::LOG, logging);
             last_heartbeat = Instant::now();
         }
     };

@@ -65,7 +65,9 @@ pub(super) fn backward(
         store.read(tile_id, |tile| {
             let zero = deep::Gate::new(geometry.width);
             let gate = tile.deep.as_deref().unwrap_or(&zero);
-            if tile.batched(options.batch_visits) {
+            let batched = tile.batched(options.batch_visits);
+            phase_clock::count_pass(phase_clock::BACKWARD, batched);
+            if batched {
                 let deep = match (&mut credit, rows) {
                     (Some(credit), Some((batch, held))) => {
                         Some((credit, (batch, held, previous.as_slice()), gate))

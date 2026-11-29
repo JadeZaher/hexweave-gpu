@@ -207,7 +207,12 @@ fn run(
     deeps: Vec<Option<Vec<f32>>>,
 ) -> Result<Vec<(Forward, Cache)>> {
     let jobs = windows.iter().zip(inputs).zip(histories).zip(deeps);
-    if tile.batched(batch_visits) {
+    let batched = tile.batched(batch_visits);
+    super::super::connected_phase_clock::count_pass(
+        super::super::connected_phase_clock::FORWARD,
+        batched,
+    );
+    if batched {
         let visits = jobs
             .map(|(((window, input), history), deep)| Visit {
                 input,

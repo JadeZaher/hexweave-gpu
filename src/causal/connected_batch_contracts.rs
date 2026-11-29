@@ -212,12 +212,24 @@ fn batched_tile_order_waves_equal_per_visit_waves_bitwise() -> Result<()> {
         .copied()
         .collect();
     let corpus = corpus(&out.join("corpus"), &text)?;
+    let mut first = None;
     // (wave size, option changes): records memory, deep rows, trace memory with deep rows.
-    for (n, changes) in [
+    for (row, (n, changes)) in [
         (8, json!({})),
+        // rope off with curriculum is refused at admission; each is covered on its own.
+        (8, json!({"window_curriculum":true})),
+        (8, json!({"rope":false,"log_spans":false})),
+        // Working blobs without fsync: identical to the first row (results never depend on it).
+        (8, json!({"sync_tiles":false})),
         (32, json!({"history":false,"deep_rows":4})),
-        (7, json!({"memory_kind":"trace","deep_rows":4,"slice_mode":"full"})),
-    ] {
+        (
+            7,
+            json!({"memory_kind":"trace","deep_rows":4,"slice_mode":"full"}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let shown = format!("n {n} {changes}");
         let mut arms = Vec::new();
         for batch_visits in [false, true] {
@@ -225,11 +237,12 @@ fn batched_tile_order_waves_equal_per_visit_waves_bitwise() -> Result<()> {
                 batch_visits,
                 ..options(n, changes.clone())?
             };
-            let root = out.join(format!("{n}-{batch_visits}"));
+            let root = out.join(format!("{row}-{batch_visits}"));
             let geometry = Geometry::fixture();
             let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
             let mut store = Store::new_precision(&root, geometry, 7, 2, options.precision)?;
             store.set_paging(options.resident(), 0)?;
+            store.sync = options.sync_tiles;
             let losses = (0..2)
                 .map(|_| {
                     unit_in(
@@ -249,6 +262,113 @@ fn batched_tile_order_waves_equal_per_visit_waves_bitwise() -> Result<()> {
             arms.push((losses, tiles, state.payloads()?));
         }
         assert_eq!(arms[0], arms[1], "{shown}");
+        if changes.get("sync_tiles").is_some() {
+            assert_eq!(Some(&arms[0]), first.as_ref(), "{shown}");
+        }
+        first.get_or_insert(arms.swap_remove(0));
     }
+    Ok(())
+}
+
+#[test]
+fn batched_tile_major_evaluation_equals_per_visit_evaluation_bitwise() -> Result<()> {
+    use super::super::connected_eval::replay::Replay;
+    use super::super::core_corpus::window_before;
+    let _guard = tuning::scoped(Knobs {
+        connected: true,
+        connected_fp32: true,
+        ..Knobs::core(0.003, 7)
+    });
+    let out = fresh("tile-wave-batch-eval")?;
+    let text: Vec<u8> = b"the cat sat on the mat. a dog ran by; ".repeat(16);
+    let corpus = corpus(&out.join("corpus"), &text)?;
+    let probe = b"a dog ran by the mat; the cat sat. a dog".to_vec();
+    // (option changes): records memory with deep rows, trace memory.
+    for changes in [
+        json!({"history":false,"deep_rows":4}),
+        json!({"memory_kind":"trace","slice_mode":"full"}),
+    ] {
+        let options = options(8, changes.clone())?;
+        let geometry = Geometry::fixture();
+        let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+        let mut store = Store::new_precision(
+            &out.join(changes.to_string().len().to_string()),
+            geometry,
+            7,
+            2,
+            options.precision,
+        )?;
+        store.set_paging(options.resident(), 0)?;
+        unit_in(
+            &mut state,
+            &mut store,
+            &corpus,
+            (options, WaveOrder::Tile),
+            0.003,
+            false,
+        )?;
+        let items: Vec<(Vec<u8>, u8, u64)> = (1..17)
+            .map(|t| (window_before(&probe, t, corpus.window), probe[t], t as u64))
+            .collect();
+        let mut arms = Vec::new();
+        for batch_visits in [false, true] {
+            state.options.batch_visits = batch_visits;
+            let mut replay = Replay::new(&state, &mut store)?;
+            let losses = items
+                .chunks(8)
+                .map(|chunk| replay.score_batch(chunk))
+                .collect::<Result<Vec<_>>>()?;
+            arms.push((format!("{losses:?}"), replay.published()?));
+        }
+        assert_eq!(arms[0], arms[1], "{changes}");
+    }
+    Ok(())
+}
+
+#[test]
+fn candidate_gpu_waves_flush_and_store_alike_batched_or_not() -> Result<()> {
+    // Runs only where a CUDA device initializes; elsewhere it returns early.
+    super::super::gpu_live::reset_session(false);
+    let flushes = || super::super::gpu_live::stats()["wave_gpu_flushes"].as_u64();
+    if flushes().is_none() {
+        eprintln!("skipped: no CUDA device");
+        return Ok(());
+    }
+    let _guard = tuning::scoped(Knobs {
+        connected: true,
+        connected_fp32: true,
+        ..Knobs::core(0.003, 7)
+    });
+    let out = fresh("tile-wave-batch-gpu")?;
+    let text: Vec<u8> = b"the cat sat on the mat. a dog ran by; ".repeat(16);
+    let corpus = corpus(&out.join("corpus"), &text)?;
+    let mut arms = Vec::new();
+    for batch_visits in [false, true] {
+        let options = Options {
+            batch_visits,
+            ..options(4, json!({"history":false}))?
+        };
+        let geometry = Geometry::candidate();
+        let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+        let root = out.join(format!("{batch_visits}"));
+        let mut store = Store::new_precision(&root, geometry, 7, 2, options.precision)?;
+        store.set_paging(options.resident(), 0)?;
+        let before = flushes();
+        let loss = unit_in(
+            &mut state,
+            &mut store,
+            &corpus,
+            (options, WaveOrder::Tile),
+            0.003,
+            false,
+        )?;
+        let flushed = flushes().zip(before).map(|(after, before)| after - before);
+        store.flush()?;
+        let tiles: Vec<_> = store.slots.iter().map(|slot| slot.meta.clone()).collect();
+        arms.push((loss.to_bits(), flushed, tiles, state.payloads()?));
+    }
+    // GPU live, rope on: one queue flush per tile in both arms and identical stored tiles.
+    assert_eq!(arms[0].1, Some(TILES as u64));
+    assert_eq!(arms[0], arms[1]);
     Ok(())
 }
