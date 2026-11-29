@@ -80,8 +80,10 @@ class CorpusScopeTest(unittest.TestCase):
             (root / "work/corpora/tales").mkdir(parents=True)
             with mock.patch.object(honey_rubric, "DATA", root), mock.patch.object(honey_rubric, "OUT", root / "out"):
                 corpus = honey_rubric.corpus_of("r")
-                self.assertEqual((corpus.name, corpus.train, corpus.out),
-                                 ("tales", root / "work/corpora/tales/train.txt", root / "out/tales"))
+                self.assertEqual((corpus.name, corpus.train), ("tales", root / "work/corpora/tales/train.txt"))
+                self.assertRegex(corpus.out.name, r"^tales-[0-9a-f]{8}$")
+                self.assertNotEqual(corpus.out, honey_rubric.cache_directory(root / "other/tales/train.txt"),
+                                    "same folder name, different path: different cache")
             items = [dict(pair("s1", "a"), register="story"), dict(pair("s2", "a"), register="story"),
                      dict(pair("w1", "a"), register="wiki")]
             calls = []
@@ -105,6 +107,47 @@ class CorpusScopeTest(unittest.TestCase):
                 self.assertEqual(calls[-1], (["w1"], None), "the other register has no preamble to use")
                 self.assertEqual(row["other_registers"]["registers"], ["wiki"])
                 self.assertEqual(row["overall"]["n"], 2, "the primary tally stays story-only")
+
+
+class ReferenceCacheTest(unittest.TestCase):
+    def test_a_cache_is_rebuilt_when_the_corpus_changes_and_short_corpora_are_refused(self):
+        """The stamp (path, size, sha256, fit constants) decides reuse; the manifest decides registers."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            train = root / "tales" / "train.txt"
+            train.parent.mkdir()
+            story = b"Once upon a time there was a cat. " * 3
+            train.write_bytes(story + b"\x03" + story + b"\x03" + story + b"\x03")
+            with mock.patch.object(honey_rubric, "DATA", root), mock.patch.object(honey_rubric, "OUT", root / "out"):
+                corpus = honey_rubric.Corpus("tales", train, honey_rubric.cache_directory(train))
+                corpus.out.mkdir(parents=True)
+                path = corpus.out / "fit.json"
+                self.assertIsNone(honey_rubric.stored(path, corpus))
+                path.write_text(json.dumps({"stamp": honey_rubric.stamp(corpus)}))
+                self.assertIsNotNone(honey_rubric.stored(path, corpus))
+                train.write_bytes(train.read_bytes() + b"x")
+                self.assertIsNone(honey_rubric.stored(path, corpus), "a changed train.txt invalidates the cache")
+                with mock.patch.object(honey_rubric, "CEILING_FROM", 5000):
+                    with self.assertRaisesRegex(ValueError, "needs more than"):
+                        honey_rubric.build_reference({"bigram": {}}, corpus, ("story",))
+                text = (story + b"\x03") * 200
+                train.write_bytes(text)
+                with mock.patch.object(honey_preamble, "MINIMUM_BYTES", 300), \
+                        mock.patch.object(honey_preamble, "LARGEST_DOCUMENT", 400):
+                    found = honey_preamble.load(train, 0, corpus.out)
+                self.assertEqual(set(found), {"story"})
+                self.assertIn("wiki documents", honey_preamble.dropped(corpus.out)["wiki"])
+                (corpus.out / "preamble-wiki.bin").write_bytes(b"stray")
+                self.assertEqual(set(honey_preamble.load(train, 0, corpus.out)), {"story"},
+                                 "a stray file does not make a register")
+
+    def test_length_readings_count_per_byte_and_equal_length_items(self):
+        """Per byte can flip a total-bits verdict when sides differ in length; equal-length items agree."""
+        items = [{"family": "a", "correct": True, "bits_good": 30.0, "bits_bad": 25.0, "bytes_good": 12, "bytes_bad": 10},
+                 {"family": "a", "correct": True, "bits_good": 20.0, "bits_bad": 22.0, "bytes_good": 10, "bytes_bad": 10}]
+        readings = honey_rubric.length_tallies(items)
+        self.assertEqual(readings["per_byte"]["overall"], {"n": 2, "correct": 1})
+        self.assertEqual(readings["equal_length"]["overall"], {"n": 1, "correct": 1})
 
 
 class JudgeRoundTripTest(unittest.TestCase):

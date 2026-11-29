@@ -90,28 +90,47 @@ fn fleet_scoring_equals_one_continuation_at_a_time_bit_for_bit() -> Result<()> {
     let cases = [
         ("position order keeps the exact path", fixture()?),
         ("tile order, records", fixture_with(fp32(json!({}))?)?),
+        ("tile order, records, memory evicting at 8", fixture_with(fp32(json!({"memory_capacity":8}))?)?),
         ("tile order, trace memory", fixture_with(fp32(json!({"memory_kind":"trace"}))?)?),
         ("tile order, walk route", fixture_with(fp32(walk)?)?),
         ("tile order, deep rows", fixture_with(fp32(deep)?)?),
     ];
-    let items = varied_items();
-    for preamble in [None, Some(b"abc defg".as_slice())] {
-        for (label, case) in &cases {
-            let run = |mode| score_with(&case.config, &case.name, &items, (Geometry::fixture(), mode), preamble);
-            let exact = run(Mode::Exact)?;
-            // One lane per pass (the bound admits a single continuation) and every lane at once.
-            let (single, all) = (run(Mode::Fleet(1))?, run(Mode::Fleet(u64::MAX))?);
-            assert_eq!(single["items"], exact["items"], "{label}: one lane per pass");
-            assert_eq!(all["items"], exact["items"], "{label}: all lanes in one wave");
-            let (reads, shared) = (&single["batching"]["tile_reads"], &all["batching"]["tile_reads"]);
-            if label.starts_with("position") {
-                assert_eq!(all["batching"]["mode"], "exact", "{label}");
-            } else {
+    let forward = varied_items();
+    let reversed: Vec<Item> = forward.iter().rev().cloned().collect();
+    for (order, items) in [("forward", &forward), ("reversed", &reversed)] {
+        for preamble in [None, Some(b"abc defg".as_slice())] {
+            for (label, case) in &cases {
+                let label = format!("{label}, {order} requests");
+                let run = |mode| score_with(&case.config, &case.name, items, (Geometry::fixture(), mode), preamble);
+                let exact = run(Mode::Exact)?;
+                // One lane per pass (the bound admits a single continuation) and every lane at once.
+                let (single, all) = (run(Mode::Fleet(1))?, run(Mode::Fleet(u64::MAX))?);
+                assert_eq!(single["items"], exact["items"], "{label}: one lane per pass");
+                assert_eq!(all["items"], exact["items"], "{label}: all lanes in one wave");
+                let (reads, shared) = (&single["batching"]["tile_reads"], &all["batching"]["tile_reads"]);
+                if label.starts_with("position") {
+                    assert_eq!(all["batching"]["mode"], "exact", "{label}");
+                    continue;
+                }
                 assert_eq!(all["batching"]["lanes_peak"], 2 * items.len(), "{label}");
                 assert_eq!(single["batching"]["lanes_peak"], 1, "{label}");
                 assert!(shared.as_u64() < reads.as_u64(), "{label}: shared passes read fewer tiles");
+                // The memory rule: with several lanes held at once, observed bytes stay within the estimate.
+                let (peak, estimate) = (&all["batching"]["peak_activation_bytes"], &all["batching"]["estimate_bytes"]);
+                assert!(peak.as_u64() <= estimate.as_u64(), "{label}: peak {peak} within estimate {estimate}");
+                // Bound 1 admits every lane alone and reports each as over the bound.
+                assert_eq!(single["batching"]["over_bound_lanes"], 2 * items.len(), "{label}");
+                assert_eq!(all["batching"]["over_bound_lanes"], 0, "{label}");
             }
         }
+        if order == "forward" {
+            continue;
+        }
+        // Request order changes nothing about an item's own bits.
+        let rows = |items: &[Item]| score_with(&cases[1].1.config, &cases[1].1.name, items, (Geometry::fixture(), Mode::Fleet(u64::MAX)), None);
+        let (mut back, front) = (rows(&reversed)?["items"].as_array().cloned().unwrap(), rows(&forward)?["items"].clone());
+        back.reverse();
+        assert_eq!(serde_json::Value::Array(back), front, "reversed order gives each item the same bits");
     }
     Ok(())
 }

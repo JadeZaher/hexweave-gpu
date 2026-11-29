@@ -1426,10 +1426,17 @@ after `context` (sum over the continuation bytes of -log2 p(byte | everything be
   in one batch, so no exact sharing of the context warm-up exists; the shared context is
   recomputed. Position-order runs have no tile-major pass and keep the exact path.
   Residency is unchanged (one tile leased at a time). The lanes of a wave are admitted while
-  `fleet_bytes` (the run-admission estimate with positions and replays as arguments, equal to
-  `estimate_bytes` for one batch) stays within `MAX_WAVE_ACTIVATION_BYTES`; each pass logs the
-  measured held bytes (`batching.peak_activation_bytes`, counted at backward start like the
-  wave peak, plus the readout gradients) next to `bound_bytes`.
+  `fleet_bytes` (the run-admission estimate with positions, replays and per-lane state as arguments,
+  equal to `estimate_bytes` for one batch) stays within `MAX_WAVE_ACTIVATION_BYTES`. Each lane owns a
+  scratch `State`, so the per-lane term is `lane_state` = the measured serialized size of the state
+  a lane restores from (`payloads()` less the trained memory, taken once) + `memory_capacity` records at
+  `Record::bytes(width)` (worst case: scratch memory starts empty and may fill). Each pass logs the
+  measured held bytes (`batching.peak_activation_bytes`, counted at backward start like the wave
+  peak, plus the readout gradients, each lane's scratch state and the record memory it holds now)
+  next to `estimate_bytes` (the largest admitted group's estimate; the contract test asserts peak
+  <= estimate for multi-lane groups) and `bound_bytes`. A lone lane is always admitted (it is the
+  one-at-a-time path `validate_run` admits); those whose own estimate exceeds the bound are counted
+  in `batching.over_bound_lanes`.
 - Preamble: `--preamble-file <path>` replaces the fixed passage. The window is then the newest
   `data.window` bytes of preamble + context (the trainer's window rule), with no held-out text
   at all; a preamble shorter than the window is not padded. Bytes are raw, so a preamble can

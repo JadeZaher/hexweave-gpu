@@ -99,16 +99,17 @@ pub(in crate::causal) fn estimate_bytes(
     geometry: Geometry,
     window: usize,
 ) -> u64 {
-    fleet_bytes(options, geometry, window, (options.anchor_batch as usize, 1))
+    fleet_bytes(options, geometry, window, (options.anchor_batch as usize, 1, 0))
 }
 
 /// `estimate_bytes` for `positions` in flight at once across `replays` frozen replays (the score
-/// fleet): per-position terms scale with positions, the overlay and deep cache with replays.
+/// fleet): per-position terms scale with positions; the overlay, deep cache and `lane_state` (the
+/// measured scratch state of one replay plus its worst-case record memory) scale with replays.
 pub(in crate::causal) fn fleet_bytes(
     options: &Options,
     geometry: Geometry,
     window: usize,
-    (positions, replays): (usize, usize),
+    (positions, replays, lane_state): (usize, usize, usize),
 ) -> u64 {
     // Landmark spans have no closed-form row count; the window bounds them.
     let rows = if options.log_spans {
@@ -144,7 +145,7 @@ pub(in crate::causal) fn fleet_bytes(
     // The rolling deep-row cache (CONNECTED.md §Deep rows).
     let cache = (TILES - 1) * deep * width * 4;
     let wave = positions as u64 * position as u64 * 4;
-    wave + (replays * (overlay + cache) + scratch_bytes(geometry)) as u64
+    wave + (replays * (overlay + cache + lane_state) + scratch_bytes(geometry)) as u64
 }
 
 /// Tile-sized f32 sets the estimate allows at once, an upper bound the dial tests check against the
@@ -256,15 +257,16 @@ pub(in crate::causal) fn observe_frozen<'a>(
 }
 
 /// Records what one fleet pass holds at its backward start: every unit's prefixes, frames and
-/// readout gradients, plus each replay's overlay and deep-row cache (`replays`, `deep_cache`).
+/// readout gradients, plus each replay's overlay (`replays`) and `lane_bytes`: the sum over replays
+/// of deep-row cache, scratch state and record memory held now.
 pub(in crate::causal) fn observe_fleet<'a>(
     units: impl Iterator<Item = (&'a [super::Trace], &'a [Prefix], &'a [super::Task])>,
-    (replays, deep_cache): (usize, usize),
+    (replays, lane_bytes): (usize, usize),
     geometry: Geometry,
     overlay: bool,
 ) -> usize {
     let float = std::mem::size_of::<f32>();
-    let mut held = deep_cache + small_scratch_bytes(geometry);
+    let mut held = lane_bytes + small_scratch_bytes(geometry);
     for (traces, prefixes, tasks) in units {
         held += traces.iter().map(trace_bytes).sum::<usize>()
             + prefixes.iter().map(prefix_bytes).sum::<usize>()

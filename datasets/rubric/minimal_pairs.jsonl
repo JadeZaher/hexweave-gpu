@@ -42,7 +42,7 @@
 {"id": "ag02", "family": "agreement", "register": "story", "context": "Tom has a big brother who loves to play football with him.", "good": " His brother is very kind to him.", "bad": " His brother are very kind to him."}
 {"id": "ag03", "family": "agreement", "register": "story", "context": "My friends came to my house after school to play with my toys.", "good": " They were happy to see my room.", "bad": " They was happy to see my room."}
 {"id": "ag04", "family": "agreement", "register": "story", "context": "Anna looked at the cake on the table with big round eyes.", "good": " She was ready to eat it all.", "bad": " She were ready to eat it all."}
-{"id": "ag05", "family": "agreement", "register": "story", "context": "The children went out to the garden to look for pretty flowers.", "good": " There are many red flowers there.", "bad": " There is many red flowers there."}
+{"id": "ag05", "family": "agreement", "register": "story", "context": "The children went out to the garden to look for pretty flowers.", "good": " There is one red flower there.", "bad": " There are one red flower there."}
 {"id": "ag06", "family": "agreement", "register": "story", "context": "The old man walked slowly down the road with his long stick.", "good": " He has a long white beard.", "bad": " He have a long white beard."}
 {"id": "ag07", "family": "agreement", "register": "story", "context": "Lily and Ben like to climb the tall trees in the park.", "good": " They have a lot of fun there.", "bad": " They has a lot of fun there."}
 {"id": "ag08", "family": "agreement", "register": "story", "context": "Mom put a bowl of fresh apples on the kitchen table.", "good": " The apples are very sweet.", "bad": " The apples is very sweet."}
@@ -70,7 +70,7 @@
 {"id": "ag30", "family": "agreement", "register": "wiki", "context": "The mountains in the north are covered with snow for most of the year .", "good": " The peaks are very high .", "bad": " The peaks is very high ."}
 {"id": "ag31", "family": "agreement", "register": "wiki", "context": "The city has several old churches built in the middle ages .", "good": " Each church has a tall tower .", "bad": " Each church have a tall tower ."}
 {"id": "ag32", "family": "agreement", "register": "wiki", "context": "The writer published several books during his long life .", "good": " His books were read in many countries .", "bad": " His books was read in many countries ."}
-{"id": "ag33", "family": "agreement", "register": "wiki", "context": "The island is small , and only a few families live there .", "good": " The people are mostly farmers .", "bad": " The people is mostly farmers ."}
+{"id": "ag33", "family": "agreement", "register": "wiki", "context": "The island is small , and only a few families live there .", "good": " The farmers are mostly poor .", "bad": " The farmers is mostly poor ."}
 {"id": "ag34", "family": "agreement", "register": "wiki", "context": "The king had three sons , and all of them became soldiers .", "good": " The oldest son was killed in battle .", "bad": " The oldest son were killed in battle ."}
 {"id": "ag35", "family": "agreement", "register": "wiki", "context": "The bridge was built by workers from the nearby village .", "good": " They were paid very little .", "bad": " They was paid very little ."}
 {"id": "ag36", "family": "agreement", "register": "wiki", "context": "Many species of birds live in the forest near the lake .", "good": " These birds eat small insects .", "bad": " This birds eat small insects ."}
@@ -80,44 +80,44 @@
 {"id": "ag40", "family": "agreement", "register": "wiki", "context": "The old library holds thousands of books and several maps .", "good": " The maps are kept in a special room .", "bad": " The maps is kept in a special room ."}
 {"id": "rf01", "family": "reference", "register": "story", "context": "Lily had a red ball and a little dog. One sunny day she threw the", "good": " ball to her dog.", "bad": " door to her dog."}
 {"id": "rf02", "family": "reference", "register": "story", "context": "Ben found a small blue bird in the garden. He gave the", "good": " bird some bread.", "bad": " tree some bread."}
-{"id": "rf03", "family": "reference", "register": "story", "context": "Mom baked a big cake for the party. When it was ready, the", "good": " cake smelled so sweet.", "bad": " road smelled so sweet."}
+{"id": "rf03", "family": "reference", "register": "story", "context": "Mom baked a big cake for the party. When it was ready, the", "good": " cake smelled so sweet.", "bad": " moon smelled so sweet."}
 {"id": "rf04", "family": "reference", "register": "story", "context": "Sam had a new bike that he got for his birthday. He rode his", "good": " bike to the park.", "bad": " hat to the park."}
 {"id": "rf05", "family": "reference", "register": "story", "context": "A little girl named Anna had a pet rabbit. Every morning Anna fed her", "good": " rabbit some food.", "bad": " window some food."}
 {"id": "rf06", "family": "reference", "register": "story", "context": "Tom put on a warm hat because it was cold outside. Then he took off the", "good": " hat in the house.", "bad": " sky in the house."}
-{"id": "rf07", "family": "reference", "register": "story", "context": "Mia drew a picture of a tall tree. When it was done, she showed the", "good": " picture to her teacher.", "bad": " bridge to her teacher."}
-{"id": "rf08", "family": "reference", "register": "story", "context": "The boy found a shiny coin on the road. He put the", "good": " coin in his pocket.", "bad": " kite in his pocket."}
+{"id": "rf07", "family": "reference", "register": "story", "context": "Mia drew a picture of a tall tree. When it was done, she showed the", "good": " picture to her teacher.", "bad": " weather to her teacher."}
+{"id": "rf08", "family": "reference", "register": "story", "context": "The boy found a shiny coin on the road. He put the", "good": " coin in his pocket.", "bad": " moon in his pocket."}
 {"id": "rf09", "family": "reference", "register": "story", "context": "Lucy had a doll with long yellow hair. At night she brushed her", "good": " doll before bed.", "bad": " cup before bed."}
-{"id": "rf10", "family": "reference", "register": "story", "context": "The little fish swam in a bowl on the table. Dad gave the", "good": " fish some food.", "bad": " boy some food."}
-{"id": "rf11", "family": "reference", "register": "story", "context": "Jack built a house out of blocks. When he was done, he looked at the", "good": " house with a smile.", "bad": " road with a smile."}
-{"id": "rf12", "family": "reference", "register": "story", "context": "Kate has a brother named Max. He is older than Kate, and everyone says", "good": " Max likes to read.", "bad": " Sam likes to read."}
+{"id": "rf10", "family": "reference", "register": "story", "context": "The little fish swam in a bowl on the table. Dad gave the", "good": " fish some food.", "bad": " door some food."}
+{"id": "rf11", "family": "reference", "register": "story", "context": "Jack built a house out of blocks. When he was done, he knocked down the", "good": " house and laughed.", "bad": " wind and laughed."}
+{"id": "rf12", "family": "reference", "register": "story", "context": "Kate has a brother named Max. He is older than Kate, so she calls him her", "good": " big brother.", "bad": " big sister."}
 {"id": "rf13", "family": "reference", "register": "story", "context": "Sara and her mother went to the market to buy a hat. At the shop, Sara", "good": " tried on the hat.", "bad": " tried on the car."}
 {"id": "rf14", "family": "reference", "register": "story", "context": "Dad planted a seed in the garden and watered it each day. Soon the", "good": " seed began to grow.", "bad": " milk began to grow."}
 {"id": "rf15", "family": "reference", "register": "story", "context": "The cat climbed up a tall tree and could not get down. Ben helped the", "good": " cat come down.", "bad": " sun come down."}
 {"id": "rf16", "family": "reference", "register": "story", "context": "Anna wrote a letter to her grandma. When she was done, she put the", "good": " letter in a box.", "bad": " horse in a box."}
 {"id": "rf17", "family": "reference", "register": "story", "context": "Tim lost his red hat on the way to school. At lunch, he told his teacher about the", "good": " hat he lost.", "bad": " lake he lost."}
 {"id": "rf18", "family": "reference", "register": "story", "context": "A big brown bear lived in a cave near the river. One day the", "good": " bear went to fish.", "bad": " hill went to fish."}
-{"id": "rf19", "family": "reference", "register": "story", "context": "Ella had a little brother named Leo. Every night she read a story to", "good": " Leo before bed.", "bad": " Dan before bed."}
+{"id": "rf19", "family": "reference", "register": "story", "context": "Ella had a little brother named Leo. Every night she read a story to", "good": " Leo before bed.", "bad": " milk before bed."}
 {"id": "rf20", "family": "reference", "register": "story", "context": "The farmer had a horse and a cow. In the morning he gave the", "good": " horse some hay.", "bad": " moon some hay."}
-{"id": "rf21", "family": "reference", "register": "story", "context": "Dad made a pot of soup for dinner. Everyone said the", "good": " soup was very good.", "bad": " rain was very good."}
+{"id": "rf21", "family": "reference", "register": "story", "context": "Dad made a pot of soup for dinner. Everyone ate the", "good": " soup and smiled.", "bad": " rain and smiled."}
 {"id": "rf22", "family": "reference", "register": "story", "context": "Lily got a new puppy from her uncle. She was so happy that she named the", "good": " puppy Spot.", "bad": " milk Spot."}
 {"id": "rf23", "family": "reference", "register": "story", "context": "The children made a kite from paper and string. Then they flew the", "good": " kite on the hill.", "bad": " coin on the hill."}
-{"id": "rf24", "family": "reference", "register": "story", "context": "Rosa had a pretty blue dress. For the party she wore the", "good": " dress to school.", "bad": " book to school."}
+{"id": "rf24", "family": "reference", "register": "story", "context": "Rosa had a pretty blue dress. Every Friday she wore the", "good": " dress to school.", "bad": " book to school."}
 {"id": "rf25", "family": "reference", "register": "story", "context": "Nick found an old key in the box. He tried the", "good": " key on the door.", "bad": " cup on the door."}
-{"id": "rf26", "family": "reference", "register": "story", "context": "Mom bought some apples and some milk. When she got home, she put the", "good": " milk on the table.", "bad": " coin on the table."}
+{"id": "rf26", "family": "reference", "register": "story", "context": "Mom bought some apples and some milk. When she got home, she put the", "good": " milk on the table.", "bad": " rain on the table."}
 {"id": "rf27", "family": "reference", "register": "story", "context": "Dan had a pet frog that lived in a jar. Every day he fed the", "good": " frog some flies.", "bad": " moon some flies."}
-{"id": "rf28", "family": "reference", "register": "wiki", "context": "The river flows through the city and into the sea . In spring , the", "good": " river often floods .", "bad": " house often floods ."}
-{"id": "rf29", "family": "reference", "register": "wiki", "context": "The old castle stands on a hill above the town . Every year , the", "good": " castle attracts visitors .", "bad": " bridge attracts visitors ."}
+{"id": "rf28", "family": "reference", "register": "wiki", "context": "The river flows through the city and into the sea . In spring , the", "good": " river often floods .", "bad": " word often floods ."}
+{"id": "rf29", "family": "reference", "register": "wiki", "context": "The old castle stands on a hill above the town . Every year , the", "good": " castle attracts visitors .", "bad": " word attracts visitors ."}
 {"id": "rf30", "family": "reference", "register": "wiki", "context": "The writer was born in a small village near the coast . Later the", "good": " writer moved to the capital .", "bad": " valley moved to the capital ."}
-{"id": "rf31", "family": "reference", "register": "wiki", "context": "The company opened a new factory in the north of the country . The", "good": " factory employed many workers .", "bad": " theater employed many workers ."}
+{"id": "rf31", "family": "reference", "register": "wiki", "context": "The company opened a new factory in the north of the country . The", "good": " factory employed many workers .", "bad": " rainbow employed many workers ."}
 {"id": "rf32", "family": "reference", "register": "wiki", "context": "The team played its first match in the autumn of 1920 . In that", "good": " match the team lost .", "bad": " word the team lost ."}
 {"id": "rf33", "family": "reference", "register": "wiki", "context": "The island has a large harbor on its southern shore . Ships use the", "good": " harbor all year .", "bad": " barn all year ."}
 {"id": "rf34", "family": "reference", "register": "wiki", "context": "The church was built in the twelfth century by local workers . The", "good": " church has a stone tower .", "bad": " army has a stone tower ."}
-{"id": "rf35", "family": "reference", "register": "wiki", "context": "The railway connects the capital with the port in the south . The", "good": " railway was opened in 1890 .", "bad": " window was opened in 1890 ."}
+{"id": "rf35", "family": "reference", "register": "wiki", "context": "The railway connects the capital with the port in the south . The", "good": " railway was opened in 1890 .", "bad": " weather was opened in 1890 ."}
 {"id": "rf36", "family": "reference", "register": "wiki", "context": "The bridge crosses the river at its narrowest point . The", "good": " bridge is made of iron .", "bad": " garden is made of iron ."}
-{"id": "rf37", "family": "reference", "register": "wiki", "context": "The university has a famous library with many old books . The", "good": " library is open to all .", "bad": " palace is open to all ."}
+{"id": "rf37", "family": "reference", "register": "wiki", "context": "The university has a famous library with many old books . The", "good": " library is open to all .", "bad": " pillow is open to all ."}
 {"id": "rf38", "family": "reference", "register": "wiki", "context": "The film was directed by a young man from the same town . The", "good": " film won several prizes .", "bad": " week won several prizes ."}
 {"id": "rf39", "family": "reference", "register": "wiki", "context": "The queen married a prince from a neighboring country . Their", "good": " marriage lasted many years .", "bad": " mountain lasted many years ."}
-{"id": "rf40", "family": "reference", "register": "wiki", "context": "The song was recorded in a small studio in London . The", "good": " song became very popular .", "bad": " river became very popular ."}
+{"id": "rf40", "family": "reference", "register": "wiki", "context": "The song was recorded in a small studio in London . The", "good": " song became very popular .", "bad": " week became very popular ."}
 {"id": "ce01", "family": "cause_effect", "register": "story", "context": "Tom was very hungry after the long walk home, so", "good": " he ate his lunch.", "bad": " he hid his lunch."}
 {"id": "ce02", "family": "cause_effect", "register": "story", "context": "It started to rain very hard outside, so Mia", "good": " put on her coat.", "bad": " took off her coat."}
 {"id": "ce03", "family": "cause_effect", "register": "story", "context": "Ben fell down and hurt his knee on the road, so he", "good": " began to cry.", "bad": " began to smile."}
@@ -128,44 +128,44 @@
 {"id": "ce08", "family": "cause_effect", "register": "story", "context": "Max did very well on his test at school, so his teacher", "good": " was proud of him.", "bad": " was angry with him."}
 {"id": "ce09", "family": "cause_effect", "register": "story", "context": "The room was too dark for Anna to read her book, so she", "good": " got a light.", "bad": " got a cake."}
 {"id": "ce10", "family": "cause_effect", "register": "story", "context": "Jack did not eat any breakfast this morning, so now he", "good": " is very hungry.", "bad": " is very full."}
-{"id": "ce11", "family": "cause_effect", "register": "story", "context": "Sam practiced hard every day for the big game, so his team", "good": " won the game.", "bad": " lost the game."}
+{"id": "ce11", "family": "cause_effect", "register": "story", "context": "Sam practiced hard every day for the big game, so his team", "good": " won the game.", "bad": " left the game."}
 {"id": "ce12", "family": "cause_effect", "register": "story", "context": "There was a big hole in the boat, so the water", "good": " came in fast.", "bad": " went out fast."}
-{"id": "ce13", "family": "cause_effect", "register": "story", "context": "It was Mom's birthday, so the whole family", "good": " sang to her.", "bad": " hid from her."}
+{"id": "ce13", "family": "cause_effect", "register": "story", "context": "It was Mom's birthday, so the whole family", "good": " sang to her.", "bad": " sat on her."}
 {"id": "ce14", "family": "cause_effect", "register": "story", "context": "The cat was cold and wet from the rain, so Lucy", "good": " held it close.", "bad": " threw it away."}
 {"id": "ce15", "family": "cause_effect", "register": "story", "context": "The road was covered with ice and snow, so Dad", "good": " drove very slowly.", "bad": " drove very fast."}
 {"id": "ce16", "family": "cause_effect", "register": "story", "context": "Ben shared his toys with the other kids, so they", "good": " liked him a lot.", "bad": " were mad at him."}
-{"id": "ce17", "family": "cause_effect", "register": "story", "context": "The wind was very strong that night, so the old tree", "good": " fell down.", "bad": " stood still."}
+{"id": "ce17", "family": "cause_effect", "register": "story", "context": "The wind was very strong that night, so the old tree", "good": " fell down.", "bad": " woke up."}
 {"id": "ce18", "family": "cause_effect", "register": "story", "context": "The little girl was lost in the big store, so she", "good": " began to cry.", "bad": " began to sing."}
-{"id": "ce19", "family": "cause_effect", "register": "story", "context": "The farmer worked hard in the field all summer, so he", "good": " had a lot of food.", "bad": " had nothing to eat."}
-{"id": "ce20", "family": "cause_effect", "register": "story", "context": "Anna said sorry to her friend for being mean, so her friend", "good": " was glad.", "bad": " was mad."}
+{"id": "ce19", "family": "cause_effect", "register": "story", "context": "The farmer worked hard in the field all summer, so he", "good": " had a lot of food.", "bad": " had a lot of rain."}
+{"id": "ce20", "family": "cause_effect", "register": "story", "context": "Anna said sorry to her friend for being mean, so her friend", "good": " was glad.", "bad": " was sick."}
 {"id": "ce21", "family": "cause_effect", "register": "story", "context": "Kate was very afraid of the dark room, so she", "good": " held on tight.", "bad": " went in alone."}
 {"id": "ce22", "family": "cause_effect", "register": "story", "context": "The dog heard a loud noise outside the house, so it", "good": " ran to the door.", "bad": " ran to the moon."}
 {"id": "ce23", "family": "cause_effect", "register": "story", "context": "Tim wanted to see the stars in the sky, so he", "good": " went out at night.", "bad": " stayed in all day."}
 {"id": "ce24", "family": "cause_effect", "register": "story", "context": "The cake was ready and smelled wonderful, so everyone", "good": " came to eat.", "bad": " went to bed."}
-{"id": "ce25", "family": "cause_effect", "register": "story", "context": "The boy was kind to the little bird, so the bird", "good": " came back soon.", "bad": " flew far away."}
+{"id": "ce25", "family": "cause_effect", "register": "story", "context": "The boy was kind to the little bird, so the bird", "good": " came back soon.", "bad": " bit his hand."}
 {"id": "ce26", "family": "cause_effect", "register": "story", "context": "Mia worked very hard to clean her room, so her mom", "good": " gave her a hug.", "bad": " gave her a bill."}
 {"id": "ce27", "family": "cause_effect", "register": "wiki", "context": "The river rose quickly after the heavy rains , so the town", "good": " was flooded .", "bad": " was crowded ."}
-{"id": "ce28", "family": "cause_effect", "register": "wiki", "context": "The harvest was poor that year because of the cold weather , so food", "good": " went up .", "bad": " went down ."}
+{"id": "ce28", "family": "cause_effect", "register": "wiki", "context": "The harvest was poor that year because of the cold weather , so food", "good": " became scarce .", "bad": " became cheap ."}
 {"id": "ce29", "family": "cause_effect", "register": "wiki", "context": "The king raised taxes to pay for the long war , and the people", "good": " grew angry .", "bad": " grew proud ."}
 {"id": "ce30", "family": "cause_effect", "register": "wiki", "context": "The new road made travel between the towns much faster , so trade", "good": " grew quickly .", "bad": " fell quickly ."}
-{"id": "ce31", "family": "cause_effect", "register": "wiki", "context": "A fire destroyed much of the old city in 1666 , so many houses", "good": " were lost .", "bad": " were built ."}
+{"id": "ce31", "family": "cause_effect", "register": "wiki", "context": "A fire destroyed much of the old city in 1666 , so many houses", "good": " were lost .", "bad": " were safe ."}
 {"id": "ce32", "family": "cause_effect", "register": "wiki", "context": "The company lost most of its money during the war , so it", "good": " closed its factory .", "bad": " opened its factory ."}
-{"id": "ce33", "family": "cause_effect", "register": "wiki", "context": "The team practiced every day for many months , and as a result it", "good": " won the title .", "bad": " lost the title ."}
+{"id": "ce33", "family": "cause_effect", "register": "wiki", "context": "The team practiced every day for many months , and as a result it", "good": " won the title .", "bad": " sold the title ."}
 {"id": "ce34", "family": "cause_effect", "register": "wiki", "context": "The disease spread quickly through the crowded city , so many people", "good": " left the city .", "bad": " came to town ."}
 {"id": "ce35", "family": "cause_effect", "register": "wiki", "context": "The queen was loved by her people , so after her death they", "good": " cried for days .", "bad": " danced for days ."}
 {"id": "ce36", "family": "cause_effect", "register": "wiki", "context": "The soil in the valley was rich and deep , so the farmers", "good": " grew many crops .", "bad": " grew few crops ."}
-{"id": "ce37", "family": "cause_effect", "register": "wiki", "context": "The old bridge was too weak for heavy carts , so the town", "good": " built a new one .", "bad": " sold the old one ."}
-{"id": "ce38", "family": "cause_effect", "register": "wiki", "context": "The school grew very large in a few years , so the town", "good": " built a new school .", "bad": " closed the school ."}
+{"id": "ce37", "family": "cause_effect", "register": "wiki", "context": "The old bridge was too weak for heavy carts , so the town", "good": " built a good one .", "bad": " built a bad one ."}
+{"id": "ce38", "family": "cause_effect", "register": "wiki", "context": "The school grew very large in a few years , so the town", "good": " needed many rooms .", "bad": " needed few rooms ."}
 {"id": "ce39", "family": "cause_effect", "register": "wiki", "context": "The ice on the lake melted early in the spring , so the boats", "good": " began to sail .", "bad": " began to sink ."}
 {"id": "ce40", "family": "cause_effect", "register": "wiki", "context": "The king died without any sons , and so his brother", "good": " ruled after him .", "bad": " died before him ."}
-{"id": "ct01", "family": "contrast", "register": "story", "context": "It was very cold outside, but inside the house it was", "good": " warm and bright.", "bad": " cold and bright."}
+{"id": "ct01", "family": "contrast", "register": "story", "context": "It was very cold outside, but inside the house it was", "good": " warm and bright.", "bad": " cold and dark."}
 {"id": "ct02", "family": "contrast", "register": "story", "context": "Tom is a very big boy for his age, but his little sister is", "good": " very small.", "bad": " very large."}
 {"id": "ct03", "family": "contrast", "register": "story", "context": "Anna wanted to go out to the park, but it was raining, so she", "good": " stayed at home.", "bad": " went outside."}
 {"id": "ct04", "family": "contrast", "register": "story", "context": "The first box was very heavy to lift, but the second box was", "good": " light and easy.", "bad": " heavy and hard."}
 {"id": "ct05", "family": "contrast", "register": "story", "context": "Ben does not like soup at all, but he really loves", "good": " bread and milk.", "bad": " soup and milk."}
 {"id": "ct06", "family": "contrast", "register": "story", "context": "The old dog was slow and tired, but the new puppy was", "good": " fast and strong.", "bad": " slow and tired."}
 {"id": "ct07", "family": "contrast", "register": "story", "context": "Lily is not afraid of the dark, but her little brother is", "good": " very scared.", "bad": " very brave."}
-{"id": "ct08", "family": "contrast", "register": "story", "context": "The day was long and quiet, but the night was", "good": " loud and fun.", "bad": " slow and sad."}
+{"id": "ct08", "family": "contrast", "register": "story", "context": "The day was long and quiet, but the night was", "good": " loud and fun.", "bad": " long and quiet."}
 {"id": "ct09", "family": "contrast", "register": "story", "context": "Mom was sad when the sun went down, but she was happy when it", "good": " came up again.", "bad": " went down again."}
 {"id": "ct10", "family": "contrast", "register": "story", "context": "The black cat was afraid of the water, but the white cat", "good": " was not afraid.", "bad": " was very afraid."}
 {"id": "ct11", "family": "contrast", "register": "story", "context": "Sam said the soup was hot, but Mia said it was", "good": " quite cold.", "bad": " quite hot."}
@@ -175,7 +175,7 @@
 {"id": "ct15", "family": "contrast", "register": "story", "context": "Even though Jack was small for his age, he was very", "good": " brave and fast.", "bad": " weak and slow."}
 {"id": "ct16", "family": "contrast", "register": "story", "context": "Kate was nervous before the show, but after it she felt", "good": " proud and happy.", "bad": " scared and sad."}
 {"id": "ct17", "family": "contrast", "register": "story", "context": "The first day of the trip was sunny, but the next day was", "good": " dark and rainy.", "bad": " bright and dry."}
-{"id": "ct18", "family": "contrast", "register": "story", "context": "Rosa did not win the race, but she was still", "good": " quite happy.", "bad": " quite sad."}
+{"id": "ct18", "family": "contrast", "register": "story", "context": "Rosa did not win the race, but she ran very well, so she was", "good": " quite happy.", "bad": " quite sad."}
 {"id": "ct19", "family": "contrast", "register": "story", "context": "The road to the village was very long, but the way back was", "good": " short and quick.", "bad": " long and slow."}
 {"id": "ct20", "family": "contrast", "register": "story", "context": "My grandma is very old, but she is still", "good": " strong and wise.", "bad": " weak and silly."}
 {"id": "ct21", "family": "contrast", "register": "story", "context": "It was not a big house, but it was a very", "good": " good home.", "bad": " bad home."}
@@ -189,7 +189,7 @@
 {"id": "ct29", "family": "contrast", "register": "wiki", "context": "Although the army was much smaller than its enemy , it", "good": " won the battle .", "bad": " lost the battle ."}
 {"id": "ct30", "family": "contrast", "register": "wiki", "context": "The river is wide near the sea , but near its source it is", "good": " narrow and fast .", "bad": " wide and slow ."}
 {"id": "ct31", "family": "contrast", "register": "wiki", "context": "The old road was in poor condition , but the new road is in", "good": " fine condition .", "bad": " poor condition ."}
-{"id": "ct32", "family": "contrast", "register": "wiki", "context": "Most of the island is flat , but the north is", "good": " high and rocky .", "bad": " low and sandy ."}
+{"id": "ct32", "family": "contrast", "register": "wiki", "context": "Most of the island is flat , but the north is", "good": " high and rocky .", "bad": " flat and sandy ."}
 {"id": "ct33", "family": "contrast", "register": "wiki", "context": "The old town is crowded in summer , yet in winter it is", "good": " quite empty .", "bad": " quite busy ."}
 {"id": "ct34", "family": "contrast", "register": "wiki", "context": "He was born into a poor family , but later in life he became", "good": " rich and famous .", "bad": " poor and unknown ."}
 {"id": "ct35", "family": "contrast", "register": "wiki", "context": "The church was saved from the fire , but the school", "good": " burned down .", "bad": " saved too ."}
@@ -198,43 +198,43 @@
 {"id": "ct38", "family": "contrast", "register": "wiki", "context": "The king was well liked by the people , but the queen was", "good": " not liked much .", "bad": " liked very much ."}
 {"id": "ct39", "family": "contrast", "register": "wiki", "context": "The soldiers were tired and hungry , but they were", "good": " ready to fight .", "bad": " too weak to move ."}
 {"id": "ct40", "family": "contrast", "register": "wiki", "context": "The town had many people in 1900 , but by 1950 it had", "good": " very few people .", "bad": " very many people ."}
-{"id": "cp01", "family": "completion", "register": "story", "context": "After dinner, the whole family sat on the porch and watched the", "good": " stars come out.", "bad": " stars come when."}
+{"id": "cp01", "family": "completion", "register": "story", "context": "After dinner, the whole family sat on the porch and watched the", "good": " stars come out.", "bad": " stars come lived."}
 {"id": "cp02", "family": "completion", "register": "story", "context": "When the rain stopped, the children ran outside to", "good": " play in the garden.", "bad": " play in the jumped."}
-{"id": "cp03", "family": "completion", "register": "story", "context": "Anna opened the door and saw her grandma standing there with a big", "good": " smile on her face.", "bad": " smile on her each."}
-{"id": "cp04", "family": "completion", "register": "story", "context": "Every morning, the little bird wakes up early and sings a", "good": " song for the sun.", "bad": " song for the then."}
-{"id": "cp05", "family": "completion", "register": "story", "context": "Tom put on his shoes, grabbed his bag, and ran to the", "good": " park to play.", "bad": " park to than."}
+{"id": "cp03", "family": "completion", "register": "story", "context": "Anna opened the door and saw her grandma standing there with a big", "good": " smile on her face.", "bad": " smile on her moved."}
+{"id": "cp04", "family": "completion", "register": "story", "context": "Every morning, the little bird wakes up early and sings a", "good": " song for the sun.", "bad": " song for the tried."}
+{"id": "cp05", "family": "completion", "register": "story", "context": "Tom put on his shoes, grabbed his bag, and ran to the", "good": " park to play.", "bad": " park to wanted."}
 {"id": "cp06", "family": "completion", "register": "story", "context": "The cat jumped onto the table and knocked over a glass of", "good": " water.", "bad": " jumped."}
-{"id": "cp07", "family": "completion", "register": "story", "context": "Mia was so happy that she began to dance and", "good": " sing a song.", "bad": " sing a than."}
-{"id": "cp08", "family": "completion", "register": "story", "context": "Dad turned on the stove and began to cook some", "good": " good food.", "bad": " good while."}
-{"id": "cp09", "family": "completion", "register": "story", "context": "The boys climbed to the top of the hill and looked at the", "good": " town.", "bad": " after."}
-{"id": "cp10", "family": "completion", "register": "story", "context": "At the end of the day, the farmer put the tools back in the", "good": " old house.", "bad": " old then."}
-{"id": "cp11", "family": "completion", "register": "story", "context": "The baby bear was lost, so it walked and walked until it found its", "good": " mother.", "bad": " before."}
+{"id": "cp07", "family": "completion", "register": "story", "context": "Mia was so happy that she began to dance and", "good": " sing a song.", "bad": " sing a liked."}
+{"id": "cp08", "family": "completion", "register": "story", "context": "Dad turned on the stove and began to cook some", "good": " good food.", "bad": " good added."}
+{"id": "cp09", "family": "completion", "register": "story", "context": "The boys climbed to the top of the hill and looked at the", "good": " town.", "bad": " asked."}
+{"id": "cp10", "family": "completion", "register": "story", "context": "At the end of the day, the farmer put the tools back in the", "good": " old house.", "bad": " old loved."}
+{"id": "cp11", "family": "completion", "register": "story", "context": "The baby bear was lost, so it walked and walked until it found its", "good": " mother.", "bad": " turned."}
 {"id": "cp12", "family": "completion", "register": "story", "context": "The two friends sat by the fire and told each other", "good": " funny stories.", "bad": " funny jumped."}
-{"id": "cp13", "family": "completion", "register": "story", "context": "Ben poured some water on the dry plant, and soon it began to", "good": " grow again.", "bad": " grow because."}
+{"id": "cp13", "family": "completion", "register": "story", "context": "Ben poured some water on the dry plant, and soon it began to", "good": " grow again.", "bad": " grow looked."}
 {"id": "cp14", "family": "completion", "register": "story", "context": "The little girl put the flowers in a jar and set them on the", "good": " kitchen table.", "bad": " kitchen jumped."}
-{"id": "cp15", "family": "completion", "register": "story", "context": "On Sunday, we all drove to the lake and had a picnic by the", "good": " water.", "bad": " when."}
+{"id": "cp15", "family": "completion", "register": "story", "context": "On Sunday, we all drove to the lake and had a picnic by the", "good": " water.", "bad": " called."}
 {"id": "cp16", "family": "completion", "register": "story", "context": "Sam looked in the mirror and saw that his hands were covered with", "good": " dirt.", "bad": " dirty."}
-{"id": "cp17", "family": "completion", "register": "story", "context": "The teacher told the class to be quiet and listen to the", "good": " story.", "bad": " before."}
-{"id": "cp18", "family": "completion", "register": "story", "context": "When the movie was over, everyone clapped and went", "good": " home.", "bad": " when."}
-{"id": "cp19", "family": "completion", "register": "story", "context": "Kate saw a rainbow in the sky and ran to tell her", "good": " mother.", "bad": " than."}
-{"id": "cp20", "family": "completion", "register": "story", "context": "The wind blew so hard that it took the hat right off his", "good": " head.", "bad": " than."}
-{"id": "cp21", "family": "completion", "register": "story", "context": "The little boy wanted to help, so he took a broom and began to", "good": " sweep the floor.", "bad": " sweep the soon."}
-{"id": "cp22", "family": "completion", "register": "story", "context": "Grandpa sat in his chair and told us about when he was a", "good": " young boy.", "bad": " young than."}
+{"id": "cp17", "family": "completion", "register": "story", "context": "The teacher told the class to be quiet and listen to the", "good": " story.", "bad": " scored."}
+{"id": "cp18", "family": "completion", "register": "story", "context": "When the movie was over, everyone clapped and went", "good": " home.", "bad": " smiled."}
+{"id": "cp19", "family": "completion", "register": "story", "context": "Kate saw a rainbow in the sky and ran to tell her", "good": " mother.", "bad": " agreed."}
+{"id": "cp20", "family": "completion", "register": "story", "context": "The wind blew so hard that it took the hat right off his", "good": " head.", "bad": " shared."}
+{"id": "cp21", "family": "completion", "register": "story", "context": "The little boy wanted to help, so he took a broom and began to", "good": " sweep the floor.", "bad": " sweep the served."}
+{"id": "cp22", "family": "completion", "register": "story", "context": "Grandpa sat in his chair and told us about when he was a", "good": " young boy.", "bad": " young named."}
 {"id": "cp23", "family": "completion", "register": "story", "context": "Jack was so tired that he fell asleep as soon as his head touched the", "good": " pillow.", "bad": " stood."}
-{"id": "cp24", "family": "completion", "register": "story", "context": "Lily picked up her pencil and started to write a", "good": " letter to her friend.", "bad": " letter to her because."}
+{"id": "cp24", "family": "completion", "register": "story", "context": "Lily picked up her pencil and started to write a", "good": " letter to her friend.", "bad": " letter to her decided."}
 {"id": "cp25", "family": "completion", "register": "story", "context": "The bakery on the corner sells fresh bread and sweet", "good": " cakes.", "bad": " cooked."}
 {"id": "cp26", "family": "completion", "register": "wiki", "context": "The river flows south for about two hundred miles before it reaches the", "good": " sea .", "bad": " fell ."}
 {"id": "cp27", "family": "completion", "register": "wiki", "context": "The city was founded in the twelfth century and grew rapidly as a center of", "good": " trade .", "bad": " cried ."}
-{"id": "cp28", "family": "completion", "register": "wiki", "context": "The museum holds a large collection of paintings from the eighteenth", "good": " century .", "bad": " before ."}
-{"id": "cp29", "family": "completion", "register": "wiki", "context": "The church was rebuilt in stone after the old wooden one was destroyed by", "good": " fire .", "bad": " most ."}
-{"id": "cp30", "family": "completion", "register": "wiki", "context": "The railway was built to carry coal from the mines to the", "good": " port .", "bad": " most ."}
-{"id": "cp31", "family": "completion", "register": "wiki", "context": "The university was founded by the king and named in honor of his", "good": " father .", "bad": " before ."}
+{"id": "cp28", "family": "completion", "register": "wiki", "context": "The museum holds a large collection of paintings from the eighteenth", "good": " century .", "bad": " started ."}
+{"id": "cp29", "family": "completion", "register": "wiki", "context": "The church was rebuilt in stone after the old wooden one was destroyed by", "good": " fire .", "bad": " stated ."}
+{"id": "cp30", "family": "completion", "register": "wiki", "context": "The railway was built to carry coal from the mines to the", "good": " port .", "bad": " caused ."}
+{"id": "cp31", "family": "completion", "register": "wiki", "context": "The university was founded by the king and named in honor of his", "good": " father .", "bad": " reached ."}
 {"id": "cp32", "family": "completion", "register": "wiki", "context": "The island has a mild climate with cool summers and wet", "good": " weather .", "bad": " fixed ."}
-{"id": "cp33", "family": "completion", "register": "wiki", "context": "The writer spent his last years in a small house near the", "good": " coast .", "bad": " until ."}
+{"id": "cp33", "family": "completion", "register": "wiki", "context": "The writer spent his last years in a small house near the", "good": " coast .", "bad": " joined ."}
 {"id": "cp34", "family": "completion", "register": "wiki", "context": "The army crossed the river at night and attacked the town at", "good": " dawn .", "bad": " shout ."}
-{"id": "cp35", "family": "completion", "register": "wiki", "context": "The song reached the top of the charts in the spring of", "good": " 1975 .", "bad": " each ."}
+{"id": "cp35", "family": "completion", "register": "wiki", "context": "The song reached the top of the charts in the spring of", "good": " 1975 .", "bad": " ended ."}
 {"id": "cp36", "family": "completion", "register": "wiki", "context": "The company produces cars and trucks for sale in many", "good": " countries .", "bad": " mountain ."}
 {"id": "cp37", "family": "completion", "register": "wiki", "context": "The village is known for its old stone bridge and its", "good": " market .", "bad": " danced ."}
-{"id": "cp38", "family": "completion", "register": "wiki", "context": "The lake is fed by two small rivers and drains into the", "good": " sea .", "bad": " each ."}
+{"id": "cp38", "family": "completion", "register": "wiki", "context": "The lake is fed by two small rivers and drains into the", "good": " sea .", "bad": " noted ."}
 {"id": "cp39", "family": "completion", "register": "wiki", "context": "The school teaches students between the ages of five and", "good": " eleven .", "bad": " stood ."}
-{"id": "cp40", "family": "completion", "register": "wiki", "context": "The team won its first title in 1950 and its second in", "good": " 1962 .", "bad": " both ."}
+{"id": "cp40", "family": "completion", "register": "wiki", "context": "The team won its first title in 1950 and its second in", "good": " 1962 .", "bad": " opened ."}

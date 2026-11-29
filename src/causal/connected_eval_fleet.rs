@@ -4,6 +4,7 @@
 
 use super::super::super::connected_anchor::{Frame, Trace};
 use super::super::super::connected_deep::{Batch, Cache as DeepCache};
+use super::super::super::connected_signal::Memory;
 use super::super::super::connected_state::State;
 use super::super::super::connected_store::Store;
 use super::super::super::connected_tile_wave as wave;
@@ -25,13 +26,16 @@ pub(in crate::causal) struct Request<'a> {
     pub continuation: &'a [u8],
 }
 
-/// What a fleet run did: deterministic counts, for the score report.
+/// What a fleet run did: deterministic counts, for the score report. `estimate_bytes` is the largest
+/// `fleet_bytes` of any group run (peaks stay within it); `over_bound_lanes` counts lanes admitted alone over the bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::causal) struct Stats {
     pub passes: usize,
     pub lanes_peak: usize,
     pub peak_bytes: u64,
     pub bound_bytes: u64,
+    pub estimate_bytes: u64,
+    pub over_bound_lanes: usize,
 }
 
 /// One continuation's own scratch (what a `Replay` holds besides the store).
@@ -55,6 +59,7 @@ pub(super) struct Job {
 /// Store facts every unit of a run reads, taken once: the store never changes during scoring.
 pub(super) struct Facts {
     window: usize,
+    state_bytes: usize,
     revisions: [u64; TILES],
     versions: [u64; TILES],
 }
@@ -100,26 +105,32 @@ pub(in crate::causal) fn score_fleet(
     let overlay = (!options.memory_kind.is_records())
         .then(|| Overlay::copy(store, &options))
         .transpose()?;
+    // One lane's scratch state, measured once: its restoring payloads less the trained memory it empties.
+    let trained = serde_json::to_vec(&state.memory)?.len();
+    let state_bytes = payloads.values().map(Vec::len).sum::<usize>().saturating_sub(trained);
+    let lane_state = state_bytes + Memory::full_bytes(options.memory_capacity, geometry.width);
     let facts = Facts {
         window,
+        state_bytes,
         revisions: std::array::from_fn(|id| store.slots[id].meta.revision),
         versions: store.versions()?,
     };
     let batch = options.anchor_batch as usize;
-    let mut stats = Stats {
-        bound_bytes: bound,
-        ..Stats::default()
-    };
+    let mut stats = Stats { bound_bytes: bound, ..Stats::default() };
     let mut results = vec![Vec::new(); requests.len()];
     let mut next = 0;
     while next < requests.len() {
         let (mut positions, mut group) = (0, Vec::new());
         while let Some(request) = requests.get(next) {
             let size = batch.min(request.continuation.len() + 2 + options.deep_rows as usize);
-            let bytes = wave::fleet_bytes(&options, geometry, window, (positions + size, group.len() + 1));
+            let shape = (positions + size, group.len() + 1, lane_state);
+            let bytes = wave::fleet_bytes(&options, geometry, window, shape);
             if !group.is_empty() && bytes > bound {
                 break;
             }
+            // A lone lane is the one-at-a-time path (admitted by `validate_run`); count it if over.
+            stats.over_bound_lanes += usize::from(group.is_empty() && bytes > bound);
+            stats.estimate_bytes = stats.estimate_bytes.max(bytes);
             positions += size;
             group.push(next);
             next += 1;
@@ -201,7 +212,10 @@ fn pass(jobs: &mut [Job], store: &mut Store, facts: &Facts, stats: &mut Stats) -
         (
             jobs.len(),
             jobs.iter()
-                .map(|job| job.lane.deep.as_ref().map_or(0, |cache| cache.bytes()))
+                .map(|job| {
+                    let deep = job.lane.deep.as_ref().map_or(0, |cache| cache.bytes());
+                    deep + facts.state_bytes + job.lane.state.memory.held_bytes()
+                })
                 .sum(),
         ),
         geometry,

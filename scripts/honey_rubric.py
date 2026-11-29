@@ -14,8 +14,9 @@ Runs, corpora and binaries are found in the main checkout when this is a worktre
 overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides);
 HEXWEAVE_PAIRS names another pair file (a subset for a quick check).
 The vocabulary, floor, ceiling and preambles of a run come from its own training corpus (data.root of
-its config), cached under work/rubric/<corpus-name>/; a row names that corpus, and rows with different
-reference corpora are not comparable. A corpus with no encyclopedia text (stories only) scores only the
+its config), cached under work/rubric/<corpus-name>-<path hash>/ with the corpus path, train.txt size and
+sha256 and the fit constants stored in each file (a cache whose stamp differs is rebuilt); a row names that
+corpus, and rows with different reference corpora are not comparable. A corpus with no encyclopedia text (stories only) scores only the
 `story` items unless --all-registers adds the rest, reported apart.
 """
 import argparse, collections, hashlib, json, math, os, pathlib, random, re, subprocess, sys, time
@@ -59,27 +60,51 @@ REPEAT_ZERO = 0.10              # share of bytes inside runs of 3+ identical cha
 MEASURES = ("real_words", "long_real_words", "word_pairs", "no_repeats", "register")
 
 
+def cache_directory(train):
+    """work/rubric/<folder>-<8 hex of the resolved train.txt path>: two corpora never share a cache."""
+    resolved = str(pathlib.Path(train).resolve())
+    return OUT / f"{pathlib.Path(train).parent.name}-{hashlib.sha256(resolved.encode()).hexdigest()[:8]}"
+
+
 def corpus_named(name):
-    """A corpus under work/corpora; its references and preambles are cached in work/rubric/<name>/."""
-    return Corpus(name, DATA / "work/corpora" / name / "train.txt", OUT / name)
+    """A corpus under work/corpora; its references and preambles are cached in its cache directory."""
+    train = DATA / "work/corpora" / name / "train.txt"
+    return Corpus(name, train, cache_directory(train))
+
+
+def stamp(corpus):
+    """What every cache of `corpus` records: its identity (path, size, sha256) and the fit constants."""
+    return {**honey_preamble.train_stamp(corpus.train), "fit_bytes": FIT_BYTES, "ceiling_from": CEILING_FROM}
+
+
+def stored(path, corpus):
+    """The JSON a cache file holds when its recorded stamp matches `corpus` now, else None (rebuild)."""
+    if not path.exists():
+        return None
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    return found if isinstance(found, dict) and found.get("stamp") == stamp(corpus) else None
 
 
 def corpus_of(run):
     """The corpus a run trains on (data.root of its config): its train.txt is the reference text."""
     config = json.loads((DATA / "work/core-runs" / f"{run}.json").read_text(encoding="utf-8"))
     root = pathlib.Path(config["data"]["root"])
-    return Corpus(root.name, DATA / root / "train.txt", OUT / root.name)
+    train = DATA / root / "train.txt"
+    return Corpus(root.name, train, cache_directory(train))
 
 
 def fit(corpus=None):
     """Vocabulary, adjacent word pairs and byte-bigram counts from the training prefix (cached)."""
     corpus = corpus or corpus_named(DEFAULT_CORPUS_NAME)
     cache = corpus.out / "fit.json"
-    if cache.exists():
-        stored = json.loads(cache.read_text(encoding="utf-8"))
-        return {"vocabulary": set(stored["vocabulary"]),
-                "pairs": {tuple(pair.split(" ")) for pair in stored["pairs"]},
-                "bigram": {int(left): row for left, row in stored["bigram"].items()}}
+    found = stored(cache, corpus)
+    if found:
+        return {"vocabulary": set(found["vocabulary"]),
+                "pairs": {tuple(pair.split(" ")) for pair in found["pairs"]},
+                "bigram": {int(left): row for left, row in found["bigram"].items()}}
     raw = corpus.train.open("rb").read(FIT_BYTES)
     words = re.findall(r"[a-z]+", raw.decode("utf-8", errors="replace").lower())
     counts = collections.Counter(words)
@@ -92,7 +117,7 @@ def fit(corpus=None):
     fitted = {"vocabulary": vocabulary, "pairs": seen_pairs,
               "bigram": {left: (list(row), list(row.values())) for left, row in bigram.items()}}
     corpus.out.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps({"vocabulary": sorted(vocabulary),
+    cache.write_text(json.dumps({"stamp": stamp(corpus), "vocabulary": sorted(vocabulary),
                                  "pairs": sorted(" ".join(pair) for pair in seen_pairs),
                                  "bigram": fitted["bigram"]}), encoding="utf-8")
     return fitted
@@ -102,12 +127,13 @@ def word_counts(corpus=None):
     """Training-prefix word counts (cached), the frequencies the minimal pairs are matched on."""
     corpus = corpus or corpus_named(DEFAULT_CORPUS_NAME)
     cache = corpus.out / "word-counts.json"
-    if cache.exists():
-        return collections.Counter(json.loads(cache.read_text(encoding="utf-8")))
+    found = stored(cache, corpus)
+    if found:
+        return collections.Counter(found["counts"])
     raw = corpus.train.open("rb").read(FIT_BYTES)
     counts = collections.Counter(re.findall(r"[a-z]+", raw.decode("utf-8", errors="replace").lower()))
     corpus.out.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps(counts), encoding="utf-8")
+    cache.write_text(json.dumps({"stamp": stamp(corpus), "counts": counts}), encoding="utf-8")
     return counts
 
 
@@ -156,6 +182,10 @@ def build_reference(fitted, corpus, registers):
     with corpus.train.open("rb") as handle:
         handle.seek(0, 2)
         end = handle.tell()
+        if end - SAMPLE_BYTES <= CEILING_FROM:
+            raise ValueError(f"{corpus.train} is {end:,} bytes: the ceiling draws {SAMPLE_BYTES}-byte samples "
+                             f"after offset {CEILING_FROM:,}, so the corpus needs more than "
+                             f"{CEILING_FROM + SAMPLE_BYTES:,} bytes")
         for _ in range(len(SEEDS) * 8):
             at = generator.randrange(CEILING_FROM, end - SAMPLE_BYTES)
             handle.seek(at)
@@ -177,12 +207,12 @@ def reference(fitted, corpus=None, registers=honey_preamble.REGISTERS):
     """Cached floor and ceiling of `corpus` over `registers`, and their sample texts."""
     corpus = corpus or corpus_named(DEFAULT_CORPUS_NAME)
     cache = corpus.out / "reference.json"
-    stored = json.loads(cache.read_text()) if cache.exists() else {}
-    if "floor_samples" not in stored or stored.get("registers") != list(registers):
-        stored = {**build_reference(fitted, corpus, registers), "registers": list(registers)}
+    found = stored(cache, corpus)
+    if not found or "floor_samples" not in found or found.get("registers") != list(registers):
+        found = {**build_reference(fitted, corpus, registers), "registers": list(registers), "stamp": stamp(corpus)}
         corpus.out.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(stored, indent=1))
-    return stored
+        cache.write_text(json.dumps(found, indent=1))
+    return found
 
 
 def load_pairs():
@@ -213,13 +243,26 @@ def tally(rows):
 
 
 def bigram_tally(pairs, bigram):
-    """The byte-bigram model's tally on the minimal pairs: right when the good side has fewer bits."""
+    """The byte-bigram model's tally on the minimal pairs (right when the good side has fewer bits), with
+    its per-item `items` (bits and byte lengths of both sides, as a `score` report carries them)."""
     rows = []
     for pair in pairs:
         context = pair["context"].encode()
         good, bad = (bigram_bits(context, pair[side].encode(), bigram) for side in ("good", "bad"))
-        rows.append({"family": pair["family"], "correct": good < bad})
-    return tally(rows)
+        rows.append({"family": pair["family"], "correct": good < bad, "bits_good": good, "bits_bad": bad,
+                     "bytes_good": len(pair["good"].encode()), "bytes_bad": len(pair["bad"].encode())})
+    return {**tally(rows), "items": rows}
+
+
+def length_tallies(items):
+    """Two readings of scored items beside the total-bits headline: `per_byte` (the side with fewer bits per
+    byte wins) and `equal_length` (only items whose sides have the same byte length, where the headline and
+    per-byte readings agree); each a per-family and overall {n, correct}."""
+    return {"per_byte": tally([{"family": row["family"],
+                                "correct": row["bits_good"] / row["bytes_good"] < row["bits_bad"] / row["bytes_bad"]}
+                               for row in items]),
+            "equal_length": tally([{"family": row["family"], "correct": row["correct"]}
+                                   for row in items if row["bytes_good"] == row["bytes_bad"]])}
 
 
 def accuracy(counts):
@@ -235,12 +278,21 @@ def placed_reasoning(value, floor):
 
 def sentence_row(report, floor_tally):
     """Per-family and overall accuracy, bigram floor and placed reasoning score from a `hexweave score` report."""
-    def entry(counts, floor):
-        value = {**counts, "accuracy": accuracy(counts), "floor": accuracy(floor)}
-        return {**value, "reason": placed_reasoning(value["accuracy"], value["floor"])}
     empty = {"n": 0, "correct": 0}
+    model, floor_reading = length_tallies(report.get("items", [])), length_tallies(floor_tally.get("items", []))
+
+    def pick(readings, name, family):
+        return readings[name]["overall"] if family is None else readings[name]["families"].get(family, empty)
+
+    def entry(counts, floor, family=None):
+        value = {**counts, "accuracy": accuracy(counts), "floor": accuracy(floor)}
+        for name in ("per_byte", "equal_length"):
+            there, base = pick(model, name, family), pick(floor_reading, name, family)
+            value[name] = {"n": there["n"], "correct": there["correct"], "accuracy": accuracy(there),
+                           "floor_correct": base["correct"], "floor": accuracy(base)}
+        return {**value, "reason": placed_reasoning(value["accuracy"], value["floor"])}
     return {"overall": entry(report["overall"], floor_tally["overall"]),
-            "families": {name: entry(report["families"][name], floor_tally["families"].get(name, empty))
+            "families": {name: entry(report["families"][name], floor_tally["families"].get(name, empty), name)
                          for name in sorted(report["families"])}}
 
 
@@ -277,7 +329,7 @@ def merge_tallies(reports):
     """Sums the per-family and overall {n, correct} of several `score` reports."""
     rows = [{"family": name, "correct": index < counts["correct"]}
             for report in reports for name, counts in report["families"].items() for index in range(counts["n"])]
-    return tally(rows)
+    return {**tally(rows), "items": [item for report in reports for item in report.get("items", [])]}
 
 
 def timed_scores(run, checkpoint, binary, jobs):
@@ -419,7 +471,8 @@ def score(run, checkpoint, binary=None, padding="in-register", cross=False, all_
     row = {"run": run, "checkpoint": checkpoint, "anchors": anchors, "padding": padding, "raw": raw,
            "reference_corpus": {"name": corpus.name, "train": str(corpus.train.relative_to(DATA)),
                                 "fit_bytes": FIT_BYTES, "ceiling_from": CEILING_FROM,
-                                "registers": list(registers)},
+                                "registers": list(registers),
+                                "registers_dropped": honey_preamble.dropped(corpus.out)},
            "placed": language(raw, bounds), **log_facts(run, anchors),
            "sampling_seconds": round(time.time() - started), "sampling_binary": sampler.name,
            "examples": {register: text for register, text in samples[::len(SEEDS)]},

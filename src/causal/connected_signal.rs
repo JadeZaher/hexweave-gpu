@@ -35,6 +35,11 @@ pub(super) struct Record {
 }
 
 impl Record {
+    /// Heap bytes one record holds at `width`: its struct and four width vectors.
+    pub fn bytes(width: usize) -> usize {
+        std::mem::size_of::<Self>() + 4 * 4 * width
+    }
+
     pub fn validate(&self, geometry: Geometry) -> Result<()> {
         ensure!(self.tile_id < TILES, "invalid connected evidence tile");
         ensure!(
@@ -95,6 +100,16 @@ impl Memory {
             balanced: false,
             lag: 1,
         })
+    }
+
+    /// Bytes the records held now take.
+    pub fn held_bytes(&self) -> usize {
+        self.records.len() * Record::bytes(self.geometry.width)
+    }
+
+    /// Bytes a full memory of `capacity` records takes: the worst case a lane's memory can grow to.
+    pub fn full_bytes(capacity: usize, width: usize) -> usize {
+        capacity * Record::bytes(width)
     }
 
     pub fn validate(&self) -> Result<()> {

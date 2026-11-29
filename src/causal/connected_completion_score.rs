@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Item {
     id: String,
     family: String,
@@ -247,7 +247,8 @@ fn fleet_rows(
         .map(|(item, pair)| row(item, (bits(&pair[0]), bits(&pair[1]))))
         .collect();
     let batching = json!({"mode": "fleet", "passes": stats.passes, "lanes_peak": stats.lanes_peak,
-        "peak_activation_bytes": stats.peak_bytes, "bound_bytes": stats.bound_bytes});
+        "peak_activation_bytes": stats.peak_bytes, "estimate_bytes": stats.estimate_bytes,
+        "bound_bytes": stats.bound_bytes, "over_bound_lanes": stats.over_bound_lanes});
     Ok((rows, batching))
 }
 
