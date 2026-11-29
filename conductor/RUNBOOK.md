@@ -41,6 +41,9 @@ alone is not.
   `work/corpora/tinystories` until an arm passes the sentence-level reasoning gate; encyclopedia
   text returns afterwards as its own experiment (spec 20.4, 20.5). Run names start `honey-st-`.
   Reference: `honey-i1-stories-only-fp32-s7-20261129` (2.516 bits per byte, language 71.8).
+- **Candidate gate (owner confirmed 2026-11-29, spec 18.7).** 240 minimal pairs, same-style filler, two
+  seeds: overall >= 75%, every family >= 60%, agreement and cause-and-effect >= 65%, judged score
+  agreeing, reached by 98,304, 196,608 or 393,216 anchors. Quantization starts only after an arm passes.
 - **No conventional-transformer ceiling baseline** (declined: different class of model).
 - Never use the Workflow tool. Subagent tiers: haiku / sonnet / opus; executor-high only for
   architecture-level slices. Author and reviewer are always separate agents.

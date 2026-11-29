@@ -1642,7 +1642,8 @@ Mean readout loss in nats, change against the unreplaced path:
   routing and depth arm.
 - Not shown: anything about training with mixed weights. Checkpoints are from the mixed corpus.
 
-### 18.7 Sentence-level scoring built; first readings and a proposed candidate gate (2026-11-29)
+### 18.7 Sentence-level scoring built; first readings and the candidate gate (2026-11-29)
+**Gate confirmed by the owner 2026-11-29** ("the proposed horizon is reasonable the gate numbers look good"): the thresholds and the 98,304 / 196,608 / 393,216 ladder below are in force.
 `exp/sentence-score` (58c89ca): `hexweave score` (teacher-forced bits for two continuations of a
 context), 240 minimal pairs in six families of 40 (`datasets/rubric/minimal_pairs.jsonl`; every
 continuation word in the training vocabulary, differing words within a factor 4.7 in frequency,
