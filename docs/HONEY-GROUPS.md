@@ -1455,3 +1455,22 @@ Risks: the sweep-path search is backtracking without memoisation and is untested
 (test radius 3 and 4 or replace it with a constructive spiral); the wedge and turn code lives on
 `exp/routing` and must adopt `Topology`; not verified: widths in `shared.rs`, rope table sizes,
 binary payload formats, kernel width assumptions.
+
+### 19.2 Speed branch, second stage: results and review (2026-11-29)
+`exp/gpu-forward` at `a7735a4` (baseline merged at `e414923`), binary
+`work/bins/gpu-forward-943e7ecdef76.exe`. Anchors per second on the real tile-order config with
+three other trainings live: 18.5 (start) -> 24 (batched visits) -> 26 (`sync_tiles: false`) ->
+30 (predictor kernels: observe 45 s -> 25 s) -> 31.8 (`verify_tiles: false`). All bitwise
+identical; residency rule unchanged. Declined as outside the bound: keeping tiles decoded
+between the forward and backward passes.
+Review: APPROVE. Verified bitwise-safe: telemetry, decode, the batched mass gate against the
+per-visit path at g = 0 and 0 < g <= 1, predictor kernels (no fused multiply-add, per-row
+summation order kept, Adam expression unchanged, test pins the old loop). Two points recorded:
+- "Identical to older binaries" holds for runs without deep rows; deep-row runs, their
+  evaluations and probe metrics are comparable only among binaries at or after `64081a2`
+  (the mass-gate change). Each arm's ledger row names its binary.
+- `verify_tiles: false` leaves one path by which a disk bit-flip in a working tile could be
+  trained on, rewritten with a fresh hash and checkpointed as valid. Arms therefore run with
+  verification ON (about 5% slower: decode and hash back to about 20 s and 15 s per 170 s);
+  the switch stays off until checkpoints re-check every tile read without verification since
+  its last write.
