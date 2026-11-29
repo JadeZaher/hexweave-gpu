@@ -17,6 +17,26 @@ use serde_json::{json, Value};
 
 #[path = "connected_eval_tile.rs"]
 mod tile;
+#[path = "connected_eval_fleet.rs"]
+mod fleet;
+pub(in crate::causal) use fleet::{score_fleet, Request};
+
+/// The scratch copy of `state` a frozen replay observes into: restored from its `payloads`
+/// (`state.payloads()`), viewed as the store is, with an empty memory at epoch 0.
+fn scratch_state(
+    state: &State,
+    payloads: &std::collections::BTreeMap<String, Vec<u8>>,
+    view: super::super::connected_precision::View,
+) -> Result<State> {
+    let mut scratch = State::restore(payloads, state.geometry, state.topology, state.seed)?;
+    scratch.attach_view(view)?;
+    // An execution control, not checkpointed state: the caller's choice holds.
+    scratch.options.batch_visits = state.options.batch_visits;
+    // Same eviction policy as training (CONNECTED.md §Visit balance).
+    scratch.memory = super::super::connected_balance::memory(state.geometry, &state.options)?;
+    scratch.epoch = 0;
+    Ok(scratch)
+}
 pub(in crate::causal) use tile::MEMORY_POLICY as TILE_MEMORY_POLICY;
 
 pub(in crate::causal) struct Replay<'a> {
@@ -45,18 +65,7 @@ impl<'a> Replay<'a> {
     pub fn with_read(state: &State, store: &'a mut Store, read: bool) -> Result<Self> {
         // Slicing and visit normalization follow the checkpointed options, not ambient knobs.
         super::super::tuning::set_connected(&state.options);
-        let mut scratch = State::restore(
-            &state.payloads()?,
-            state.geometry,
-            state.topology,
-            state.seed,
-        )?;
-        scratch.attach_view(store.view)?;
-        // An execution control, not checkpointed state: the caller's choice holds.
-        scratch.options.batch_visits = state.options.batch_visits;
-        // Same eviction policy as training (CONNECTED.md §Visit balance).
-        scratch.memory = super::super::connected_balance::memory(state.geometry, &state.options)?;
-        scratch.epoch = 0;
+        let scratch = scratch_state(state, &state.payloads()?, store.view)?;
         let overlay = (!state.options.memory_kind.is_records())
             .then(|| Overlay::copy(store, &state.options))
             .transpose()?;

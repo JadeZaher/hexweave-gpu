@@ -1390,6 +1390,68 @@ The first half fits, the second half reports.
   normalized exactly as the final one. The probe refuses `deep_rows` checkpoints (its skip
   continuations do not rebuild deep rows).
 
+### Score probe
+`hexweave score --config <run.json> --checkpoint <aNNNNNNNNNNNN> --input <pairs.jsonl>`
+(`connected_completion_score.rs`) prints `score-v1` JSON: for each input line
+`{id, family, context, good, bad}` the teacher-forced cost in bits of `good` and of `bad`
+after `context` (sum over the continuation bytes of -log2 p(byte | everything before it)),
+`correct = bits_good < bits_bad`, and per-family and overall tallies. It loads the snapshot as
+`complete` does and refuses any change to the state fingerprint or snapshot hash.
+
+- Window: the same as `complete`. `story_opening` fills the window with held-out text ending at
+  a story boundary and puts `context` last (the prompt); the true opening is observed from two
+  bytes before its end (`Replay::observed_from`, warm-up under contextual rows or deep rows),
+  then each continuation byte is scored with `recent_window` before it and observed after it.
+- Same state for both continuations: a `Replay` is a mutable scratch (memory records, trace
+  overlay, deep-row cache, context buffer), so each continuation gets its own fresh replay and
+  replays the identical context; the context is deterministic, so both start from the same
+  state. The cost is two context warm-ups per item. Nothing reaches the checkpoint, tile store,
+  loaded state or traces.
+- Tile-order runs score in tile-major batches of `anchor_batch` positions exactly as held-out
+  evaluation does (`probe::score_with`), so memory reads see earlier batches only; records and
+  trace memory, with and without deep rows, take the same path as evaluation. The test ties the
+  per-byte sum to `probe::score` (`nll_sum`), the held-out evaluation scorer, on the same bytes.
+- Fleet scoring (tile-order runs; `connected_eval_fleet*.rs`): continuations of different items
+  are independent, so many go through each tile pass together. Each continuation keeps its own
+  `Lane` (scratch state, trace overlay, deep-row cache, walk window: what a `Replay` holds
+  besides the store) and its own units (the `anchor_batch` chunks of `positions.chunks`, split
+  at block boundaries under walk routes). A pass takes the next unit of every active lane and
+  runs forward then backward tile by tile, one tile read per distinct route tile and depth
+  (a sweep route puts every unit on one tile; walk routes group by tile). Each unit does what
+  `Replay::forward_batch`/`score_run` do: memory reads see the lane at unit start, records or
+  overlay writes follow in position order, and nothing crosses lanes, so bits equal the
+  one-continuation path (`HEXWEAVE_SCORE_EXACT=1` runs that path; the contract test compares
+  both for position, tile, trace, walk and deep-row runs). Good and bad continuations are
+  separate lanes: their first unit mixes the shared context positions with continuation bytes
+  in one batch, so no exact sharing of the context warm-up exists; the shared context is
+  recomputed. Position-order runs have no tile-major pass and keep the exact path.
+  Residency is unchanged (one tile leased at a time). The lanes of a wave are admitted while
+  `fleet_bytes` (the run-admission estimate with positions, replays and per-lane state as arguments,
+  equal to `estimate_bytes` for one batch) stays within `MAX_WAVE_ACTIVATION_BYTES`. Each lane owns a
+  scratch `State`, so the per-lane term is `lane_state` = the measured serialized size of the state
+  a lane restores from (`payloads()` less the trained memory, taken once) + `memory_capacity` records at
+  `Record::bytes(width)` (worst case: scratch memory starts empty and may fill). Each pass logs the
+  measured held bytes (`batching.peak_activation_bytes`, counted at backward start like the wave
+  peak, plus the readout gradients, each lane's scratch state and the record memory it holds now)
+  next to `estimate_bytes` (the largest admitted group's estimate; the contract test asserts peak
+  <= estimate for multi-lane groups) and `bound_bytes`. A lone lane is always admitted (it is the
+  one-at-a-time path `validate_run` admits); those whose own estimate exceeds the bound are counted
+  in `batching.over_bound_lanes`.
+- Preamble: `--preamble-file <path>` replaces the fixed passage. The window is then the newest
+  `data.window` bytes of preamble + context (the trainer's window rule), with no held-out text
+  at all; a preamble shorter than the window is not padded. Bytes are raw, so a preamble can
+  carry the corpus document separator 0x03 and newlines. The rubric builds in-register
+  preambles (whole training documents of the item's register, `scripts/honey_preamble.py`).
+- `hexweave complete --prompt-file <path>` takes the whole prompt from a file (valid UTF-8,
+  otherwise raw: 0x03 and newlines allowed). `story_opening` pads with `window - prompt.len()`
+  held-out bytes (`decoding.rs:104`), so a prompt of at least `window` bytes gets no fixed
+  passage; generation then starts from a lone 0x03 lead and `recent_window` keeps the newest
+  bytes (`connected_eval_replay.rs:251-267`). Connected prompts may now be up to 16,384 bytes
+  (`MAX_LANDMARK_BYTES`, was the 1,024-byte geometry context); `window` is still checked against
+  the landmark ceiling. The 4K log_spans configs use `data.window` 4095.
+- Output has no clocks or paths, so two calls print identical text. Scratch is
+  `work/inference/` under the working directory and is removed.
+
 ### Lambert plasticity (experimental)
 
 EXPERIMENT, may be removed or changed; a hypothesis with no measurements.

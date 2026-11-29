@@ -1,0 +1,220 @@
+"""Rubric sentence scores: placed arithmetic, blind judge round trip, minimal-pair set rules."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from scripts import honey_judge, honey_pairs_check, honey_preamble, honey_rubric
+
+
+def pair(name, family, context="x" * 40, good=" the cat sat", bad=" sat the cat"):
+    return {"id": name, "family": family, "register": "story", "context": context, "good": good, "bad": bad}
+
+
+class PlacedReasoningTest(unittest.TestCase):
+    def test_placed_score_runs_from_the_floor_to_all_correct_and_never_below_chance(self):
+        """A floor under 50% counts as chance; a floor above it is used; below the floor places at 0."""
+        for value, floor, placed in [(0.75, 0.25, 50.0), (0.75, 0.5, 50.0), (1.0, 0.8, 100.0),
+                                     (0.7, 0.8, 0.0), (0.5, 0.5, 0.0), (0.9, 1.0, 0.0)]:
+            self.assertAlmostEqual(honey_rubric.placed_reasoning(value, floor), placed, msg=(value, floor))
+
+    def test_bigram_floor_prefers_the_continuation_its_counts_favor(self):
+        """Add-one bigram bits: a seen byte pair costs less than an unseen one."""
+        bigram = {ord("a"): ([ord("b")], [9])}
+        seen = honey_rubric.bigram_bits(b"xa", b"b", bigram)
+        unseen = honey_rubric.bigram_bits(b"xa", b"c", bigram)
+        self.assertLess(seen, unseen)
+        rows = [{"family": "one", "correct": True}, {"family": "one", "correct": False},
+                {"family": "two", "correct": True}]
+        counts = honey_rubric.tally(rows)
+        self.assertEqual(counts["overall"], {"n": 3, "correct": 2})
+        self.assertEqual(counts["families"]["one"], {"n": 2, "correct": 1})
+
+
+class PreambleTest(unittest.TestCase):
+    def test_preambles_are_whole_documents_of_one_register_ending_in_the_separator(self):
+        """Cut end pieces, oversized and mixed-register documents are left out; each side reaches the minimum."""
+        story = b"Once upon a time there was a cat. " * 3
+        wiki = b" = Title = \n The city is on the river . "
+        corpus = (b"cut-start" + b"\x03" + (story + b"\x03" + wiki + b"\x03") * 12
+                  + b"x" * 500 + b"\x03" + b"cut-end")
+        built = honey_preamble.build(corpus, minimum=300, largest=400)
+        self.assertEqual(set(built), {"story", "wiki"})
+        self.assertTrue(built["story"].startswith(story + b"\x03"))
+        self.assertTrue(built["wiki"].startswith(wiki + b"\x03"))
+        for register, text in built.items():
+            self.assertGreaterEqual(len(text), 300)
+            self.assertTrue(text.endswith(b"\x03"))
+            pieces = text.split(b"\x03")[:-1]
+            self.assertTrue(all(honey_preamble.classify(piece) == register for piece in pieces), register)
+            self.assertNotIn(b"cut-", text)
+            self.assertNotIn(b"x" * 500, text)
+        with self.assertRaises(ValueError):
+            honey_preamble.build(b"a\x03" + story + b"\x03b", minimum=300)
+
+    def test_a_stories_only_corpus_yields_only_a_story_preamble(self):
+        """Registers the text lacks are left out rather than failing the build."""
+        story = b"Once upon a time there was a cat. " * 3
+        built = honey_preamble.build((story + b"") * 12, minimum=300, largest=400)
+        self.assertEqual(set(built), {"story"})
+
+    def test_cross_register_tally_sums_reports_across_registers(self):
+        """Merged accuracy counts every item of both registers once."""
+        reports = [{"families": {"a": {"n": 3, "correct": 2}}},
+                   {"families": {"a": {"n": 2, "correct": 1}, "b": {"n": 1, "correct": 1}}}]
+        merged = honey_rubric.merge_tallies(reports)
+        self.assertEqual(merged["overall"], {"n": 6, "correct": 4})
+        self.assertEqual(merged["families"]["a"], {"n": 5, "correct": 3})
+
+
+class CorpusScopeTest(unittest.TestCase):
+    def test_references_and_scope_follow_the_runs_own_corpus(self):
+        """data.root names the corpus and its cache dir; a stories-only corpus scores story items only,
+        against the bigram floor of those same items, with wiki items apart on request."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "work/core-runs").mkdir(parents=True)
+            (root / "work/core-runs/r.json").write_text(json.dumps({"data": {"root": "work/corpora/tales"}}))
+            (root / "work/corpora/tales").mkdir(parents=True)
+            with mock.patch.object(honey_rubric, "DATA", root), mock.patch.object(honey_rubric, "OUT", root / "out"):
+                corpus = honey_rubric.corpus_of("r")
+                self.assertEqual((corpus.name, corpus.train), ("tales", root / "work/corpora/tales/train.txt"))
+                self.assertRegex(corpus.out.name, r"^tales-[0-9a-f]{8}$")
+                self.assertNotEqual(corpus.out, honey_rubric.cache_directory(root / "other/tales/train.txt"),
+                                    "same folder name, different path: different cache")
+            items = [dict(pair("s1", "a"), register="story"), dict(pair("s2", "a"), register="story"),
+                     dict(pair("w1", "a"), register="wiki")]
+            calls = []
+
+            def fake_score(run, checkpoint, binary, scored, preamble=None):
+                calls.append(([item["id"] for item in scored], preamble))
+                return {"families": {"a": {"n": len(scored), "correct": 1}},
+                        "overall": {"n": len(scored), "correct": 1}, "batching": {"mode": "fleet"}}
+
+            fitted = {"bigram": {}}
+            preambles = {"story": {"path": Path("preamble-story.bin")}}
+            with mock.patch.object(honey_rubric, "load_pairs", return_value=items),                     mock.patch.object(honey_rubric, "run_score", fake_score):
+                row = honey_rubric.sentence_scores("r", "a1", Path("score.exe"), fitted, "in-register", preambles)
+                self.assertEqual(calls, [(["s1", "s2"], Path("preamble-story.bin"))])
+                self.assertEqual((row["items"], row["registers"], row["overall"]["n"]), (2, ["story"], 2))
+                self.assertEqual(row["continuations"], 4)
+                self.assertNotIn("other_registers", row)
+                calls.clear()
+                row = honey_rubric.sentence_scores("r", "a1", Path("score.exe"), fitted, "in-register", preambles,
+                                                   all_registers=True)
+                self.assertEqual(calls[-1], (["w1"], None), "the other register has no preamble to use")
+                self.assertEqual(row["other_registers"]["registers"], ["wiki"])
+                self.assertEqual(row["overall"]["n"], 2, "the primary tally stays story-only")
+
+
+class ReferenceCacheTest(unittest.TestCase):
+    def test_a_cache_is_rebuilt_when_the_corpus_changes_and_short_corpora_are_refused(self):
+        """The stamp (path, size, sha256, fit constants) decides reuse; the manifest decides registers."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            train = root / "tales" / "train.txt"
+            train.parent.mkdir()
+            story = b"Once upon a time there was a cat. " * 3
+            train.write_bytes(story + b"\x03" + story + b"\x03" + story + b"\x03")
+            with mock.patch.object(honey_rubric, "DATA", root), mock.patch.object(honey_rubric, "OUT", root / "out"):
+                corpus = honey_rubric.Corpus("tales", train, honey_rubric.cache_directory(train))
+                corpus.out.mkdir(parents=True)
+                path = corpus.out / "fit.json"
+                self.assertIsNone(honey_rubric.stored(path, corpus))
+                path.write_text(json.dumps({"stamp": honey_rubric.stamp(corpus)}))
+                self.assertIsNotNone(honey_rubric.stored(path, corpus))
+                train.write_bytes(train.read_bytes() + b"x")
+                self.assertIsNone(honey_rubric.stored(path, corpus), "a changed train.txt invalidates the cache")
+                with mock.patch.object(honey_rubric, "CEILING_FROM", 5000):
+                    with self.assertRaisesRegex(ValueError, "needs more than"):
+                        honey_rubric.build_reference({"bigram": {}}, corpus, ("story",))
+                text = (story + b"\x03") * 200
+                train.write_bytes(text)
+                with mock.patch.object(honey_preamble, "MINIMUM_BYTES", 300), \
+                        mock.patch.object(honey_preamble, "LARGEST_DOCUMENT", 400):
+                    found = honey_preamble.load(train, 0, corpus.out)
+                self.assertEqual(set(found), {"story"})
+                self.assertIn("wiki documents", honey_preamble.dropped(corpus.out)["wiki"])
+                (corpus.out / "preamble-wiki.bin").write_bytes(b"stray")
+                self.assertEqual(set(honey_preamble.load(train, 0, corpus.out)), {"story"},
+                                 "a stray file does not make a register")
+
+    def test_length_readings_count_per_byte_and_equal_length_items(self):
+        """Per byte can flip a total-bits verdict when sides differ in length; equal-length items agree."""
+        items = [{"family": "a", "correct": True, "bits_good": 30.0, "bits_bad": 25.0, "bytes_good": 12, "bytes_bad": 10},
+                 {"family": "a", "correct": True, "bits_good": 20.0, "bits_bad": 22.0, "bytes_good": 10, "bytes_bad": 10}]
+        readings = honey_rubric.length_tallies(items)
+        self.assertEqual(readings["per_byte"]["overall"], {"n": 2, "correct": 1})
+        self.assertEqual(readings["equal_length"]["overall"], {"n": 1, "correct": 1})
+
+
+class JudgeRoundTripTest(unittest.TestCase):
+    def test_export_is_blind_and_import_returns_means_per_source(self):
+        """Ids hide the source; the key maps them back; ratings average per source."""
+        sample = lambda text: {"register": "story", "prompt": "Once", "text": text}
+        groups = {"runA@a1": [sample("one"), sample("two")], "floor": [sample("zz")], "ceiling": [sample("real")]}
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "batch.jsonl"
+            honey_judge.export(groups, out)
+            lines = [json.loads(line) for line in out.read_text().splitlines()]
+            self.assertEqual(sorted(line["continuation"] for line in lines), ["one", "real", "two", "zz"])
+            self.assertTrue(all(set(line) == {"id", "register", "prompt", "continuation"} for line in lines))
+            self.assertNotIn("runA", out.read_text())
+            key = json.loads(honey_judge.key_path(out).read_text())
+            self.assertEqual(len(set(key)), 4)
+            second = Path(directory) / "again.jsonl"
+            honey_judge.export(groups, second)
+            self.assertEqual(out.read_text(), second.read_text(), "fixed seed gives a fixed order")
+            scores = {"one": 3, "two": 1, "zz": 0, "real": 3}
+            ratings = Path(directory) / "ratings.jsonl"
+            ratings.write_text("\n".join(json.dumps({"id": line["id"], "grammar": scores[line["continuation"]],
+                                                     "meaning": 2, "follows": 1}) for line in lines))
+            means = honey_judge.import_ratings(ratings, honey_judge.key_path(out))
+            self.assertEqual(means["runA@a1"], {"n": 2, "grammar": 2.0, "meaning": 2.0, "follows": 1.0})
+            self.assertEqual(means["floor"]["grammar"], 0.0)
+            ratings.write_text(json.dumps({"id": lines[0]["id"], "grammar": 4, "meaning": 0, "follows": 0}))
+            with self.assertRaises(ValueError):
+                honey_judge.import_ratings(ratings, honey_judge.key_path(out))
+
+
+class PairsCheckTest(unittest.TestCase):
+    families = ("a", "b", "word_order")
+    vocabulary = {"the", "cat", "sat", "dog", "ran"}
+    counts = {"the": 100, "cat": 50, "sat": 40, "dog": 60, "ran": 45}
+
+    def run_check(self, items):
+        return honey_pairs_check.check(items, self.vocabulary, self.counts, 5.0, per_family=1,
+                                       families=self.families)[0]
+
+    def test_a_three_item_set_passes_and_each_rule_is_enforced(self):
+        """Count, length, vocabulary, word_order permutation and frequency ratio each reject a bad item."""
+        ok = [pair("a1", "a", good=" the cat ran", bad=" the dog ran"),
+              pair("b1", "b", good=" the cat sat", bad=" the dog sat"),
+              pair("w1", "word_order", good=" the cat sat", bad=" sat the cat")]
+        self.assertEqual(self.run_check(ok), [])
+        cases = [("short context", dict(context="x" * 39)), ("length gap", dict(bad=" the dog ran far")),
+                 ("outside vocabulary", dict(bad=" the owl ran"))]
+        for label, change in cases:
+            broken = [dict(ok[0], **change)] + ok[1:]
+            self.assertTrue(self.run_check(broken), label)
+        skewed = honey_pairs_check.check([dict(ok[0], good=" the cat ran", bad=" the dog ran")], self.vocabulary,
+                                         {**self.counts, "dog": 400}, 5.0, per_family=1, families=("a",))[0]
+        self.assertTrue(any("ratio" in problem for problem in skewed))
+        reordered = [ok[0], ok[1], pair("w1", "word_order", good=" the cat sat", bad=" the dog sat")]
+        self.assertTrue(any("reorder" in problem for problem in self.run_check(reordered)))
+        self.assertTrue(any("duplicate id" in problem for problem in self.run_check([ok[0], ok[1], dict(ok[2], id="a1")])))
+        self.assertTrue(any("expected 3 items" in problem for problem in self.run_check(ok[:2])))
+
+    def test_the_shipped_pair_set_has_the_required_shape(self):
+        """240 items, 40 per family, one JSON object per line."""
+        lines = honey_rubric.PAIRS.read_text(encoding="utf-8").splitlines()
+        items = [json.loads(line) for line in lines]
+        self.assertEqual(len(items), 240)
+        for family in honey_pairs_check.FAMILIES:
+            self.assertEqual(sum(item["family"] == family for item in items), 40, family)
+
+
+if __name__ == "__main__":
+    unittest.main()

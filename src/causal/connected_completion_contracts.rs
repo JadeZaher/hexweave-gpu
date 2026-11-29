@@ -25,7 +25,7 @@ fn fixture_precision(precision: super::super::connected_precision::Precision) ->
 }
 
 /// One trained anchor checkpointed under `options`; the config carries its paging controls too.
-fn fixture_with(options: connected_config::Options) -> Result<Fixture> {
+pub(super) fn fixture_with(options: connected_config::Options) -> Result<Fixture> {
     fixture_shape(options, Geometry::fixture(), false)
 }
 

@@ -5,8 +5,9 @@ use std::path::Path;
 
 mod causal_cli;
 
-const USAGE: &str = "hexweave plan --config <path>\nhexweave smoke [--steps 4] [--seed 7]\nhexweave causal plan\nhexweave train --config <core-run.json>\nhexweave complete --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --prompt <text> [--max-new-bytes 160] [--top-p P [--temperature 1.0] [--seed 0]] [--trace-bytes 0..16] [--feedback generated|prompt-only] [--quantize-audit]\nhexweave reach --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--spans 32]
-hexweave probe-rotation --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 4096]";
+const USAGE: &str = "hexweave plan --config <path>\nhexweave smoke [--steps 4] [--seed 7]\nhexweave causal plan\nhexweave train --config <core-run.json>\nhexweave complete --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --prompt <text>|--prompt-file <path> [--max-new-bytes 160] [--top-p P [--temperature 1.0] [--seed 0]] [--trace-bytes 0..16] [--feedback generated|prompt-only] [--quantize-audit]\nhexweave reach --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--spans 32]
+hexweave probe-rotation --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 4096]
+hexweave score --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --input <pairs.jsonl> [--preamble-file <path>]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,6 +23,7 @@ fn main() -> Result<()> {
         Some("complete") => complete(&args[1..])?,
         Some("reach") => reach(&args[1..])?,
         Some("probe-rotation") => probe_rotation(&args[1..])?,
+        Some("score") => score(&args[1..])?,
         Some(command) => bail!("unknown command {command:?}\n{USAGE}"),
     };
     println!("{}", serde_json::to_string_pretty(&value)?);
@@ -32,7 +34,7 @@ fn complete(args: &[String]) -> Result<serde_json::Value> {
     let (mut config, mut checkpoint, mut prompt, mut limit) = (None, None, None, None);
     let (mut trace, mut feedback) = (None, None);
     let (mut top_p, mut temperature, mut seed) = (None, None, None);
-    let mut quantize = false;
+    let (mut quantize, mut prompt_file) = (false, None);
     let mut at = 0;
     while at < args.len() {
         if args[at] == "--quantize-audit" {
@@ -50,7 +52,10 @@ fn complete(args: &[String]) -> Result<serde_json::Value> {
         match pair[0].as_str() {
             "--config" if config.is_none() => config = Some(pair[1].as_str()),
             "--checkpoint" if checkpoint.is_none() => checkpoint = Some(pair[1].as_str()),
-            "--prompt" if prompt.is_none() => prompt = Some(pair[1].as_str()),
+            "--prompt" if prompt.is_none() && prompt_file.is_none() => prompt = Some(pair[1].as_str()),
+            "--prompt-file" if prompt.is_none() && prompt_file.is_none() => {
+                prompt_file = Some(pair[1].as_str())
+            }
             "--max-new-bytes" if limit.is_none() => {
                 limit = Some(
                     pair[1]
@@ -92,8 +97,16 @@ fn complete(args: &[String]) -> Result<serde_json::Value> {
             flag => bail!("unknown or duplicate complete option {flag:?}"),
         }
     }
+    // A prompt file supplies the whole prompt as raw bytes (valid UTF-8; may hold 0x03 and newlines).
+    let file_text = prompt_file
+        .map(|path| {
+            let bytes = std::fs::read(path).context("cannot read the prompt file")?;
+            String::from_utf8(bytes).context("the prompt file must be valid UTF-8")
+        })
+        .transpose()?;
+    let prompt = prompt.or(file_text.as_deref());
     let (Some(config), Some(checkpoint), Some(prompt)) = (config, checkpoint, prompt) else {
-        bail!("expected complete --config <path> --checkpoint <name> --prompt <text>");
+        bail!("expected complete --config <path> --checkpoint <name> --prompt <text>|--prompt-file <path>");
     };
     let decoder = match top_p {
         Some(top_p) => Decoder::Nucleus {
@@ -152,6 +165,30 @@ fn probe_rotation(args: &[String]) -> Result<serde_json::Value> {
     let config = config.context("probe-rotation needs --config")?;
     let checkpoint = checkpoint.context("probe-rotation needs --checkpoint")?;
     hexweave::causal::probe_rotation(Path::new(config), checkpoint, positions.unwrap_or(4096))
+}
+
+fn score(args: &[String]) -> Result<serde_json::Value> {
+    let (mut config, mut checkpoint, mut input, mut preamble) = (None, None, None, None);
+    for pair in args.chunks(2) {
+        match (pair[0].as_str(), pair.get(1)) {
+            ("--config", Some(value)) if config.is_none() => config = Some(value),
+            ("--checkpoint", Some(value)) if checkpoint.is_none() => checkpoint = Some(value),
+            ("--input", Some(value)) if input.is_none() => input = Some(value),
+            ("--preamble-file", Some(value)) if preamble.is_none() => preamble = Some(value),
+            _ => bail!(
+                "expected score --config <path> --checkpoint <name> --input <pairs.jsonl> [--preamble-file <path>]"
+            ),
+        }
+    }
+    let config = config.context("score needs --config")?;
+    let checkpoint = checkpoint.context("score needs --checkpoint")?;
+    let input = input.context("score needs --input")?;
+    hexweave::causal::score_pairs(
+        Path::new(config),
+        checkpoint,
+        Path::new(input),
+        preamble.map(|path| Path::new(path.as_str())),
+    )
 }
 
 fn train(args: &[String]) -> Result<serde_json::Value> {

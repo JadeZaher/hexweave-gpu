@@ -257,6 +257,21 @@ pub fn probe_rotation(
     })
 }
 
+/// Read-only teacher-forced scores of paired continuations (CONNECTED.md §Score probe).
+pub fn score_pairs(
+    config: &std::path::Path,
+    checkpoint: &str,
+    input: &std::path::Path,
+    preamble: Option<&std::path::Path>,
+) -> anyhow::Result<serde_json::Value> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| connected_completion::score_path(config, checkpoint, input, preamble))
+            .join()
+            .map_err(|_| anyhow::anyhow!("score probe thread panicked"))?
+    })
+}
+
 /// Complete with a chosen decoder; connected checkpoints also take bounded decoder diagnostics.
 #[allow(clippy::too_many_arguments)]
 pub fn complete_audit(

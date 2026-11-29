@@ -27,8 +27,8 @@ use admit::rate_scale;
 #[cfg(test)]
 pub(super) use admit::reset_peak_activation;
 pub(super) use admit::{
-    max_batch, observe_activation, observe_frozen, peak_activation, validate, validate_run,
-    WaveOrder,
+    fleet_bytes, max_batch, observe_activation, observe_fleet, observe_frozen, peak_activation,
+    validate, validate_run, WaveOrder, MAX_WAVE_ACTIVATION_BYTES,
 };
 
 #[path = "connected_tile_wave_forward.rs"]

@@ -27,6 +27,9 @@ pub(super) use reach::reach_path;
 #[path = "connected_completion_rotation.rs"]
 mod rotation;
 pub(super) use rotation::rotation_path;
+#[path = "connected_completion_score.rs"]
+mod score;
+pub(super) use score::score_path;
 #[cfg(test)]
 #[path = "connected_tiles19_contracts.rs"]
 mod tiles19;
@@ -83,7 +86,9 @@ fn complete_geometry_options(
             && prompt
                 .len()
                 .checked_add(1)
-                .is_some_and(|len| len <= geometry.context)
+                .is_some_and(|len| {
+                    len <= geometry.context.max(super::connected_landmark::MAX_LANDMARK_BYTES)
+                })
             && (1..=1023).contains(&limit),
         "invalid connected completion prompt or byte limit"
     );

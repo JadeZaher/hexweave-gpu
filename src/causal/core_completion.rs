@@ -49,18 +49,18 @@ pub(super) fn complete_options(
         !prompt.is_empty() && (1..=1023).contains(&limit),
         "prompt and byte limit must be nonempty and bounded"
     );
-    // The longest context any geometry admits bounds the prompt before the config is read.
+    // The longest context any geometry admits bounds the prompt before the config is read; connected
+    // checkpoints take prompts up to the landmark window (a long prompt fills the window).
     let fits = |context: usize| prompt.len().checked_add(1).is_some_and(|n| n <= context);
-    ensure!(
-        fits(super::geometry::MAX_CONTEXT),
-        "prompt exceeds model context"
-    );
+    let widest = super::geometry::MAX_CONTEXT.max(super::connected_landmark::MAX_LANDMARK_BYTES);
+    ensure!(fits(widest), "prompt exceeds model context");
     let config: Config = serde_json::from_slice(&std::fs::read(config_path)?)?;
     config.validate()?;
-    ensure!(
-        fits(config.geometry().context),
-        "prompt exceeds model context"
-    );
+    let cap = match config.connected {
+        Some(_) => config.geometry().context.max(super::connected_landmark::MAX_LANDMARK_BYTES),
+        None => config.geometry().context,
+    };
+    ensure!(fits(cap), "prompt exceeds model context");
     if config.connected.is_some() {
         let decode = super::connected_decode::Options { decoder, ..decode };
         return super::connected_completion::complete(&config, checkpoint, prompt, limit, decode);
@@ -190,8 +190,7 @@ fn completion_uses_a_verified_checkpoint_without_mutating_it() -> Result<()> {
     assert!(complete(&config_path, "../escape", "X", 1).is_err());
     assert!(complete(&config_path, "a000000000000", "", 1).is_err());
     assert!(complete(&config_path, "a000000000000", "X", 1024).is_err());
-    let missing = out.join("missing.json");
-    let error = complete(&missing, "a000000000000", &"x".repeat(1024), 1).unwrap_err();
+    let error = complete(&config_path, "a000000000000", &"x".repeat(1024), 1).unwrap_err();
     assert!(error.to_string().contains("prompt exceeds model context"));
     document["seed"] = json!(8);
     std::fs::write(&config_path, serde_json::to_vec(&document)?)?;

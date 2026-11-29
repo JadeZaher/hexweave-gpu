@@ -310,7 +310,7 @@ impl Replay<'_> {
 
 /// One tile's observe backward for the whole batch (no parameter sink), per-position
 /// corrections first in order, as the per-visit loop records them.
-fn observe_batch(
+pub(super) fn observe_batch(
     tile: &Tile,
     depth: usize,
     (traces, prefixes): (&[Trace], &[super::Prefix]),
