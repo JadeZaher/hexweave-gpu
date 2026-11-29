@@ -1599,3 +1599,18 @@ experiment (ledger F8 arms I2-I4).
   records: sweep, T1, T1n, D0 (3.563 at the bench line with the memory input off, against T1's
   3.572 and T1n's 3.593: record memory makes no measurable difference).
 - Bits per byte from mixed and stories-only runs are never compared with each other.
+
+### 20.6 Equal-exposure check on the stories-only run (2026-11-29)
+I1 scored at its 32,768-anchor checkpoint, where it had seen about as much story text (33 KB) as
+a mixed-corpus run has by the bench line (about 30 KB). Story prompt only, four word measures:
+| Run | Story text seen | Placed mean | Real words | Long real | Word pairs |
+|---|---|---|---|---|---|
+| Mixed runs at 98,304 (sweep, T1, T1n) | about 30 KB | 24.0 / 29.8 / 34.8 | 54% / 58% / 47% | 24% / 25% / 14% | 15% / 19% / 13% |
+| I1 at 32,768 | 33 KB | 40.8 | 59% | 15% | 16% |
+| I1 at 98,304 | 98 KB | 61.8 | 70% | 45% | 33% |
+At equal story exposure the stories-only run is at the top of the mixed runs' range, not far
+above it: its lead there is mostly the absence of repeat runs, and its long-word and word-pair
+rates are no better. Most of I1's advantage at the bench line therefore comes from seeing three
+times as much story text for the same anchors, and a smaller part from not sharing the model with
+article text. Both point the same way for the candidate search: anchors spent on one register
+buy language faster. Five samples per cell; treat single measures as within noise.
