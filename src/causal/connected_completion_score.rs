@@ -1,0 +1,217 @@
+//! Read-only teacher-forced scoring of paired continuations on an exact connected checkpoint;
+//! see CONNECTED.md §Score probe.
+
+use super::super::connected_eval::{replay::Replay, tile_major};
+use super::super::connected_state::State;
+use super::super::connected_store::Store;
+use super::super::core_config::{Config, Data};
+use super::super::core_corpus::Corpus;
+use super::super::data_contracts::Split;
+use super::super::decoding::story_opening;
+use super::super::generation::recent_window;
+use super::super::geometry::Geometry;
+use super::super::{connected_checkpoint, tuning};
+use super::{fingerprint, io};
+use anyhow::{ensure, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Item {
+    id: String,
+    family: String,
+    context: String,
+    good: String,
+    bad: String,
+}
+
+/// A checkpoint snapshot loaded into owned scratch, with the hash its bytes must keep.
+pub(super) struct Loaded {
+    pub state: State,
+    pub store: Store,
+    pub snapshot: PathBuf,
+    pub hash: String,
+    pub window: usize,
+    pub heldout: Vec<u8>,
+}
+
+/// The score probe on the checkpoint named in a run config and the JSONL pairs in `input`.
+pub(in super::super) fn score_path(config: &Path, checkpoint: &str, input: &Path) -> Result<Value> {
+    let config: Config = serde_json::from_slice(&std::fs::read(config)?)?;
+    config.validate()?;
+    let text = std::fs::read_to_string(input).context("cannot read the pairs file")?;
+    let items = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<Item>, _>>()
+        .context("invalid pairs line")?;
+    score(&config, checkpoint, &items, Geometry::candidate())
+}
+
+/// Scores every item's two continuations from the same context; refuses any state change.
+pub(super) fn score(
+    config: &Config,
+    checkpoint: &str,
+    items: &[Item],
+    geometry: Geometry,
+) -> Result<Value> {
+    ensure!(!items.is_empty(), "score probe needs at least one item");
+    let mut scratch = io::Scratch::new()?;
+    let mut loaded = open(config, checkpoint, geometry, &scratch.path)?;
+    let before = fingerprint(&loaded.state, &mut loaded.store)?;
+    let mut rows = Vec::with_capacity(items.len());
+    for item in items {
+        rows.push(score_item(&mut loaded, item)?);
+    }
+    ensure!(
+        before == fingerprint(&loaded.state, &mut loaded.store)?
+            && loaded.hash == io::checkpoint_hash(&loaded.snapshot, geometry)?,
+        "score probe mutated loaded state or snapshot"
+    );
+    let anchors = loaded.state.anchors;
+    drop(loaded);
+    scratch.remove()?;
+    Ok(report(checkpoint, anchors, rows))
+}
+
+/// Snapshots, verifies and loads the checkpoint, as `complete` does.
+pub(super) fn open(
+    config: &Config,
+    checkpoint: &str,
+    geometry: Geometry,
+    scratch: &Path,
+) -> Result<Loaded> {
+    let options = config
+        .connected
+        .context("score probe requires connected options")?;
+    let Data::Corpus {
+        root,
+        manifest_sha256: manifest,
+        window,
+    } = &config.data
+    else {
+        anyhow::bail!("score probe requires a corpus checkpoint");
+    };
+    let window = *window;
+    let source = io::checkpoint_path(&config.out, checkpoint)?;
+    connected_checkpoint::check_tile_count(&source)?;
+    let snapshot = scratch.join("checkpoints").join(checkpoint);
+    let hash = io::snapshot(&source, &snapshot, geometry)?;
+    tuning::install(config.knobs());
+    let identity = config.identity()?;
+    let loaded = connected_checkpoint::load(&snapshot, scratch, geometry, &identity, options.workers)?;
+    let state = State::restore(&loaded.payloads, geometry, config.seed)?;
+    ensure!(
+        state.anchors == loaded.anchors
+            && state.options.with_paging(&options) == options
+            && loaded.store.precision == options.precision
+            && state.cursor.data.schema == "byte-corpus-v1"
+            && &state.cursor.data.manifest_sha256 == manifest
+            && state.cursor.data.dataset_version == format!("window-{window}")
+            && state.cursor.data.split == Split::Train,
+        "score probe state/options/corpus mismatch"
+    );
+    let heldout = Corpus::open(root, manifest, window.max(32))?.heldout;
+    Ok(Loaded {
+        state,
+        store: loaded.store,
+        snapshot,
+        hash,
+        window,
+        heldout,
+    })
+}
+
+/// Both continuations of one item, each scored from its own fresh replay of the same context.
+fn score_item(loaded: &mut Loaded, item: &Item) -> Result<Value> {
+    ensure!(
+        !item.context.is_empty() && !item.good.is_empty() && !item.bad.is_empty(),
+        "score item {} has an empty part",
+        item.id
+    );
+    ensure!(
+        item.context.len() < loaded.window,
+        "score item {} context fills the window",
+        item.id
+    );
+    // The same window `complete` builds: held-out text filling it, then the context as prompt.
+    let opening = story_opening(&loaded.heldout, loaded.window, 0, 1, item.context.as_bytes())?;
+    let (state, window) = (&loaded.state, loaded.window);
+    let mut bits = [0.0; 2];
+    for (slot, text) in [&item.good, &item.bad].into_iter().enumerate() {
+        let nats = forced_nats(state, &mut loaded.store, &opening, text.as_bytes(), window)?;
+        bits[slot] = nats.iter().map(|&nat| f64::from(nat)).sum::<f64>() / std::f64::consts::LN_2;
+    }
+    Ok(json!({"id": item.id, "family": item.family,
+        "bits_good": bits[0], "bits_bad": bits[1],
+        "bytes_good": item.good.len(), "bytes_bad": item.bad.len(),
+        "correct": bits[0] < bits[1]}))
+}
+
+/// Nats of each `continuation` byte forced after `opening`, observing as generation and
+/// evaluation do (batches of `anchor_batch` positions under tile-major evaluation).
+pub(super) fn forced_nats(
+    state: &State,
+    store: &mut Store,
+    opening: &[u8],
+    continuation: &[u8],
+    window: usize,
+) -> Result<Vec<f32>> {
+    let mut replay = Replay::new(state, store)?;
+    let text = [opening, continuation].concat();
+    let end = opening.len();
+    // As `generate`: the true opening is observed from two bytes before its end.
+    let start = end.saturating_sub(2).max(1);
+    let first = replay
+        .observed_from(start, recent_window(&text[..start], window).len())
+        .max(1);
+    let batch = if tile_major(state) {
+        state.options.anchor_batch as usize
+    } else {
+        1
+    };
+    let positions: Vec<usize> = (first..text.len()).collect();
+    let mut losses = Vec::with_capacity(continuation.len());
+    for chunk in positions.chunks(batch) {
+        let values = if batch == 1 {
+            let t = chunk[0];
+            vec![replay.score_at(recent_window(&text[..t], window), text[t], t as u64, 0)?]
+        } else {
+            let items: Vec<(Vec<u8>, u8, u64)> = chunk
+                .iter()
+                .map(|&t| (recent_window(&text[..t], window).to_vec(), text[t], t as u64))
+                .collect();
+            replay.score_batch(&items)?
+        };
+        losses.extend(chunk.iter().zip(values).filter(|(&t, _)| t >= end).map(|(_, v)| v));
+    }
+    Ok(losses)
+}
+
+/// The probe report: items, per-family and overall counts.
+fn report(checkpoint: &str, anchors: u64, rows: Vec<Value>) -> Value {
+    let mut families: BTreeMap<String, [u64; 2]> = BTreeMap::new();
+    for row in &rows {
+        let counts = families
+            .entry(row["family"].as_str().unwrap_or_default().to_string())
+            .or_default();
+        counts[0] += 1;
+        counts[1] += u64::from(row["correct"] == true);
+    }
+    let tally = |n: u64, correct: u64| json!({"n": n, "correct": correct});
+    let overall = families.values().fold([0, 0], |a, c| [a[0] + c[0], a[1] + c[1]]);
+    let families: BTreeMap<_, _> = families
+        .into_iter()
+        .map(|(name, c)| (name, tally(c[0], c[1])))
+        .collect();
+    json!({"probe": "score-v1", "checkpoint": checkpoint, "anchors": anchors,
+        "items": rows, "families": families, "overall": tally(overall[0], overall[1])})
+}
+
+#[cfg(test)]
+#[path = "connected_score_contracts.rs"]
+mod contracts;

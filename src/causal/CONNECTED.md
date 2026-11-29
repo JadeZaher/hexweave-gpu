@@ -1195,6 +1195,30 @@ The first half fits, the second half reports.
   normalized exactly as the final one. The probe refuses `deep_rows` checkpoints (its skip
   continuations do not rebuild deep rows).
 
+### Score probe
+`hexweave score --config <run.json> --checkpoint <aNNNNNNNNNNNN> --input <pairs.jsonl>`
+(`connected_completion_score.rs`) prints `score-v1` JSON: for each input line
+`{id, family, context, good, bad}` the teacher-forced cost in bits of `good` and of `bad`
+after `context` (sum over the continuation bytes of -log2 p(byte | everything before it)),
+`correct = bits_good < bits_bad`, and per-family and overall tallies. It loads the snapshot as
+`complete` does and refuses any change to the state fingerprint or snapshot hash.
+
+- Window: the same as `complete`. `story_opening` fills the window with held-out text ending at
+  a story boundary and puts `context` last (the prompt); the true opening is observed from two
+  bytes before its end (`Replay::observed_from`, warm-up under contextual rows or deep rows),
+  then each continuation byte is scored with `recent_window` before it and observed after it.
+- Same state for both continuations: a `Replay` is a mutable scratch (memory records, trace
+  overlay, deep-row cache, context buffer), so each continuation gets its own fresh replay and
+  replays the identical context; the context is deterministic, so both start from the same
+  state. The cost is two context warm-ups per item. Nothing reaches the checkpoint, tile store,
+  loaded state or traces.
+- Tile-order runs score in tile-major batches of `anchor_batch` positions exactly as held-out
+  evaluation does (`probe::score_with`), so memory reads see earlier batches only; records and
+  trace memory, with and without deep rows, take the same path as evaluation. The test ties the
+  per-byte sum to `probe::score` (`nll_sum`), the held-out evaluation scorer, on the same bytes.
+- Output has no clocks or paths, so two calls print identical text. Scratch is
+  `work/inference/` under the working directory and is removed.
+
 ### Lambert plasticity (experimental)
 
 EXPERIMENT, may be removed or changed; a hypothesis with no measurements.

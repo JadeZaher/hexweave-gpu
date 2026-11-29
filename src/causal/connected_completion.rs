@@ -27,6 +27,9 @@ pub(super) use reach::reach_path;
 #[path = "connected_completion_rotation.rs"]
 mod rotation;
 pub(super) use rotation::rotation_path;
+#[path = "connected_completion_score.rs"]
+mod score;
+pub(super) use score::score_path;
 #[cfg(all(test, feature = "tiles19"))]
 #[path = "connected_tiles19_contracts.rs"]
 mod tiles19;

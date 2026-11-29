@@ -157,7 +157,7 @@ pub(super) fn score_with(
 }
 
 /// Whether frozen scoring runs tile-major: tile-order waves with batches above one.
-pub(super) fn tile_major(state: &State) -> bool {
+pub(in crate::causal) fn tile_major(state: &State) -> bool {
     !state.options.wave_order.is_position() && state.options.anchor_batch > 1
 }
 
@@ -173,7 +173,7 @@ pub(super) fn observed_from(
     replay.observed_from(start, window_before(bytes, start, window).len())
 }
 
-/// Test probe over `bytes` scoring `scored` targets from `first`.
+/// Probe over `bytes` scoring `scored` targets from `first`.
 #[cfg(test)]
 pub(super) fn span(bytes: &[u8], first: usize, scored: usize) -> Probe {
     let (offset, bytes) = (first as u64, bytes.to_vec());

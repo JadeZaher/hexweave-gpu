@@ -235,6 +235,27 @@ fn samples(
     Ok(samples)
 }
 
+pub(super) use probe::tile_major;
+
+/// Test reference: nats the evaluation scorer assigns to `bytes[first..]` (one probe, one replay).
+#[cfg(test)]
+pub(super) fn evaluation_nats(
+    state: &State,
+    store: &mut Store,
+    bytes: &[u8],
+    first: usize,
+    window: usize,
+) -> Result<f64> {
+    let budget = Budget {
+        started: Instant::now(),
+        until: Duration::from_secs(3600),
+        out: None,
+    };
+    let probes = [probe::span(bytes, first, bytes.len() - first)];
+    let scored = probe::score(state, store, &probes, window, &budget)?;
+    Ok(scored["probes"][0]["nll_sum"].as_f64().unwrap_or(f64::NAN))
+}
+
 /// Test probe: frozen-replay history inputs at `bytes` after scoring `observed` pairs.
 #[cfg(test)]
 pub(super) fn frozen_histories(
