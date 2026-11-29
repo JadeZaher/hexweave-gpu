@@ -19,6 +19,10 @@ fixed memory bound. Publication is secondary.
    moving and which have settled, not from fixed schedules.
 5. MXFP4: 4-bit weights are part of the design; every result has an FP32 twin until
    parity is shown on more than one seed.
+   Sequencing (owner, 2026-11-29): the search for a candidate runs in FP32. Quantization is
+   applied after training, to the first candidate that forms sentence-level reasoning over a
+   reasonable training horizon at a competitive number of anchors, using a per-tile capacity
+   setting (`docs/HONEY-GROUPS.md` 22.1). Training-time 4-bit twins are not required before then.
 6. Memory bound: four CPU threads, 1 GiB device reserve, 12 GiB owned-tree RSS
    ceiling (`AGENTS.md`). The bound is part of the goal: performance gains are made inside it
    (bounded tile residency, one tile's weights on the device, bounded held activations);

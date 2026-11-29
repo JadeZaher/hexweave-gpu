@@ -1515,3 +1515,40 @@ binary. Signals: rubric, anchors per second, loaded tiles at peak.
 Pre-registered failure hypothesis: mixing averages away what distinguishes tiles, so the model
 behaves as fewer, blurrier tiles; tuning arms: sparse coefficients (top-1 plus a small share),
 mixing only FFN weights and keeping attention per tile, rotation-aligned mixing.
+
+### 22.1 Re-scoping: a per-tile capacity setting, and quantization after the candidate (owner, 2026-11-29)
+Owner's statement: mixture of weights "may just mean a per tile capacity indicator as a
+configuration", "more a dial for efficiency than learning shapes", and "may also be the right way
+to approach post training quantization" once there is a candidate that forms sentence-level
+reasoning over a reasonable training horizon at a competitive number of anchors.
+
+**What changes.**
+1. Mixture of weights is not a learning experiment for now. Arms X1-X3 leave the queue. The W0
+   probe stays, because it measures what a capacity setting needs: how much each tile matters and
+   how interchangeable tiles are.
+2. **Per-tile capacity setting.** A run setting with one entry per tile saying how much that tile
+   is given: its numeric precision (FP32, 8-bit, MXFP4, ternary), and later its width or how many
+   tiles' weights it may draw on. It is an efficiency dial alongside the memory dials of section
+   21: it changes cost per tile, not what the model is asked to learn. Uniform by default.
+3. **Quantization is post-training.** The search for a candidate runs in FP32. The 4-bit work is
+   applied afterwards, to the candidate, as mixed precision: each tile gets the cheapest setting
+   that keeps the scores, chosen from per-tile measurements, not one precision for the whole model.
+   The training-time MXFP4 twin after every family (17.3, plan phase 7) is withdrawn.
+
+**The candidate gate** (what "a candidate" means before any quantization starts). An FP32 arm
+that, at a stated anchor count and on a second seed:
+- passes a sentence-level reasoning threshold (18.5 reasoning score, overall and per family),
+- with the judged sentence score agreeing,
+- at a number of anchors and training hours that count as competitive.
+The thresholds are set from the first reasoning-score rows (the two reference runs and the
+bigram floor) and proposed to the owner; until they exist the gate is unnamed numbers and no arm
+is called a candidate.
+
+**Per-tile measurements available to drive the setting** (all read-only probes on a checkpoint):
+depth-curve share (loss drop when the tile is added, 16.7), single-skip cost (16.6), mixability
+with neighbours (W0), and, to be added when quantization starts: loss change when one tile alone
+is quantized to each precision (the existing quantize-audit path works per run; it needs a
+per-tile form). Procedure then: rank tiles by cost of quantizing; quantize greedily from the
+cheapest; stop at the score tolerance; report bits per weight overall and per tile.
+Bounded memory is unaffected: a tile's precision changes its size on disk and when loaded, and
+the residency dial still counts tiles.

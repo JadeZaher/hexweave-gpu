@@ -44,7 +44,10 @@ test sweep -> arms to the bench line -> rubric row -> ledger row.
       probabilities, and a judged sentence score on samples
 - [ ] Rubric row for every finished arm; raise the line when arms stop separating
 
-## Phase 7: after a confirmed winner
+## Phase 7: candidate gate, then quantization (spec 22.1)
 - [ ] Second seed and a longer run for the best arm of each family
-- [ ] MXFP4 twin of the best overall
-- [ ] `wide256` geometry (13.6)
+- [ ] Candidate gate: sentence-level reasoning score at a competitive anchor count (thresholds set
+      from the first reasoning-score rows, confirmed by the owner)
+- [ ] Per-tile capacity setting; post-training quantization of the candidate guided by per-tile
+      measurements (skip cost, depth-curve share, mixability)
+- [ ] Shape and tile count as run settings (21.1): stage 1 built, stages 2-4 to do
