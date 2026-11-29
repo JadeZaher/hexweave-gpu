@@ -122,7 +122,7 @@ impl Tile {
         memory: &[f32],
         history: &[f32],
     ) -> Result<(Forward, Cache)> {
-        let cache = self.cache(input, memory, Vec::new(), history)?;
+        let cache = self.cache(input, memory, (Vec::new(), 0.0), history)?;
         Ok((Self::visit(&cache), cache))
     }
 
@@ -174,7 +174,7 @@ impl Tile {
         gradients: Option<&mut TileGradients>,
         policy: Option<(usize, f32)>,
     ) -> Result<Vec<f32>> {
-        let cache = self.cache(input, memory, Vec::new(), history)?;
+        let cache = self.cache(input, memory, (Vec::new(), 0.0), history)?;
         Ok(self
             .backward_with_cache(
                 &cache,
@@ -239,14 +239,14 @@ impl Tile {
         &self,
         input: &[f32],
         memory: &[f32],
-        deep: Vec<f32>,
+        (deep, gate): (Vec<f32>, f32),
         history: &[f32],
     ) -> Result<Cache> {
         let clock = std::time::Instant::now();
         let d = self.geometry.width;
         self.check_visit(input, memory, &deep, history)?;
         let clock = tile_lap(NORM_ROUTE, clock);
-        let attention = attention::forward_rows(self, input, memory, deep)?;
+        let attention = attention::forward_rows(self, input, memory, (deep, gate))?;
         let clock = tile_lap(ATTN_FWD, clock);
         let knobs = super::tuning::current();
         let u: Vec<_> = input

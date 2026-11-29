@@ -37,7 +37,7 @@ impl Batch {
     }
 
     /// The raw (ungated) output a source holds at path depth `previous`.
-    fn output<'a>(
+    pub fn output<'a>(
         cache: &'a Cache,
         batch: &[&'a [f32]],
         previous: usize,
@@ -57,13 +57,13 @@ impl Batch {
         batch: &[&[f32]],
         (index, depth): (usize, usize),
         gate: &Gate,
-    ) -> Vec<f32> {
+    ) -> (Vec<f32>, f32) {
         let sources = &self.sources[index];
         let mut rows = Vec::with_capacity(sources.len() * gate.kind.len());
         for source in sources {
             rows.extend(gate.row(Self::output(cache, batch, depth - 1, *source)));
         }
-        rows
+        (rows, gate.gate)
     }
 
     /// Pushes every position's outputs (path depths below the last) in batch order.
@@ -77,7 +77,7 @@ impl Batch {
 /// One tile's deep-row credit over a wave: the gate and type gradient sums and the adjoints
 /// owed to earlier same-wave positions.
 pub(in crate::causal) struct Credit {
-    /// `dL/dgate` then `dL/dtype`, summed over the wave's positions.
+    /// `dL/dgate` then `dL/dtype`, summed over the wave positions.
     pub gradient: Vec<f64>,
     pub pending: Pending,
 }
@@ -90,35 +90,30 @@ impl Credit {
         }
     }
 
-    /// Adds position `index`'s deep-row adjoints `adjoint` (newest first) at path `depth`: for
-    /// row `r = g (o + t)`, `dL/dg = a . (o + t)`, `dL/dt = g a`, and `dL/do = g a` is owed to a
-    /// same-wave source when `upstream` credit is on; cached rows are detached.
+    /// Adds position `index`'s deep-row adjoints `adjoint` (newest first) at path `depth` and its
+    /// mass-gate gradient. A row is `r = o + t`, so `dL/dt = a` and `dL/do = a`, owed to a
+    /// same-wave source when `upstream` credit is on (cached rows are detached). At g = 0 every
+    /// row adjoint is exactly 0 and nothing is queued.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
         batch: &Batch,
-        cache: &Cache,
-        outputs: &[&[f32]],
-        (index, depth): (usize, usize),
-        gate: &Gate,
+        (index, gate): (usize, &Gate),
         adjoint: &[f32],
+        gate_gradient: f64,
         upstream: bool,
     ) {
+        self.gradient[0] += gate_gradient;
+        if gate.gate == 0.0 {
+            return;
+        }
         let width = gate.kind.len();
         for (source, row) in batch.sources[index].iter().zip(adjoint.chunks_exact(width)) {
-            let output = Batch::output(cache, outputs, depth - 1, *source);
-            let along: f64 = row
-                .iter()
-                .zip(output.iter().zip(&gate.kind))
-                .map(|(a, (o, t))| f64::from(*a) * f64::from(o + t))
-                .sum();
-            self.gradient[0] += along;
             for (sum, a) in self.gradient[1..].iter_mut().zip(row) {
-                *sum += f64::from(gate.gate) * f64::from(*a);
+                *sum += f64::from(*a);
             }
             if let (Source::Batch(position), true) = (source, upstream) {
-                let owed = row.iter().map(|a| gate.gate * a).collect();
-                self.pending.push((*position, owed));
+                self.pending.push((*position, row.to_vec()));
             }
         }
     }

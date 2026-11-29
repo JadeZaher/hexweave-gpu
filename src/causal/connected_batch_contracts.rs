@@ -1,6 +1,7 @@
 //! Batched visits (`connected.batch_visits`) against the per-visit path: tile caches, outputs,
 //! adjoints and gradient sums, then whole tile-order waves, all bitwise.
 
+use super::super::attention_reverse::DeepSink;
 use super::super::connected_bias_contracts::corpus;
 use super::super::connected_lane_apply::Accumulator;
 use super::super::connected_precision::{attach_tile, fresh as latents, View};
@@ -40,9 +41,9 @@ fn bits(values: &[f32]) -> Vec<u32> {
 }
 
 /// One position's visit inputs: input, window rows, deep rows and history.
-type Job = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>);
+type Job = (Vec<f32>, Vec<f32>, (Vec<f32>, f32), Vec<f32>);
 
-fn jobs(geometry: Geometry, count: usize, deep: bool) -> Vec<Job> {
+fn jobs(geometry: Geometry, count: usize, deep: bool, gate: f32) -> Vec<Job> {
     let d = geometry.width;
     (0..count as u64)
         .map(|p| {
@@ -51,7 +52,7 @@ fn jobs(geometry: Geometry, count: usize, deep: bool) -> Vec<Job> {
             (
                 values(10 + p, d, 1.5),
                 values(400 + p, rows * d, 1.0),
-                values(800 + p, deep_rows * d, 1.0),
+                (values(800 + p, deep_rows * d, 1.0), gate),
                 values(1200 + p, d, 0.2),
             )
         })
@@ -83,7 +84,9 @@ fn visit(tile: &Tile, jobs: &[Job], batched: bool) -> Result<(Vec<Vec<u32>>, Vec
         .map(|p| values(1600 + p, d, 1.0))
         .collect();
     let mut prefixes: Vec<Vec<f32>> = jobs.iter().map(|job| vec![0.0; job.1.len()]).collect();
-    let mut deeps: Vec<Vec<f32>> = jobs.iter().map(|job| vec![0.0; job.2.len()]).collect();
+    let mut deeps: Vec<(Vec<f32>, f64)> = (jobs.iter())
+        .map(|job| (vec![0.0; job.2 .0.len()], 0.0))
+        .collect();
     let mut sum = Accumulator::default();
     let results = if batched {
         let parts = forwards
@@ -98,7 +101,10 @@ fn visit(tile: &Tile, jobs: &[Job], batched: bool) -> Result<(Vec<Vec<u32>>, Vec
                 memory: &job.1,
                 upstream,
                 prefix: Some(prefix),
-                deep: (!deep.is_empty()).then_some(deep.as_mut_slice()),
+                deep: (!deep.0.is_empty()).then(|| DeepSink {
+                    rows: &mut deep.0,
+                    gate: &mut deep.1,
+                }),
             })
             .collect();
         let total = sum.exact_sum(tile.id, tile.geometry, jobs.len() as u32)?;
@@ -114,7 +120,7 @@ fn visit(tile: &Tile, jobs: &[Job], batched: bool) -> Result<(Vec<Vec<u32>>, Vec
         for ((((forward, job), upstream), prefix), deep) in parts {
             let mut gradient = TileGradients::zeros(tile.geometry, tile.id)?;
             let cache = &forward.1;
-            results.push(if deep.is_empty() {
+            results.push(if deep.0.is_empty() {
                 tile.backward_with_cache(
                     cache,
                     &job.0,
@@ -132,7 +138,7 @@ fn visit(tile: &Tile, jobs: &[Job], batched: bool) -> Result<(Vec<Vec<u32>>, Vec
                     &job.3,
                     upstream,
                     Some(prefix),
-                    deep,
+                    (&mut deep.0, &mut deep.1),
                     Some(&mut gradient),
                 )?
             });
@@ -144,7 +150,14 @@ fn visit(tile: &Tile, jobs: &[Job], batched: bool) -> Result<(Vec<Vec<u32>>, Vec
     assert_eq!(count as usize, jobs.len());
     let adjoints = (results.iter())
         .map(|(input, history)| [bits(input), bits(history)].concat())
-        .chain(prefixes.iter().chain(&deeps).map(|sink| bits(sink)))
+        .chain(prefixes.iter().map(|sink| bits(sink)))
+        .chain(deeps.iter().map(|(rows, gate)| {
+            [
+                bits(rows),
+                vec![gate.to_bits() as u32, (gate.to_bits() >> 32) as u32],
+            ]
+            .concat()
+        }))
         .chain(forwards.iter().map(forward_bits))
         .collect();
     let means = mean.values.iter().flat_map(|values| bits(values)).collect();
@@ -154,13 +167,15 @@ fn visit(tile: &Tile, jobs: &[Job], batched: bool) -> Result<(Vec<Vec<u32>>, Vec
 #[test]
 fn batched_visits_equal_per_visit_visits_bitwise() -> Result<()> {
     let geometry = Geometry::fixture();
-    // (positions, deep rows, rope): lane tails 1 and 7, one full lane group, four groups.
-    for (n, deep, rope) in [
-        (1, false, true),
-        (7, true, true),
-        (8, false, false),
-        (32, true, true),
-        (32, false, false),
+    // (positions, deep rows, rope, mass gate): lane tails 1 and 7, one full lane group,
+    // four groups; deep rows closed (g = 0) and open.
+    for (n, deep, rope, gate) in [
+        (1, false, true, 0.0),
+        (7, true, true, 0.4),
+        (8, false, false, 0.0),
+        (32, true, true, 0.0),
+        (32, true, false, 0.7),
+        (32, false, false, 0.0),
     ] {
         let _guard = tuning::scoped(Knobs {
             connected: true,
@@ -172,14 +187,36 @@ fn batched_visits_equal_per_visit_visits_bitwise() -> Result<()> {
         let mut tile = Tile::new(geometry, 3, 7)?;
         let masters = latents(&tile)?;
         attach_tile(&mut tile, &masters, View::Fp32)?;
-        let jobs = jobs(geometry, n, deep);
-        let shown = format!("n {n} deep {deep} rope {rope}");
+        let jobs = jobs(geometry, n, deep, gate);
+        let shown = format!("n {n} deep {deep} rope {rope} gate {gate}");
         assert!(tile.batched(true), "{shown}");
         assert_eq!(
             visit(&tile, &jobs, true)?,
             visit(&tile, &jobs, false)?,
             "{shown}"
         );
+        if deep && gate == 0.0 {
+            // A closed mass gate is exactly off through the batched path too.
+            let bare: Vec<Job> = (jobs.iter().cloned())
+                .map(|(input, memory, _, history)| (input, memory, (Vec::new(), 0.0), history))
+                .collect();
+            let outputs = |jobs: &[Job]| -> Result<Vec<Vec<u32>>> {
+                let visits = (jobs.iter())
+                    .map(|(input, memory, deep, history)| Visit {
+                        input,
+                        memory,
+                        deep: deep.clone(),
+                        history,
+                    })
+                    .collect();
+                let forwards = tile.forward_batch(visits)?;
+                Ok(forwards
+                    .iter()
+                    .map(|(forward, _)| bits(&forward.output))
+                    .collect())
+            };
+            assert_eq!(outputs(&jobs)?, outputs(&bare)?, "{shown}");
+        }
     }
     Ok(())
 }

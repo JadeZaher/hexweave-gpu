@@ -1,6 +1,7 @@
 //! Tile-order wave pass 4: reverse-path backward and each tile's step while loaded, with
 //! deep-row credit to earlier positions; see CONNECTED.md §Tile-order waves and §Deep rows.
 
+use super::super::attention_reverse::DeepSink;
 use super::super::connected_anchor::Frame;
 use super::super::connected_config::Options;
 use super::super::connected_deep::{self as deep, Batch};
@@ -54,14 +55,6 @@ pub(super) fn backward(
         let mut credit = rows
             .filter(|_| depth > 0)
             .map(|_| deep::Credit::new(geometry.width));
-        let previous: Vec<Vec<f32>> = match &credit {
-            Some(_) => traces
-                .iter()
-                .map(|t| t.frames[depth - 1].output.clone())
-                .collect(),
-            None => Vec::new(),
-        };
-        let previous: Vec<&[f32]> = previous.iter().map(Vec::as_slice).collect();
         store.read(tile_id, |tile| {
             let zero = deep::Gate::new(geometry.width);
             let gate = tile.deep.as_deref().unwrap_or(&zero);
@@ -69,9 +62,7 @@ pub(super) fn backward(
             phase_clock::count_pass(phase_clock::BACKWARD, batched);
             if batched {
                 let deep = match (&mut credit, rows) {
-                    (Some(credit), Some((batch, held))) => {
-                        Some((credit, (batch, held, previous.as_slice()), gate))
-                    }
+                    (Some(credit), Some((batch, _))) => Some((credit, batch, gate)),
                     _ => None,
                 };
                 let positions = (windows, &*traces, adjoints.as_mut_slice());
@@ -95,12 +86,10 @@ pub(super) fn backward(
                 let mut gradient = TileGradients::zeros(geometry, tile_id)?;
                 tile_lap(phase_clock::GRAD_OBJECT, started);
                 let deep = match (&mut credit, rows) {
-                    (Some(credit), Some((batch, held))) => {
-                        Some((credit, (batch, held, previous.as_slice()), gate))
-                    }
+                    (Some(credit), Some((batch, _))) => Some((credit, batch, gate)),
                     _ => None,
                 };
-                let at = (index, depth, options.deep_rows_credit);
+                let at = (index, options.deep_rows_credit);
                 let (upstream, history_adjoint) = frame_backward(
                     tile,
                     (frame, window, &mut *adjoint),
@@ -137,13 +126,8 @@ pub(super) fn backward(
     Ok((adjoints, updates))
 }
 
-/// The deep-row context of one tile's backward: its credit, the batch, cache and previous
-/// outputs the rows were built from, and the tile's gate.
-type Deep<'a, 'b> = (
-    &'a mut deep::Credit,
-    (&'a Batch, &'a deep::Cache, &'a [&'b [f32]]),
-    &'a deep::Gate,
-);
+/// The deep-row context of one tile's backward: its credit, the batch and the tile's gate.
+type Deep<'a> = (&'a mut deep::Credit, &'a Batch, &'a deep::Gate);
 
 /// One position's backward through one tile; a frame that attended deep rows also hands their
 /// adjoints to the tile's deep-row credit.
@@ -151,25 +135,24 @@ fn frame_backward(
     tile: &Tile,
     (frame, window, adjoint): (&Frame, &Window, &mut Adjoint),
     gradient: &mut TileGradients,
-    deep: Option<Deep<'_, '_>>,
-    (index, depth, upstream): (usize, usize, bool),
+    deep: Option<Deep<'_>>,
+    (index, upstream): (usize, bool),
 ) -> Result<(Vec<f32>, Vec<f32>)> {
     let attended = Tile::deep_rows(&frame.cache);
     let memory = &window.prefix.memory;
     match deep {
-        Some((credit, (batch, held, previous), gate)) if !attended.is_empty() => {
-            let mut rows_adjoint = vec![0.0; attended.len()];
+        Some((credit, batch, gate)) if !attended.is_empty() => {
+            let (mut rows_adjoint, mut gate_gradient) = (vec![0.0; attended.len()], 0.0);
             let result = tile.backward_deep(
                 &frame.cache,
                 memory,
                 &frame.history,
                 &adjoint.upstream,
                 Some(&mut adjoint.prefix),
-                &mut rows_adjoint,
+                (&mut rows_adjoint, &mut gate_gradient),
                 Some(gradient),
             )?;
-            let at = (index, depth);
-            credit.add(batch, held, previous, at, gate, &rows_adjoint, upstream);
+            credit.add(batch, (index, gate), &rows_adjoint, gate_gradient, upstream);
             Ok(result)
         }
         _ => tile.backward_with_cache(
@@ -192,7 +175,7 @@ fn batch_backward(
     tile: &Tile,
     (windows, traces, adjoints): (&[Window], &[Trace], &mut [Adjoint]),
     (depth, upstream_credit): (usize, bool),
-    mut deep: Option<Deep<'_, '_>>,
+    mut deep: Option<Deep<'_>>,
     (sum, gates): (&mut Accumulator, &mut [f64; COUNT]),
     reads: &[Vec<Read>],
 ) -> Result<()> {
@@ -209,10 +192,10 @@ fn batch_backward(
             .norms
             .push(super::super::connected_signal::length(&adjoint.upstream));
     }
-    let mut sinks: Vec<Option<Vec<f32>>> = (traces.iter())
+    let mut sinks: Vec<Option<(Vec<f32>, f64)>> = (traces.iter())
         .map(|trace| {
             let attended = Tile::deep_rows(&trace.frames[depth].cache);
-            (deep.is_some() && !attended.is_empty()).then(|| vec![0.0; attended.len()])
+            (deep.is_some() && !attended.is_empty()).then(|| (vec![0.0; attended.len()], 0.0))
         })
         .collect();
     let started = Instant::now();
@@ -234,7 +217,7 @@ fn batch_backward(
                 memory: &window.prefix.memory,
                 upstream,
                 prefix: Some(prefix.as_mut_slice()),
-                deep: rows.as_deref_mut(),
+                deep: rows.as_mut().map(|(rows, gate)| DeepSink { rows, gate }),
             }
         })
         .collect();
@@ -244,16 +227,8 @@ fn batch_backward(
     tile_lap(phase_clock::GRAD_OBJECT, started);
     let positions = adjoints.iter_mut().zip(results).zip(sinks);
     for (index, ((adjoint, (upstream, history_adjoint)), rows)) in positions.enumerate() {
-        if let (Some(rows), Some((credit, (batch, held, previous), gate))) = (rows, deep.as_mut()) {
-            credit.add(
-                batch,
-                held,
-                previous,
-                (index, depth),
-                gate,
-                &rows,
-                upstream_credit,
-            );
+        if let (Some((rows, gate_gradient)), Some((credit, batch, gate))) = (rows, deep.as_mut()) {
+            credit.add(batch, (index, gate), &rows, gate_gradient, upstream_credit);
         }
         adjoint.upstream = upstream;
         if let Some(read) = reads.get(index).and_then(|reads| reads.get(depth)) {

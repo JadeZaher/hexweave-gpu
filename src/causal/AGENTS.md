@@ -76,7 +76,7 @@ the wave end; see [anchor waves](CONNECTED.md#anchor-waves). `connected.wave_ord
 order only; identity when set) feeds each tile's `history` from its own delta-rule traces,
 stored as `HWCONN03` bundles; see [trace memory](CONNECTED.md#trace-memory). `connected.deep_rows: R`
 (tile order only; identity when set) lets path tile k also attend tile k-1's outputs at the R
-previous positions, gated from 0, with same-wave credit and a checkpointed rolling cache; see
+previous positions, mass-gated from 0, with same-wave credit and a checkpointed rolling cache; see
 [deep rows](CONNECTED.md#deep-rows). `hexweave probe-rotation` is a read-only checkpoint probe; see [rotation probe](CONNECTED.md#rotation-probe).
 Optional `connected.balance` (absent by default, identity when present; experimental) scales
 tile rates, biases training routes and reshapes memory eviction by a per-tile visit-share

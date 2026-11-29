@@ -174,7 +174,7 @@ impl Replay<'_> {
                             Some((batch, held)) if depth > 0 => {
                                 batch.rows(held, &previous, (index, depth), gate)
                             }
-                            _ => Vec::new(),
+                            _ => (Vec::new(), 0.0),
                         },
                         history,
                     });

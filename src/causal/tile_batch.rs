@@ -10,11 +10,12 @@ use super::{Cache, Forward, Tile};
 use anyhow::{ensure, Result};
 use std::time::Instant;
 
-/// One position's visit: input, window rows, deep rows (newest first) and history.
+/// One position's visit: input, window rows, deep rows (newest first) with their mass gate,
+/// and history.
 pub(in crate::causal) struct Visit<'a> {
     pub input: &'a [f32],
     pub memory: &'a [f32],
-    pub deep: Vec<f32>,
+    pub deep: (Vec<f32>, f32),
     pub history: &'a [f32],
 }
 
@@ -24,7 +25,7 @@ pub(in crate::causal) struct Reverse<'a> {
     pub memory: &'a [f32],
     pub upstream: &'a [f32],
     pub prefix: Option<&'a mut [f32]>,
-    pub deep: Option<&'a mut [f32]>,
+    pub deep: Option<super::super::attention_reverse::DeepSink<'a>>,
 }
 
 pub(super) fn refs(values: &[Vec<f32>]) -> Vec<&[f32]> {
@@ -72,7 +73,7 @@ impl Tile {
     ) -> Result<Vec<(Forward, Cache)>> {
         let clock = Instant::now();
         for visit in &visits {
-            self.check_visit(visit.input, visit.memory, &visit.deep, visit.history)?;
+            self.check_visit(visit.input, visit.memory, &visit.deep.0, visit.history)?;
         }
         let inputs: Vec<&[f32]> = visits.iter().map(|visit| visit.input).collect();
         let memories: Vec<&[f32]> = visits.iter().map(|visit| visit.memory).collect();

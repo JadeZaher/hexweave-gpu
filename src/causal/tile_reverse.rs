@@ -14,7 +14,10 @@ impl Tile {
         memory: &[f32],
         history: &[f32],
         upstream: &[f32],
-        (prefix_adjoint, deep_adjoint): (Option<&mut [f32]>, Option<&mut [f32]>),
+        (prefix_adjoint, deep_adjoint): (
+            Option<&mut [f32]>,
+            Option<super::super::attention_reverse::DeepSink<'_>>,
+        ),
         mut gradients: Option<&mut TileGradients>,
         policy: Option<(usize, f32)>,
     ) -> Result<(Vec<f32>, Vec<f32>)> {

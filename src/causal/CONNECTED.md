@@ -1057,6 +1057,9 @@ bitwise equal to one visit at a time (docs/HONEY-GROUPS.md §19 H1;
   credit never runs in a wave) and the sum is never -0.0 (it starts at +0.0, and a rounded
   sum is -0.0 only when both addends are), so `s + (0 + t) == s + t`. The per-call
   whole-matrix finite scans are replaced by one `validate` of the sum per tile.
+- Deep rows use the mass gate exactly as `attention::forward_rows` (shared `mass_weights`,
+  `gated_softmax`, `gate_gradient`): closed (g = 0) rows are left out of the probabilities and
+  only feed the gate gradient.
 - Everything else per position (rope dots, softmax, curve, slice seed, deep-row credit, trace
   gate gradients, the GPU FFN-backward queue) runs the per-visit code in cursor order, and
   per-visit telemetry (`deep::observe_rows`, trace reads) is fed the same values in order.
@@ -1135,6 +1138,8 @@ traces did not already predict.
 
 `connected.wave_rate_scale: false` (default true) drops the curriculum rate scaling under
 tile order: the tile step uses `local_rate` and each deferred shared step `rate`, unscaled.
+The trace writes and gate step and the deep-row gate/type step take the tile step's rate, so
+they are unscaled too.
 
 ### Deep rows
 EXPERIMENT, no measurements (docs/HONEY-GROUPS.md §16.3, design v2 in §16.4).
@@ -1161,21 +1166,29 @@ type still train). Code: `connected_deep.rs` (gate, rolling cache, sources),
   with an explicit distance (`distance(shallow, pos) = pos - shallow + 1` for pos >= shallow)
   rather than reordering the window. R <= 32 keeps every deep row on a single-byte row's
   distance. Admission therefore requires `log_spans` and `rope`.
-- **Rows.** `row_j = g (o_{t-j} + tau)`, g a learned scalar gate and tau a learned type
-  vector per reading tile, both starting at exactly 0. Same-wave sources come from the held
-  frames (`frames[s][k-1].output`), older ones from the rolling cache. **Honest difference
-  from §16.4 item 3:** with g = 0 the rows are zero vectors, but each still takes softmax
-  mass (its logit is exactly 0), so the forward is *not* identical to `deep_rows: 0` at
-  initialisation; window rows' logits are unchanged (contract test). The gate still receives
-  gradient at 0 (`dL/dg = sum_j a_j . (o_j + tau)`), tau only once g moves (`dL/dtau = g sum
-  a_j`). Gate clamped to [-1, 1] after each step; tau unbounded.
+- **Rows and mass gate.** The content row is `r_j = o_{t-j} + tau`, tau a learned type vector
+  per reading tile. A learned scalar **mass gate** g in [0, 1] per reading tile scales each
+  deep row's softmax weight: window rows weigh `exp(s_i)`, deep rows `g exp(s_j)`
+  (`attention.rs` `forward_rows`, `gated_softmax`). g itself is the parameter (not ln g, whose
+  gradient would vanish at 0). Both start at exactly 0. Same-wave sources come from the held
+  frames (`frames[s][k-1].output`), older ones from the rolling cache.
+- **Exactly off at g = 0.** The window softmax, summary and output are computed as without
+  deep rows (the deep rows hold no probability; contract tests: one attention call bitwise,
+  and a whole first wave with `deep_rows: 4` equal to `deep_rows: 0` in loss bits, every
+  tile's packed matrices and version, and the shared embedding). The deep scores are still
+  computed, and `q_j = exp(s_j) / Z` is kept, so the gate gets its gradient at 0:
+  `dL/dg = sum_heads sum_j q_j (c_j - c_mean)`, `c = r . dL/dsummary`, `c_mean` the
+  probability-weighted mean over attended rows (`attention_reverse.rs` `gate_gradient`). At
+  g = 0 the row adjoints are exactly 0, so tau and the earlier positions receive nothing until
+  g opens; for g > 0 `dL/dtau = sum_j a_j` and `dL/do_j = a_j`. (The first build gated the row
+  value, `g (o + tau)`: zero rows still took softmax mass, so it was not off at 0.)
 - **Gate training.** The wave's mean gate/type gradient takes one Adam step (Kingma & Ba
   2014, as the trace gates, `connected_trace_gates.rs`) at the tile step's rate, inside the
   tile's lease after its step (`connected_deep_wave.rs` `train`). A tile's gate is created at
   0 on its first deep step.
 - **Credit.** In pass 4 (reverse path order) each position runs in cursor order through tile
   k; `Tile::backward_deep` returns per-row adjoints a_j through the attention scores and
-  values. For a same-wave source s, `g a_j` is queued; after every position of depth k the
+  values. For a same-wave source s, `a_j` is queued (nothing while g = 0); after every position of depth k the
   queue is added to `adjoints[s].upstream` in production order (reading position ascending,
   then j ascending), so the sum is deterministic and lands before depth k-1 records its
   correction and runs its backward. Cached rows are detached (no credit).
@@ -1191,22 +1204,34 @@ type still train). Code: `connected_deep.rs` (gate, rolling cache, sources),
   owns a fresh empty cache (never the training cache); tile-major evaluation batches and
   single positions (`score_at`, generation) read and push it, so a position sees the same
   R rows (same positions, same distances) in training, in batches of any size and position
-  by position once warmed (contract test, losses equal bitwise). Position-major scoring
+  by position once warmed (contract test, losses equal bitwise). Warm-up: a replay observes
+  from `start - (R - 2)` instead of `start` (two before the first scored byte,
+  `Replay::observed_from`), so the first scored byte of every held-out, retention, read-free
+  and context-reach span sees R rows when the span has R earlier bytes (contract test);
+  warm-up positions are observed but not scored. Generation and samples observe the same
+  extra R - 2 prompt/context positions (at least position 1); `prompt_observations` still
+  counts only the last two. Position-major scoring
   under deep rows runs as a tile-major batch of one. Evaluation corrections (overlay writes,
   published records) do not include cross-position credit.
-- **Storage.** A tile with a gate is written as `HWCONN04`: the `HWCONN02` body, a flags
+- **Storage.** A tile with a gate is written as `HWCONN05`: the `HWCONN02` body, a flags
   word (1 traces, 2 deep rows), the traces if flagged, then width, gate, type, gate/type
   moments and step, inside the bundle hash and refused on any shape/range mismatch. Tiles
   without a gate keep `HWCONN02`/`HWCONN03` byte for byte (the depth-0 tile never gets one).
   A run without `deep_rows` sets `Store::refuse_deep`. FP32, outside any precision view.
+  `HWCONN04` (the first build's row-value gate, different meaning) is refused as an unknown
+  magic.
 
 Admission (`connected_deep_admit.rs`): `wave_order: tile`, `route_training: sweep`,
 `log_spans` and `rope`; refuses `context_rows`/`context_gate`; admitted with either memory
-kind and with `history: false`. The tile-order activation estimate adds R rows, their head
+kind and with `history: false`; refuses `connected.replay` and `restart.replay` (replays re-run
+old positions position-major, without their deep rows). Restart otherwise only rescales
+per-tile rates and never rewinds the cursor or anchors, so the cache stays consistent; nothing
+in the trainer rolls state back. The tile-order activation estimate adds R rows, their head
 probabilities and adjoints per frame, plus the cache. The rotation probe refuses deep-row
 checkpoints. Logs add `deep_rows`: `gate` per tile and `gate_mean`, `deep_to_shallow_rms`
-(mean deep-row RMS / mean window-row RMS over deep visits), `deep_mass` (attention mass on
-deep rows, averaged over heads and over all deep visits, i.e. over depths 1..18), and
+(mean content-row `o + tau` RMS / mean window-row RMS over deep visits), `deep_mass` (share
+of attention probability on deep rows, 0 while g = 0, averaged over heads and over all deep
+visits, i.e. over depths 1..18), and
 `loss_by_wave_quarter` (training loss by `t mod N` in four buckets); process-lifetime
 telemetry, never state.
 
@@ -1226,7 +1251,8 @@ The first half fits, the second half reports.
   the mean diagonal of `X^T X`, Cholesky).
 - Function: for each interior step j, the mean readout loss on the report half when tile j's
   output is replaced by its input (identity skip) or by the rotation+scale fitted from its
-  input to its output; later tiles see the unskipped pass's histories. Reported with the
+  input to its output; each later tile re-reads memory at the replaced state (frozen records
+  through the same read as the unskipped pass, or that tile's traces). Reported with the
   unskipped loss, per j and as means.
 - Depth curve: `depth_curve` lists, for j = 0..=19, the mean report-half readout loss
   (`shared.task`) of the state after j path tiles: frame j's input, and for j = 19 the final

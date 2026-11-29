@@ -6,17 +6,24 @@ use super::tile::Tile;
 use super::tile_gradients::{self as grad, TileGradients, K, O, Q, V};
 use anyhow::Result;
 
-/// Adjoint of `forward_rows`; `sinks` take the window rows' and the deep rows' adjoints.
+/// Where the deep rows' adjoints and the mass gate's gradient are added.
+pub(super) struct DeepSink<'a> {
+    pub rows: &'a mut [f32],
+    pub gate: &'a mut f64,
+}
+
+/// Adjoint of `forward_rows`; `sinks` take the window rows' adjoints and the deep rows'
+/// adjoints plus the mass gate's gradient.
 pub(super) fn backward(
     tile: &Tile,
     memory: &[f32],
     cache: &Cache,
     upstream: &[f32],
-    (mut prefix, mut deep): (Option<&mut [f32]>, Option<&mut [f32]>),
+    (mut prefix, mut deep): (Option<&mut [f32]>, Option<DeepSink<'_>>),
     mut gradients: Option<&mut TileGradients>,
 ) -> Result<Vec<f32>> {
-    if let Some(deep) = deep.as_deref() {
-        anyhow::ensure!(deep.len() == cache.deep.len(), "deep row adjoint shape");
+    if let Some(deep) = deep.as_ref() {
+        anyhow::ensure!(deep.rows.len() == cache.deep.len(), "deep row adjoint shape");
     }
     let (d, h) = (tile.geometry.width, tile.geometry.heads);
     let (k, scale) = (d / h, (d as f32).sqrt().recip());
@@ -38,7 +45,7 @@ pub(super) fn backward(
             cache,
             &attended_adjoint,
             head,
-            (prefix.as_deref_mut(), deep.as_deref_mut()),
+            (prefix.as_deref_mut(), deep.as_mut()),
             gradients.as_deref_mut(),
         )?;
         query_adjoint[head * k..(head + 1) * k].copy_from_slice(&query);
@@ -47,7 +54,8 @@ pub(super) fn backward(
         norm::finite(prefix)?;
     }
     if let Some(deep) = deep {
-        norm::finite(deep)?;
+        norm::finite(deep.rows)?;
+        anyhow::ensure!(deep.gate.is_finite(), "nonfinite deep gate gradient");
     }
     grad::outer(
         gradients,
@@ -73,13 +81,14 @@ fn head_backward(
     cache: &Cache,
     attended_adjoint: &[f32],
     head: usize,
-    (prefix, deep): (Option<&mut [f32]>, Option<&mut [f32]>),
+    (prefix, deep): (Option<&mut [f32]>, Option<&mut DeepSink<'_>>),
     gradients: Option<&mut TileGradients>,
 ) -> Result<Vec<f32>> {
     let d = tile.geometry.width;
     let shallow = memory.len() / d;
+    let open = cache.open_rows(d);
     let (length, k, scale) = (
-        shallow + cache.deep.len() / d,
+        shallow + open,
         d / tile.geometry.heads,
         (d as f32).sqrt().recip(),
     );
@@ -89,7 +98,7 @@ fn head_backward(
     let mut summary_adjoint = tile.transpose_rows(V, start, k, value_adjoint)?;
     norm::scale_in_place(&mut summary_adjoint, scale)?;
     let probabilities = &cache.probabilities[head * length..(head + 1) * length];
-    let rows = || memory.chunks_exact(d).chain(cache.deep.chunks_exact(d));
+    let rows = || memory.chunks_exact(d).chain(cache.deep.chunks_exact(d).take(open));
     let scores = score_adjoint(rows(), &summary_adjoint, probabilities)?;
     let mut score_vector_adjoint = vec![0.0; d];
     let rope = super::tuning::current().rope;
@@ -100,7 +109,7 @@ fn head_backward(
         }
     } else {
         weighted_sum(&mut score_vector_adjoint, memory, &scores[..shallow]);
-        weighted_sum(&mut score_vector_adjoint, &cache.deep, &scores[shallow..]);
+        weighted_sum(&mut score_vector_adjoint, &cache.deep[..open * d], &scores[shallow..]);
     }
     norm::finite(&score_vector_adjoint)?;
     let mut query = tile.project_rows(K, start, k, &score_vector_adjoint)?;
@@ -131,16 +140,35 @@ fn head_backward(
         );
     }
     if let Some(deep) = deep {
-        let (scores, probabilities) = (&scores[shallow..], &probabilities[shallow..]);
-        add_prefix(
-            deep,
-            (scores, probabilities),
-            key,
-            &summary_adjoint,
-            |pos| pos + 1,
-        );
+        *deep.gate += gate_gradient(cache, head, (rows(), probabilities), &summary_adjoint);
+        if open > 0 {
+            let (scores, probabilities) = (&scores[shallow..], &probabilities[shallow..]);
+            add_prefix(deep.rows, (scores, probabilities), key, &summary_adjoint, |pos| {
+                pos + 1
+            });
+        }
     }
     Ok(query)
+}
+
+/// `dL/dg` of one head: `sum_j q_j (c_j - c_mean)`, with `c = row . dL/dsummary`, `q_j =
+/// exp(s_j) / Z` and `c_mean` the probability-weighted mean over the attended rows; nonzero at
+/// g = 0, where the deep rows hold no probability.
+pub(super) fn gate_gradient<'a>(
+    cache: &Cache,
+    head: usize,
+    (attended, probabilities): (impl Iterator<Item = &'a [f32]>, &[f32]),
+    summary: &[f32],
+) -> f64 {
+    let mean: f64 = attended
+        .zip(probabilities)
+        .map(|(row, p)| f64::from(*p) * f64::from(dot(row, summary)))
+        .sum();
+    let rows = cache.deep.len() / summary.len();
+    let weights = &cache.deep_weights[head * rows..(head + 1) * rows];
+    let deep = cache.deep.chunks_exact(summary.len()).zip(weights);
+    deep.map(|(row, q)| f64::from(*q) * (f64::from(dot(row, summary)) - mean))
+        .sum()
 }
 
 pub(super) fn score_adjoint<'a>(

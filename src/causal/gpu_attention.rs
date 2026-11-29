@@ -100,5 +100,7 @@ pub(super) fn forward_with_cuda(
         attended,
         output,
         deep: Vec::new(),
+        gate: 0.0,
+        deep_weights: Vec::new(),
     })
 }

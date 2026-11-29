@@ -54,6 +54,7 @@ impl Cache {
             &a.attended,
             &a.output,
             &a.deep,
+            &a.deep_weights,
             &self.normalized.values,
             &f.gate,
             &f.preactivation,
@@ -125,6 +126,8 @@ impl Cache {
                 attended: Vec::new(),
                 output: Vec::new(),
                 deep: Vec::new(),
+                gate: 0.0,
+                deep_weights: Vec::new(),
             },
             normalized: rms(),
             ffn: ffn::Cache {

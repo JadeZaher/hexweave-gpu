@@ -204,7 +204,7 @@ fn run(
     tile: &Tile,
     batch_visits: bool,
     (windows, inputs, histories): (&[Window], &[Vec<f32>], &[Vec<f32>]),
-    deeps: Vec<Option<Vec<f32>>>,
+    deeps: Vec<Option<(Vec<f32>, f32)>>,
 ) -> Result<Vec<(Forward, Cache)>> {
     let jobs = windows.iter().zip(inputs).zip(histories).zip(deeps);
     let batched = tile.batched(batch_visits);
@@ -217,7 +217,7 @@ fn run(
             .map(|(((window, input), history), deep)| Visit {
                 input,
                 memory: &window.prefix.memory,
-                deep: deep.unwrap_or_default(),
+                deep: deep.unwrap_or((Vec::new(), 0.0)),
                 history,
             })
             .collect();

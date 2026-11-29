@@ -1,0 +1,50 @@
+{
+  "track_id": "honey-research-loop-20261129",
+  "title": "HONEY research loop: worktree-driven experiments toward better language",
+  "status": "in_progress",
+  "summary": "Autonomous experiment loop on hexweave-gpu: tile-order training, deep rows, trace memory, learned-walk routing with Lambert inversion and rotation, host/GPU batching, judged at a 98,304-anchor bench line with a language rubric.",
+  "goal": "Raise sampled-language quality (rubric language score and sentence-level scores) above the sweep and tile-order references at the bench line, under the bounded-memory rule.",
+  "loop_template": "plan-critique-build-review-measure-record",
+  "bench_line_anchors": 98304,
+  "baseline_branch": "honey/tile-order-20261129",
+  "partitions": {
+    "confidence": "declared",
+    "computed_at_commit": "64081a2",
+    "note": "Declared ownership by worktree, not a verified collision proof. routing and gpu-forward both change the tile-order wave files; merging them needs a manual merge and one test sweep on the merged tree.",
+    "items": [
+      {
+        "name": "main",
+        "worktree": "C:/Users/atooz/Programming/hexweave-gpu",
+        "branch": "honey/tile-order-20261129",
+        "owns": ["docs/HONEY-GROUPS.md", "conductor/**", "scripts/honey_*.py", "scripts/core_owner.py", "src/causal/connected_deep*.rs", "src/causal/connected_trace*.rs", "src/causal/connected_completion_rotation.rs", "src/causal/connected_rotation_math.rs", "work/**"]
+      },
+      {
+        "name": "routing",
+        "worktree": "C:/Users/atooz/Programming/hexweave-gpu-wt/routing",
+        "branch": "exp/routing",
+        "spec": "docs/HONEY-GROUPS.md 15.6, 15.7",
+        "owns": ["src/causal/connected_route.rs", "src/causal/routing.rs", "src/causal/geometry.rs", "src/causal/connected_sweep.rs", "new walk/inversion/turn files"],
+        "shares": ["src/causal/connected_tile_wave*.rs", "src/causal/connected_eval_tile.rs", "src/causal/connected_config.rs", "src/causal/connected_state.rs", "src/causal/connected_log.rs"]
+      },
+      {
+        "name": "gpu-forward",
+        "worktree": "C:/Users/atooz/Programming/hexweave-gpu-wt/gpu-forward",
+        "branch": "exp/gpu-forward",
+        "spec": "docs/HONEY-GROUPS.md 19 (H0, H1)",
+        "owns": ["src/causal/connected_phase_clock.rs", "src/causal/weights.rs", "src/causal/connected_simd.rs", "src/causal/tile_gradients.rs", "new batch files"],
+        "shares": ["src/causal/tile.rs", "src/causal/tile_reverse.rs", "src/causal/connected_tile_wave*.rs", "src/causal/connected_eval_tile.rs", "src/causal/connected_lane_apply.rs"]
+      }
+    ]
+  },
+  "criteria": [
+    "every arm reaches 98,304 anchors with full evaluations and a rubric row",
+    "every experiment ends with a ledger row before merge or parking",
+    "best arm's language score above the references by more than the seed band"
+  ],
+  "linked_runs": [
+    "honey-s1-sweep-fp32-s7-2h-20261128",
+    "honey-t1-tile-n32-fp32-s7-2h-20261129"
+  ],
+  "created_at": "2026-11-29T17:30:00Z",
+  "updated_at": "2026-11-29T17:30:00Z"
+}
