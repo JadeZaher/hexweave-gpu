@@ -55,7 +55,7 @@ pub(super) fn apply(
     options: &Options,
     mode: Mode,
 ) -> Result<UpdateMetrics> {
-    gradients.validate(tile.geometry, tile.id)?;
+    gradients.validate(tile.geometry, tile.topology, tile.id)?;
     ensure!(
         tile.weights
             .as_ref()
@@ -109,11 +109,7 @@ pub(super) fn apply(
     if tile.weights.is_some() {
         let view: usize = tile.matrices.iter().map(|matrix| matrix.len()).sum();
         let _view = super::live_bytes::hold(view * std::mem::size_of::<f32>());
-        super::connected_precision::attach_tile(
-            tile,
-            latents,
-            options.precision.forward_view(),
-        )?;
+        super::connected_precision::attach_tile(tile, latents, options.precision.forward_view())?;
     }
     Ok(metrics)
 }

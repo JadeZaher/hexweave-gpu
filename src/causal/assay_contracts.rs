@@ -3,8 +3,9 @@ use super::assay_state::MANIFEST_SHA;
 use super::assay_update::{self, Rule};
 use super::checkpoint_state::StateRecord;
 use super::execution::TrainingSource;
-use super::geometry::Geometry;
+use super::geometry::{Geometry, TILES};
 use super::state::State;
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 fn source() -> Result<Source> {
@@ -20,14 +21,14 @@ fn adjacent_sampling_endpoints_atomicity_and_route_independence() -> Result<()> 
     let mut shared = super::shared::Shared::new(Geometry::fixture(), 7)?;
     let before = shared.packed().to_vec();
     let zeros = vec![0.0; shared.embedding.len()];
-    let result = assay_update::apply(&mut shared, &zeros, Rule::Magnitude, 7, 0)?;
+    let result = assay_update::apply(&mut shared, TILES, &zeros, Rule::Magnitude, 7, 0)?;
     assert_eq!(result.attempts, 0);
     assert_eq!(shared.packed(), before);
     let ones = vec![1.0; shared.embedding.len()];
     let expected = (0..shared.embedding.len())
         .filter(|&i| shared.embedding.value(i).unwrap() > -1)
         .count();
-    let result = assay_update::apply(&mut shared, &ones, Rule::Magnitude, 7, 0)?;
+    let result = assay_update::apply(&mut shared, TILES, &ones, Rule::Magnitude, 7, 0)?;
     assert_eq!(result.attempts, ones.len() as u64);
     assert_eq!(result.transitions, expected as u64);
     assert_eq!(result.attempts, result.transitions + result.clamped);
@@ -36,16 +37,16 @@ fn adjacent_sampling_endpoints_atomicity_and_route_independence() -> Result<()> 
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let mut values = ones.clone();
         *values.last_mut().unwrap() = bad;
-        assert!(assay_update::apply(&mut shared, &values, Rule::Magnitude, 7, 0).is_err());
+        assert!(assay_update::apply(&mut shared, TILES, &values, Rule::Magnitude, 7, 0).is_err());
         assert_eq!(shared.packed(), before);
         assert_eq!(shared.version, 1);
     }
-    assert!(assay_update::apply(&mut shared, &ones[..1], Rule::Magnitude, 7, 0).is_err());
+    assert!(assay_update::apply(&mut shared, TILES, &ones[..1], Rule::Magnitude, 7, 0).is_err());
     assert_ne!(assay_update::base(7, 0), assay_update::base(7, 1));
     assert_ne!(assay_update::base(7, 0), assay_update::base(17, 0));
     let mut tiny = zeros;
     tiny[..8].fill(2.0_f32.powi(-24));
-    let result = assay_update::apply(&mut shared, &tiny, Rule::Magnitude, 7, 0)?;
+    let result = assay_update::apply(&mut shared, TILES, &tiny, Rule::Magnitude, 7, 0)?;
     assert_eq!(
         (result.attempts, result.clamped, result.transitions),
         (0, 0, 0)
@@ -116,7 +117,8 @@ fn fractional_sampling_vectors() -> Result<()> {
         )?;
         let mut gradient = vec![0.0; shared.embedding.len()];
         gradient[..8].copy_from_slice(&gradients);
-        let result = assay_update::apply(&mut shared, &gradient, Rule::Magnitude, seed, anchor)?;
+        let result =
+            assay_update::apply(&mut shared, TILES, &gradient, Rule::Magnitude, seed, anchor)?;
         before[..2].copy_from_slice(&packed);
         assert_eq!(shared.packed(), before);
         assert_eq!(shared.version, 10);
@@ -150,7 +152,7 @@ fn source_order_and_v3_state_acceptance_stay_separate() -> Result<()> {
             n % 5 == 4
         );
     }
-    let plain = State::with_cursor(Geometry::fixture(), 7, cursor(0)?)?;
+    let plain = State::with_cursor(Geometry::fixture(), Topology::built(), 7, cursor(0)?)?;
     let mut value = serde_json::to_value(StateRecord::capture(&plain)?)?;
     assert!(value.get("assay").is_none());
     value["assay"] = serde_json::Value::Null;

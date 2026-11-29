@@ -1,7 +1,6 @@
 //! Interval telemetry of trace memory (pre-clip read norm, gates, trace RMS); process-lifetime,
 //! never state. See CONNECTED.md §Trace memory.
 
-use super::super::geometry::TILES;
 use super::{rms, Traces, COUNT};
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -15,7 +14,7 @@ struct Interval {
     reads: u64,
     history_sum: f64,
     histories: u64,
-    tiles: [Option<Latest>; TILES],
+    tiles: Vec<Option<Latest>>,
 }
 
 static INTERVAL: Mutex<Interval> = Mutex::new(Interval {
@@ -23,7 +22,7 @@ static INTERVAL: Mutex<Interval> = Mutex::new(Interval {
     reads: 0,
     history_sum: 0.0,
     histories: 0,
-    tiles: [None; TILES],
+    tiles: Vec::new(),
 });
 
 /// Adds one read's pre-clip `||sum_k g_k T_k q||`.
@@ -56,6 +55,9 @@ pub(in crate::causal) fn history_report() -> Option<f64> {
 pub(in crate::causal) fn observe_tile(tile: usize, traces: &Traces) {
     let values = std::array::from_fn(|k| rms(&traces.matrices[k]));
     if let Ok(mut interval) = INTERVAL.lock() {
+        if interval.tiles.len() <= tile {
+            interval.tiles.resize(tile + 1, None);
+        }
         interval.tiles[tile] = Some((traces.gates, values));
     }
 }

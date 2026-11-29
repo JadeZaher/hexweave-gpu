@@ -1,7 +1,6 @@
 //! Batch boundaries, rate schedules and deterministic exploration; see AGENTS.md §Core v2.
 
 use super::core_config::Config;
-use super::geometry::TILES;
 use super::tuning::{self, Knobs};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -80,10 +79,10 @@ pub(super) fn crossed(before: u64, after: u64, interval: u64) -> bool {
     before / interval != after / interval
 }
 
-pub(super) fn tile_steps() -> [u64; TILES] {
-    let mut counts = [0; TILES];
+pub(super) fn tile_steps(tiles: usize) -> Vec<u64> {
+    let mut counts = vec![0; tiles];
     for ((id, _), steps) in tuning::steps() {
-        if id < TILES {
+        if id < tiles {
             counts[id] = counts[id].max(steps);
         }
     }
@@ -95,7 +94,7 @@ pub(super) fn explore(
     anchor: u64,
     depth: usize,
     neighbors: &[usize],
-    counts: &[u64; TILES],
+    counts: &[u64],
 ) -> Option<usize> {
     let draw = (tuning::hash(knobs.seed, &[anchor, depth as u64]) >> 11) as f64
         * (1.0 / ((1u64 << 53) as f64));

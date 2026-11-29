@@ -16,6 +16,7 @@ use super::super::geometry::{Geometry, TILES};
 use super::super::store_api::TileStore;
 use super::super::tuning::{self, Knobs};
 use super::*;
+use crate::causal::geometry::Topology;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -120,10 +121,17 @@ fn text_corpus(root: &Path) -> Result<Corpus> {
 
 /// A fresh state and capped store under `options`, trained for `waves` tile-order waves.
 fn arm(root: &Path, corpus: &Corpus, options: Options, waves: usize) -> Result<(State, Store)> {
-    let mut state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
+    let mut state = State::new(
+        Geometry::fixture(),
+        Topology::built(),
+        7,
+        corpus.cursor(0)?,
+        &options,
+    )?;
     let mut store = Store::new_precision(
         &root.join("tiles"),
         Geometry::fixture(),
+        Topology::built(),
         7,
         2,
         options.precision,
@@ -212,12 +220,17 @@ fn trace_memory_resumes_exactly_and_record_checkpoints_still_load() -> Result<()
         checkpoint::save(&run, &mut first_store, "identity", 8, &first.payloads()?)?;
         drop((first, first_store));
         // A records-mode run refuses a trace bundle (and loads a record bundle).
-        let mut refusing = checkpoint::resume(&run, Geometry::fixture(), "identity", 2)?.unwrap();
+        let mut refusing =
+            checkpoint::resume(&run, Geometry::fixture(), Topology::built(), "identity", 2)?
+                .unwrap();
         refusing.store.refuse_traces = true;
         assert_eq!(refusing.store.read(0, |_| Ok(())).is_err(), !records);
         drop(refusing);
-        let loaded = checkpoint::resume(&run, Geometry::fixture(), "identity", 2)?.unwrap();
-        let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+        let loaded =
+            checkpoint::resume(&run, Geometry::fixture(), Topology::built(), "identity", 2)?
+                .unwrap();
+        let mut resumed =
+            State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
         let mut store = loaded.store;
         store.set_paging(2, 0)?;
         train(&mut resumed, &mut store, &corpus, 1)?;

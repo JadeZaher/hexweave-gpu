@@ -1,6 +1,5 @@
 //! Eligibility-filtered, similarity-weighted shared-memory reads; see CONNECTED.md §Shared signal.
 
-use super::super::geometry::TILES;
 use super::super::norm;
 use super::{cosine, length, Kind, Memory, Record, MEMORY_AGE};
 use anyhow::{ensure, Result};
@@ -21,7 +20,7 @@ impl Memory {
         input: &[f32],
         tile_id: usize,
         epoch: u64,
-        revisions: &[u64; TILES],
+        revisions: &[u64],
         shared_revision: u64,
     ) -> Result<Vec<f32>> {
         Ok(self
@@ -35,7 +34,7 @@ impl Memory {
         input: &[f32],
         tile_id: usize,
         epoch: u64,
-        revisions: &[u64; TILES],
+        revisions: &[u64],
         published_before: u64,
     ) -> Result<Vec<f32>> {
         let cutoff = Some(published_before);
@@ -58,7 +57,7 @@ impl Memory {
         input: &[f32],
         tile_id: usize,
         epoch: u64,
-        revisions: &[u64; TILES],
+        revisions: &[u64],
         shared_revision: u64,
         lane: Option<usize>,
     ) -> Result<Retrieval> {
@@ -79,13 +78,13 @@ impl Memory {
         input: &[f32],
         tile_id: usize,
         epoch: u64,
-        revisions: &[u64; TILES],
+        revisions: &[u64],
         shared_revision: u64,
         lane: Option<usize>,
         published_before: Option<u64>,
     ) -> Result<Retrieval> {
         norm::vector(input, self.geometry.width)?;
-        ensure!(tile_id < TILES, "invalid memory reader tile");
+        ensure!(tile_id < revisions.len(), "invalid memory reader tile");
         let mut result = vec![0.0f64; self.geometry.width];
         let mut mass = 0.0;
         let (mut records, mut cross_lane_records, mut lag_sum, mut lag_max) = (0, 0, 0, 0);
@@ -142,7 +141,7 @@ impl Memory {
 pub(in super::super) fn eligible(
     record: &Record,
     epoch: u64,
-    revisions: &[u64; TILES],
+    revisions: &[u64],
     shared: u64,
     lag: u64,
 ) -> bool {

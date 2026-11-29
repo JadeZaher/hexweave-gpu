@@ -1,22 +1,19 @@
-use crate::topology::Mesh;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
 
 #[path = "geometry_turn.rs"]
 mod turn;
-pub(super) use turn::{turn, unturn, wedge, WEDGES};
+pub(super) use turn::WEDGES;
+#[path = "geometry_topology.rs"]
+mod topology;
+pub(super) use topology::{tiles_of, Topology, MAX_RADIUS};
+#[cfg(test)]
+#[path = "geometry_suite.rs"]
+mod suite;
+#[cfg(test)]
+pub(super) use suite::{mesh, turn, unturn, START_TILE, TILES};
 
 pub(super) const VOCAB: usize = 256;
-/// Hex radius of the tile mesh: 1 (7 tiles) by default, 2 (19 tiles) with `tiles19`.
-#[cfg(not(feature = "tiles19"))]
-pub(super) const RADIUS: usize = 1;
-#[cfg(feature = "tiles19")]
-pub(super) const RADIUS: usize = 2;
-/// Tiles in a radius-`RADIUS` hex; the id layout is in CONNECTED.md §Tile count.
-pub(super) const TILES: usize = 3 * RADIUS * (RADIUS + 1) + 1;
-/// The centre tile `(q, r) = (0, 0)`: the middle id of the point-symmetric q-then-r order.
-pub(super) const START_TILE: usize = TILES / 2;
 /// Smallest width run so far (the fixture); heads, rope and the trace rows were never exercised below it.
 pub(super) const MIN_WIDTH: usize = 16;
 /// Widest admissible tile: `width x width` stays inside the matrix bound.
@@ -27,26 +24,10 @@ pub(super) const MAX_CONTEXT: usize = 1024;
 pub(super) const MAX_MATRIX_ENTRIES: usize = 1_048_576;
 pub(super) const VISITS: usize = 4;
 pub(super) const MATRIX_COUNT: usize = 11;
+
+/// Most route actions any tile has: six neighbours plus halt (the centre, at every radius).
+pub(super) const MAX_ROUTES: usize = 7;
 pub(super) const EVIDENCE_RULE: &str = "threshold-one-canonical-zero-v1";
-
-/// The fixed routing mesh in stable q-then-r axial order, built once per process.
-pub(super) fn mesh() -> &'static Mesh {
-    static MESH: OnceLock<Mesh> = OnceLock::new();
-    MESH.get_or_init(|| Mesh::new(RADIUS).expect("compile-time hex radius is valid"))
-}
-
-/// Tile counts some build of this binary has: the default 7 and the `tiles19` 19.
-pub(super) const BUILT_TILE_COUNTS: [usize; 2] = [7, 19];
-
-/// Describes `found` tiles against this build and names the build that has them; None if equal.
-pub(super) fn tile_mismatch(found: usize) -> Option<String> {
-    let build = match found {
-        19 => "build with `cargo build --release --features tiles19`",
-        7 => "use the default build (`cargo build --release`, no tiles19 feature)",
-        _ => "only 7- and 19-tile builds exist",
-    };
-    (found != TILES).then(|| format!("{found} tiles but this binary is built for {TILES}; {build}"))
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,11 +76,10 @@ impl Geometry {
         }
     }
 
-    /// Admissible shape: dial rules (`check_dials`) and every tile matrix within the ternary bound.
+    /// Admissible shape: dial rules (`check_dials`) and every tile matrix within the ternary bound
+    /// at the largest route count any radius has (the centre's six neighbours plus halt).
     pub fn validate(self) -> Result<()> {
-        for id in 0..TILES {
-            self.shapes(id)?;
-        }
+        self.shapes_with(MAX_ROUTES)?;
         Ok(())
     }
 
@@ -151,15 +131,15 @@ impl Geometry {
         3 * self.width + 2
     }
 
-    /// Legal route actions of tile `id`: one per mesh neighbour plus halt.
-    pub fn routes(self, id: usize) -> Result<usize> {
-        ensure!(id < TILES, "invalid causal tile ID");
-        Ok(mesh().neighbors(id)?.len() + 1)
+    /// Matrix shapes of tile `id` of `topology`.
+    pub fn shapes(self, topology: &Topology, id: usize) -> Result<[(usize, usize); MATRIX_COUNT]> {
+        self.shapes_with(topology.routes(id)?)
     }
 
-    pub fn shapes(self, id: usize) -> Result<[(usize, usize); MATRIX_COUNT]> {
+    /// Matrix shapes of a tile with `r` route actions.
+    fn shapes_with(self, r: usize) -> Result<[(usize, usize); MATRIX_COUNT]> {
         self.check_dials()?;
-        let (d, m, r) = (self.width, self.ffn, self.routes(id)?);
+        let (d, m) = (self.width, self.ffn);
         let shapes = [
             (d, d),
             (d, d),
@@ -182,12 +162,12 @@ impl Geometry {
         Ok(shapes)
     }
 
-    pub fn tile_coefficients(self, id: usize) -> Result<usize> {
+    pub fn tile_coefficients(self, topology: &Topology, id: usize) -> Result<usize> {
         self.validate()?;
-        Ok(self.shapes(id)?.iter().map(|(r, c)| r * c).sum())
+        Ok(self.shapes(topology, id)?.iter().map(|(r, c)| r * c).sum())
     }
 
-    pub fn ledger(self, length: usize) -> Result<Ledger> {
+    pub fn ledger(self, topology: &Topology, length: usize) -> Result<Ledger> {
         self.validate()?;
         ensure!(
             (1..=self.context).contains(&length),
@@ -199,13 +179,13 @@ impl Geometry {
             self.ffn,
             self.heads,
             length,
-            self.routes(START_TILE)?,
+            topology.routes(topology.start())?,
         );
         let shared = VOCAB * d + d * self.features();
-        let tile = self.tile_coefficients(START_TILE)?;
+        let tile = self.tile_coefficients(topology, topology.start())?;
         let mut total = shared;
-        for id in 0..TILES {
-            total += self.tile_coefficients(id)?;
+        for id in 0..topology.tiles() {
+            total += self.tile_coefficients(topology, id)?;
         }
         let prefix = 4 * l * d + 5 * l;
         let scratch = 4 * (2 * h * d + 2 * h * l + 9 * m + 64 * d + 8 * r + 4);
@@ -259,17 +239,26 @@ impl Geometry {
 
 #[cfg(test)]
 mod tests {
-    use super::{mesh, Geometry, RADIUS, START_TILE, TILES};
+    use super::{Geometry, Topology};
 
+    /// Every admitted radius: (radius, tiles, centre id).
     #[test]
     fn hex_mesh_is_symmetric_connected_and_centred() -> anyhow::Result<()> {
-        let mesh = mesh();
-        assert_eq!(mesh.len(), TILES);
-        let centre = mesh.coordinates()[START_TILE];
+        for (radius, tiles, centre) in [(1, 7, 3), (2, 19, 9), (3, 37, 18)] {
+            let topology = Topology::of(radius)?;
+            assert_eq!((topology.tiles(), topology.start()), (tiles, centre));
+            check_mesh(topology)?;
+        }
+        Ok(())
+    }
+
+    fn check_mesh(topology: &Topology) -> anyhow::Result<()> {
+        let (mesh, radius) = (topology.mesh(), topology.radius() as i32);
+        let centre = mesh.coordinates()[topology.start()];
         assert_eq!((centre.q, centre.r), (0, 0));
-        let mut reached = [false; TILES];
-        let mut frontier = vec![START_TILE];
-        reached[START_TILE] = true;
+        let mut reached = vec![false; mesh.len()];
+        let mut frontier = vec![topology.start()];
+        reached[topology.start()] = true;
         while let Some(id) = frontier.pop() {
             for next in mesh.neighbors(id)? {
                 assert!(
@@ -285,19 +274,16 @@ mod tests {
         for (id, point) in mesh.coordinates().iter().enumerate() {
             // Interior tiles have six neighbours; outer-ring corners three, edges four.
             let ring = [point.q, point.r, -point.q - point.r].map(i32::abs);
-            let corner = ring.iter().filter(|&&value| value == RADIUS as i32).count() == 2;
+            let corner = ring.iter().filter(|&&value| value == radius).count() == 2;
             let expected = match ring.into_iter().max() {
-                Some(distance) if distance < RADIUS as i32 => 6,
+                Some(distance) if distance < radius => 6,
                 _ if corner => 3,
                 _ => 4,
             };
             assert_eq!(mesh.neighbors(id)?.len(), expected, "tile {id}");
-            assert_eq!(Geometry::candidate().routes(id)?, expected + 1);
-        }
-        if cfg!(feature = "tiles19") {
-            assert_eq!((TILES, START_TILE), (19, 9));
-        } else {
-            assert_eq!((TILES, START_TILE), (7, 3));
+            assert_eq!(topology.routes(id)?, expected + 1);
+            let shapes = Geometry::candidate().shapes(topology, id)?;
+            assert_eq!(shapes[8].0, expected + 1);
         }
         Ok(())
     }

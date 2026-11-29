@@ -18,6 +18,7 @@ use super::super::tile_gradients::TileGradients;
 use super::super::tuning::{self, Knobs};
 use super::rules::config;
 use super::*;
+use crate::causal::geometry::Topology;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -32,9 +33,16 @@ fn options(shared: Value, batch: u32) -> Result<Options> {
 
 fn arm(root: &Path, corpus: &Corpus, options: Options) -> Result<(State, Store)> {
     let geometry = Geometry::fixture();
-    let state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+    let state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
     let tiles = root.join("connected-tiles");
-    let mut store = Store::new_precision(&tiles, geometry, 7, options.workers, options.precision)?;
+    let mut store = Store::new_precision(
+        &tiles,
+        geometry,
+        Topology::built(),
+        7,
+        options.workers,
+        options.precision,
+    )?;
     store.set_paging(options.resident(), 0)?;
     Ok((state, store))
 }
@@ -90,7 +98,8 @@ fn shared_waves_resume_exactly_refuse_other_settings_and_report_monitors() -> Re
     let sections = straight.sections.as_ref().expect("sections");
     assert_eq!(sections.queue.waves, 3);
     // Exactly the written sections left their seeded masters.
-    let seeded = super::fresh(Geometry::fixture(), 7, &options)?.expect("sections");
+    let seeded =
+        super::fresh(Geometry::fixture(), Topology::built(), 7, &options)?.expect("sections");
     let pairs = sections.sections.iter().zip(&seeded.sections);
     for ((section, start), slot) in pairs.zip(&sections.queue.slots) {
         assert_eq!(section.latents != start.latents, slot.writes > 0);
@@ -111,10 +120,11 @@ fn shared_waves_resume_exactly_refuse_other_settings_and_report_monitors() -> Re
     train(&mut first, &mut first_store, &corpus, 8)?;
     checkpoint::save(&run, &mut first_store, &mine, 8, &first.payloads()?)?;
     drop((first, first_store));
-    let refused = checkpoint::resume(&run, Geometry::fixture(), &other, 2);
+    let refused = checkpoint::resume(&run, Geometry::fixture(), Topology::built(), &other, 2);
     assert!(refused.is_err_and(|error| error.to_string().contains("foreign")));
-    let loaded = checkpoint::resume(&run, Geometry::fixture(), &mine, 2)?.expect("checkpoint");
-    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let loaded = checkpoint::resume(&run, Geometry::fixture(), Topology::built(), &mine, 2)?
+        .expect("checkpoint");
+    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     let mut store = loaded.store;
     store.set_paging(2, 0)?;
     train(&mut resumed, &mut store, &corpus, 4)?;
@@ -237,7 +247,7 @@ fn teaching_pulls_at_the_tiles_own_adjoint_scale() -> Result<()> {
         .zip(&read.value)
         .map(|(y, s)| y - s)
         .collect();
-    let mut raw = TileGradients::zeros(state.geometry, frame.tile)?;
+    let mut raw = TileGradients::zeros(state.geometry, Topology::built(), frame.tile)?;
     store.read(frame.tile, |tile| {
         let (memory, sink) = (&prefix.memory, Some(&mut raw));
         tile.backward(&frame.input, memory, &frame.history, &gap, None, sink, None)

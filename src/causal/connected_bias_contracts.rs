@@ -16,6 +16,7 @@ use super::geometry::{Geometry, TILES, VOCAB};
 use super::storage_paths::digest;
 use super::tile_gradients::ROUTER;
 use super::tuning::{self, Knobs, Latent, Latents};
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::f64::consts::FRAC_1_SQRT_2;
@@ -52,7 +53,7 @@ fn fresh_state_trains_from_the_corpus_prior_round_trips_and_enters_the_common_ha
     let train: Vec<u8> = b"abacabad".iter().cycle().take(512).copied().collect();
     let corpus = corpus(&out.join("corpus"), &train)?;
     // The production seam: a normalized corpus log-unigram, its entropy the route baseline.
-    let mut state = fresh_state(geometry, 7, &corpus, &options)?;
+    let mut state = fresh_state(geometry, Topology::built(), 7, &corpus, &options)?;
     let prior = readout_prior(corpus.byte_counts());
     assert!((prior.iter().map(|p| f64::from(*p).exp()).sum::<f64>() - 1.0).abs() < 1e-5);
     assert_eq!(state.shared.bias.as_ref(), Some(&prior));
@@ -63,7 +64,13 @@ fn fresh_state_trains_from_the_corpus_prior_round_trips_and_enters_the_common_ha
     assert!((f64::from(state.baseline) - entropy).abs() < 1e-5 && entropy < 3.0);
     assert!(state.anchors == 0 && state.bias_latent.is_none());
     state.validate()?;
-    let mut store = Store::new(&out.join("connected-tiles"), geometry, 7, 2)?;
+    let mut store = Store::new(
+        &out.join("connected-tiles"),
+        geometry,
+        Topology::built(),
+        7,
+        2,
+    )?;
     connected_step::step(&mut state, &mut store, &corpus, options, 0.003, false)?;
     // One Adam step from the prior (a zero-started master would sit nats away); target 'a' rises.
     let master = state.bias_latent.clone().context("no bias master")?.weights;
@@ -73,8 +80,8 @@ fn fresh_state_trains_from_the_corpus_prior_round_trips_and_enters_the_common_ha
     let counters = &state.counters;
     assert!(counters.visit_rms_sum > 0.0 && counters.visit_rms_max >= counters.visit_rms_sum);
     // Once training has begun, by the anchor clock or the bias master, a prior is refused.
-    let mut clocked = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
-    let mut mastered = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+    let mut clocked = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
+    let mut mastered = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
     clocked.anchors = 1;
     mastered.bias_latent = state.bias_latent.clone();
     for started in [&mut state, &mut clocked, &mut mastered] {
@@ -84,8 +91,9 @@ fn fresh_state_trains_from_the_corpus_prior_round_trips_and_enters_the_common_ha
     let payloads = state.payloads()?;
     checkpoint::save(&out, &mut store, "identity", state.anchors, &payloads)?;
     drop(store);
-    let loaded = checkpoint::resume(&out, geometry, "identity", 2)?.context("no checkpoint")?;
-    let mut restored = State::restore(&loaded.payloads, geometry, 7)?;
+    let loaded = checkpoint::resume(&out, geometry, Topology::built(), "identity", 2)?
+        .context("no checkpoint")?;
+    let mut restored = State::restore(&loaded.payloads, geometry, Topology::built(), 7)?;
     assert_eq!(restored.shared.bias, Some(bias));
     assert_eq!(restored.bias_latent, state.bias_latent);
     let before = digest(&restored.payloads()?["connected.json"]);
@@ -122,8 +130,8 @@ struct Arm {
 /// Eight anchors at `base`, then anchor 8 alone at `measured`, in its own store.
 fn arm(out: &Path, corpus: &Corpus, base: Options, name: &str, measured: Options) -> Result<Arm> {
     let geometry = Geometry::fixture();
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &base)?;
-    let mut store = Store::new(&out.join(name), geometry, 7, 2)?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &base)?;
+    let mut store = Store::new(&out.join(name), geometry, Topology::built(), 7, 2)?;
     for _ in 0..8 {
         connected_step::step(&mut state, &mut store, corpus, base, 0.003, false)?;
     }

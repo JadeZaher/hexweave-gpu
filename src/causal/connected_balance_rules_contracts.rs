@@ -3,6 +3,7 @@
 use super::super::connected_signal::Kind;
 use super::super::geometry::START_TILE;
 use super::*;
+use crate::causal::geometry::TILES;
 use serde_json::json;
 
 #[test]
@@ -57,7 +58,7 @@ fn balance_multiplier_and_bonus_hit_their_clamps_and_stay_neutral_where_defined(
             samples,
             ..Estimate::default()
         };
-        estimate.share = [shares[1]; TILES];
+        estimate.share = vec![shares[1]; TILES];
         estimate.share[outer] = shares[0];
         estimate.share[START_TILE] = 1.0;
         estimate

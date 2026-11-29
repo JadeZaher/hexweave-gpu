@@ -4,13 +4,15 @@
 
 use super::connected_config::Options;
 use super::connected_state::State;
-use super::geometry::{wedge, START_TILE, TILES, VOCAB, WEDGES};
+use super::geometry::{Topology, VOCAB, WEDGES};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
 #[path = "connected_walk_admit.rs"]
 mod admit;
-pub(super) use admit::{is_default_horizon, is_default_kappa, is_off, is_zero, validate};
+pub(super) use admit::{
+    is_default_horizon, is_default_kappa, is_off, is_zero, validate, validate_tiles,
+};
 
 #[path = "connected_walk_route.rs"]
 mod route;
@@ -73,10 +75,10 @@ pub(super) fn dwell(kappa: f64) -> f64 {
     crossing(kappa, 0.5)
 }
 
-/// Smallest s(u) walks of `visits` tiles can reach: a tile on every walk has u =
-/// (TILES-1)/(V-1), and s decreases past fair share.
-pub(super) fn min_factor(visits: u32, kappa: f64) -> f64 {
-    factor((TILES - 1) as f64 / f64::from(visits.max(2) - 1), kappa)
+/// Smallest s(u) walks of `visits` of `tiles` tiles can reach: a tile on every walk has u =
+/// (tiles-1)/(V-1), and s decreases past fair share.
+pub(super) fn min_factor(visits: u32, kappa: f64, tiles: usize) -> f64 {
+    factor((tiles - 1) as f64 / f64::from(visits.max(2) - 1), kappa)
 }
 
 /// Training-side walk state in `connected.json`: traffic charges per tile and wedge, the turn,
@@ -102,16 +104,17 @@ pub(super) struct Charges {
 
 /// Fresh charges exactly when `options` walk: every tile at fair share (u = 1; the centre, on
 /// every walk, at 1) and every wedge at 1/6, so the first waves do not invert.
-pub(super) fn fresh(options: &Options) -> Option<Charges> {
-    let fair = f64::from(options.walk_visits.max(2) - 1) / (TILES - 1) as f64;
+pub(super) fn fresh(options: &Options, topology: &Topology) -> Option<Charges> {
+    let tiles = topology.tiles();
+    let fair = f64::from(options.walk_visits.max(2) - 1) / (tiles - 1) as f64;
     options.walks().then(|| Charges {
-        tiles: (0..TILES)
-            .map(|tile| if tile == START_TILE { 1.0 } else { fair })
+        tiles: (0..tiles)
+            .map(|tile| if tile == topology.start() { 1.0 } else { fair })
             .collect(),
         wedges: vec![1.0 / WEDGES as f64; WEDGES],
         turn: 0,
         waves: 0,
-        last: vec![0; TILES],
+        last: vec![0; tiles],
         baseline: (VOCAB as f64).ln(),
         window: Window::default(),
     })
@@ -130,9 +133,9 @@ pub(super) fn validate_state(state: &State) -> Result<()> {
                 .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
         };
         ensure!(
-            charges.tiles.len() == TILES
+            charges.tiles.len() == state.topology.tiles()
                 && charges.wedges.len() == WEDGES
-                && charges.last.len() == TILES
+                && charges.last.len() == state.topology.tiles()
                 && charges.turn < WEDGES
                 && unit(&charges.tiles)
                 && unit(&charges.wedges)
@@ -154,27 +157,37 @@ impl Options {
 
 /// What one block's decisions see, frozen at its start: walk length, per-tile Lambert factors
 /// (None without inversion) and the turn k.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Steering {
+    /// The run's mesh and its turn tables.
+    pub topology: &'static Topology,
     pub visits: usize,
-    pub factors: Option<[f32; TILES]>,
+    pub factors: Option<Vec<f32>>,
     pub turn: usize,
 }
 
 impl Steering {
     /// Steering from `charges` under `options`; None unless walking.
-    pub fn of(options: &Options, charges: Option<&Charges>) -> Option<Self> {
+    pub fn of(
+        options: &Options,
+        charges: Option<&Charges>,
+        topology: &'static Topology,
+    ) -> Option<Self> {
         let charges = charges.filter(|_| options.walks())?;
         let visits = options.walk_visits as usize;
-        let fair = (visits - 1) as f64 / (TILES - 1) as f64;
+        let tiles = topology.tiles();
+        let fair = (visits - 1) as f64 / (tiles - 1) as f64;
         let factors = options.route_inversion.then(|| {
-            std::array::from_fn(|tile| match tile {
-                START_TILE => 1.0,
-                _ => factor(charges.tiles[tile] / fair, options.route_kappa) as f32,
-            })
+            (0..tiles)
+                .map(|tile| match tile {
+                    start if start == topology.start() => 1.0,
+                    _ => factor(charges.tiles[tile] / fair, options.route_kappa) as f32,
+                })
+                .collect()
         });
         let turn = if options.route_turn { charges.turn } else { 0 };
         Some(Self {
+            topology,
             visits,
             factors,
             turn,
@@ -215,7 +228,7 @@ pub(super) fn log_routes(keys: impl Iterator<Item = u64>, tiles: &[usize]) {
 /// 1/tau, from fair share) and the wave's mean `loss` into the route baseline, advance the turn
 /// when the receiving wedge's charge passes the dwell level, and record telemetry.
 pub(super) fn settle(state: &mut State, route: &WaveRoute, loss: f64) -> Result<()> {
-    let options = state.options;
+    let (options, topology) = (state.options, state.topology);
     let charges = state
         .walk
         .as_mut()
@@ -226,7 +239,7 @@ pub(super) fn settle(state: &mut State, route: &WaveRoute, loss: f64) -> Result<
     let mut counts = [0usize; WEDGES];
     let mut receiving: Option<(usize, usize)> = None;
     for &tile in &route.tiles {
-        if let Some(group) = wedge(tile) {
+        if let Some(group) = topology.wedge(tile) {
             counts[group] += 1;
             // Most tiles wins; ties keep the wedge reached first.
             if receiving.is_none_or(|(_, best)| counts[group] > best) {
@@ -234,7 +247,7 @@ pub(super) fn settle(state: &mut State, route: &WaveRoute, loss: f64) -> Result<
             }
         }
     }
-    for tile in 0..TILES {
+    for tile in 0..topology.tiles() {
         let visited = route.tiles.contains(&tile);
         charges.tiles[tile] += weight * (f64::from(u8::from(visited)) - charges.tiles[tile]);
         if visited {
@@ -254,7 +267,7 @@ pub(super) fn settle(state: &mut State, route: &WaveRoute, loss: f64) -> Result<
     if turned {
         charges.turn = (charges.turn + 1) % WEDGES;
     }
-    telemetry::observe(route, &counts, turned);
+    telemetry::observe(route, &counts, turned, topology.tiles());
     Ok(())
 }
 

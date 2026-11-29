@@ -6,6 +6,7 @@ use super::storage_paths::digest;
 use super::store_api::TileStore;
 use super::tile::Tile;
 use super::tuning::{self, Latents};
+use crate::causal::geometry::Topology;
 use anyhow::{ensure, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,7 +55,7 @@ impl Paged {
             poisoned: false,
         };
         for id in 0..TILES {
-            let tile = Tile::new(geometry, id, seed)?;
+            let tile = Tile::new(geometry, Topology::built(), id, seed)?;
             let slot = store.publish(&tile, &[])?;
             store.slots.push(slot);
         }
@@ -103,7 +104,7 @@ impl Paged {
         let original = fingerprint
             .then(|| snapshot::latent_digest(&values))
             .transpose()?;
-        tuning::put_tile(id, values)?;
+        tuning::put_tile(id, self.topology().tiles(), values)?;
         self.live = true;
         self.peak_live = self.peak_live.max(1);
         Ok((tile, original))
@@ -117,17 +118,21 @@ impl Paged {
 }
 
 impl TileStore for Paged {
-    fn versions(&self) -> Result<[u64; TILES]> {
+    fn topology(&self) -> &'static crate::causal::geometry::Topology {
+        Topology::built()
+    }
+
+    fn versions(&self) -> Result<Vec<u64>> {
         ensure!(
             !self.poisoned && !self.live && self.slots.len() == TILES,
             "paged store unavailable"
         );
-        Ok(std::array::from_fn(|id| self.slots[id].version))
+        Ok(self.slots.iter().map(|slot| slot.version).collect())
     }
 
-    fn optimizer_steps(&self) -> Result<[u64; TILES]> {
+    fn optimizer_steps(&self) -> Result<Vec<u64>> {
         self.versions()?;
-        Ok(std::array::from_fn(|id| self.slots[id].steps))
+        Ok(self.slots.iter().map(|slot| slot.steps).collect())
     }
 
     fn read<T>(&mut self, id: usize, visit: impl FnOnce(&Tile) -> Result<T>) -> Result<T> {
@@ -187,9 +192,9 @@ fn one_tile_disk_experiment_matches_resident_updates() -> Result<()> {
         };
         let _guard = tuning::scoped(knobs);
         let source = fixture::Source::new();
-        let mut state = State::with_cursor(geometry, 7, source.cursor())?;
+        let mut state = State::with_cursor(geometry, Topology::built(), 7, source.cursor())?;
         state.anchor_only = true;
-        let mut resident = ResidentStore::new(geometry, 7)?;
+        let mut resident = ResidentStore::new(geometry, Topology::built(), 7)?;
         for _ in 0..3 {
             super::core_batch::step(&mut state, &mut resident, &source, threaded)?;
         }
@@ -200,7 +205,7 @@ fn one_tile_disk_experiment_matches_resident_updates() -> Result<()> {
         drop(state);
         tuning::install(knobs);
         let source = fixture::Source::new();
-        let mut state = State::with_cursor(geometry, 7, source.cursor())?;
+        let mut state = State::with_cursor(geometry, Topology::built(), 7, source.cursor())?;
         state.anchor_only = true;
         let scratch =
             super::scratch_dir::ScratchDir::new(&format!("core-paged-experiment-{batch}"))?;

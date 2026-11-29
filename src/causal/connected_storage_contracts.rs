@@ -6,6 +6,7 @@ use super::geometry::{Geometry, MATRIX_COUNT, TILES};
 use super::scratch_dir::ScratchDir;
 use super::store_api::TileStore;
 use super::tuning::{self, Knobs, Latent};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 use std::collections::BTreeMap;
 
@@ -28,7 +29,7 @@ fn common(value: u8) -> BTreeMap<String, Vec<u8>> {
 
 fn attach_route_latent(store: &mut Store, value: f32) -> Result<()> {
     let mut lease = store.checkout(3)?;
-    let count = lease.tile().geometry.routes(3)? * lease.tile().geometry.width;
+    let count = lease.tile().routes()? * lease.tile().geometry.width;
     *lease.parts_mut()?.1 = vec![(
         (3, MATRIX_COUNT),
         Latent {
@@ -44,7 +45,13 @@ fn attach_route_latent(store: &mut Store, value: f32) -> Result<()> {
 fn leases_bound_residency_and_check_optimizer_only_revisions() -> Result<()> {
     let _guard = tuning::scoped(Knobs::core(0.003, 7));
     let out = fresh("leases")?;
-    let mut store = Store::new(&out.join("connected-tiles"), Geometry::fixture(), 7, 4)?;
+    let mut store = Store::new(
+        &out.join("connected-tiles"),
+        Geometry::fixture(),
+        Topology::built(),
+        7,
+        4,
+    )?;
     let leases = (0..4)
         .map(|id| store.checkout(id))
         .collect::<Result<Vec<_>>>()?;
@@ -75,7 +82,13 @@ fn leases_bound_residency_and_check_optimizer_only_revisions() -> Result<()> {
 fn checkpoint_restore_is_bounded_and_retention_preserves_runtime_tiles() -> Result<()> {
     let out = fresh("roundtrip")?;
     let geometry = Geometry::fixture();
-    let mut store = Store::new(&out.join("connected-tiles"), geometry, 7, 4)?;
+    let mut store = Store::new(
+        &out.join("connected-tiles"),
+        geometry,
+        Topology::built(),
+        7,
+        4,
+    )?;
     attach_route_latent(&mut store, 0.1)?;
     checkpoint::save(&out, &mut store, "identity", 1, &common(1))?;
     let expected = store
@@ -84,7 +97,7 @@ fn checkpoint_restore_is_bounded_and_retention_preserves_runtime_tiles() -> Resu
         .map(|slot| slot.meta.clone())
         .collect::<Vec<_>>();
     drop(store);
-    let loaded = checkpoint::resume(&out, geometry, "identity", 4)?.unwrap();
+    let loaded = checkpoint::resume(&out, geometry, Topology::built(), "identity", 4)?.unwrap();
     assert_eq!(loaded.anchors, 1);
     assert_eq!(loaded.payloads, common(1));
     assert_eq!(loaded.store.stats().peak_live, 1);
@@ -112,7 +125,8 @@ fn checkpoint_restore_is_bounded_and_retention_preserves_runtime_tiles() -> Resu
     let files =
         std::fs::read_dir(out.join("connected-tiles"))?.collect::<std::io::Result<Vec<_>>>()?;
     assert_eq!(files.len(), TILES);
-    let final_state = checkpoint::resume(&out, geometry, "identity", 4)?.unwrap();
+    let final_state =
+        checkpoint::resume(&out, geometry, Topology::built(), "identity", 4)?.unwrap();
     assert_eq!(final_state.anchors, 5);
     assert_eq!(final_state.payloads, common(5));
     assert_eq!(final_state.store.stats().peak_live, 1);
@@ -123,13 +137,19 @@ fn checkpoint_restore_is_bounded_and_retention_preserves_runtime_tiles() -> Resu
 fn corrupt_latest_falls_back_without_mixing_and_foreign_identity_is_untouched() -> Result<()> {
     let out = fresh("corruption")?;
     let geometry = Geometry::fixture();
-    let mut store = Store::new(&out.join("connected-tiles"), geometry, 7, 4)?;
+    let mut store = Store::new(
+        &out.join("connected-tiles"),
+        geometry,
+        Topology::built(),
+        7,
+        4,
+    )?;
     checkpoint::save(&out, &mut store, "identity", 1, &common(1))?;
     let before = store.slots[3].meta.clone();
     attach_route_latent(&mut store, 0.25)?;
     let newest = checkpoint::save(&out, &mut store, "identity", 2, &common(2))?;
     std::fs::create_dir(out.join("checkpoints/a000000000003.partial"))?;
-    assert!(checkpoint::resume(&out, geometry, "foreign", 4).is_err());
+    assert!(checkpoint::resume(&out, geometry, Topology::built(), "foreign", 4).is_err());
     assert!(newest.exists());
     let manifest = newest.join("manifest.json");
     let current = std::fs::read_to_string(&manifest)?;
@@ -137,21 +157,21 @@ fn corrupt_latest_falls_back_without_mixing_and_foreign_identity_is_untouched() 
     assert_ne!(v4, current);
     std::fs::write(&manifest, v4)?;
     assert!(
-        checkpoint::resume(&out, geometry, "identity", 4).is_err(),
+        checkpoint::resume(&out, geometry, Topology::built(), "identity", 4).is_err(),
         "a v4 checkpoint needs its pinned binary"
     );
     assert!(newest.exists());
     std::fs::write(&manifest, current)?;
     std::fs::write(newest.join("tiles/3.bin"), b"broken")?;
     drop(store);
-    let loaded = checkpoint::resume(&out, geometry, "identity", 4)?.unwrap();
+    let loaded = checkpoint::resume(&out, geometry, Topology::built(), "identity", 4)?.unwrap();
     assert_eq!(loaded.anchors, 1);
     assert_eq!(loaded.payloads, common(1));
     assert_eq!(loaded.store.slots[3].meta, before);
     assert!(!newest.exists());
     std::fs::write(loaded.path.join("common.json"), b"damaged")?;
     drop(loaded);
-    assert!(checkpoint::resume(&out, geometry, "identity", 4).is_err());
+    assert!(checkpoint::resume(&out, geometry, Topology::built(), "identity", 4).is_err());
     Ok(())
 }
 
@@ -160,7 +180,13 @@ fn failed_visit_and_panic_evict_optimizer_and_poison_publication() -> Result<()>
     let _guard = tuning::scoped(Knobs::core(0.003, 7));
     for panic in [false, true] {
         let out = fresh(if panic { "panic" } else { "error" })?;
-        let mut store = Store::new(&out.join("connected-tiles"), Geometry::fixture(), 7, 1)?;
+        let mut store = Store::new(
+            &out.join("connected-tiles"),
+            Geometry::fixture(),
+            Topology::built(),
+            7,
+            1,
+        )?;
         attach_route_latent(&mut store, 0.1)?;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             store.update(3, |_tile| -> Result<()> {
@@ -188,7 +214,13 @@ fn failed_visit_and_panic_evict_optimizer_and_poison_publication() -> Result<()>
 fn other_build_tile_counts_are_refused_in_place_and_odd_counts_quarantined() -> Result<()> {
     let out = fresh("tile-count")?;
     let geometry = Geometry::fixture();
-    let mut store = Store::new(&out.join("connected-tiles"), geometry, 7, 4)?;
+    let mut store = Store::new(
+        &out.join("connected-tiles"),
+        geometry,
+        Topology::built(),
+        7,
+        4,
+    )?;
     checkpoint::save(&out, &mut store, "identity", 1, &common(1))?;
     let newest = checkpoint::save(&out, &mut store, "identity", 2, &common(2))?;
     drop(store);
@@ -201,13 +233,14 @@ fn other_build_tile_counts_are_refused_in_place_and_odd_counts_quarantined() -> 
         tiles.resize(count, first);
         Ok(std::fs::write(&path, serde_json::to_vec(&manifest)?)?)
     };
-    // Another build's count names that build and leaves the checkpoint where it is.
+    // Another admitted count names the radius setting and leaves the checkpoint where it is.
+    let topology = super::geometry::Topology::built();
     let other = if TILES == 7 { 19 } else { 7 };
     resize(other)?;
-    let error = checkpoint::resume(&out, geometry, "identity", 4)
+    let error = checkpoint::resume(&out, geometry, topology, "identity", 4)
         .err()
         .unwrap();
-    let expected = format!("has {other} tiles but this binary is built for {TILES}");
+    let expected = format!("has {other} tiles but the run config's geometry.radius");
     assert!(format!("{error:#}").contains(&expected), "{error:#}");
     let names = std::fs::read_dir(out.join("checkpoints"))?
         .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
@@ -215,7 +248,7 @@ fn other_build_tile_counts_are_refused_in_place_and_odd_counts_quarantined() -> 
     assert!(newest.exists() && !names.iter().any(|name| name.contains(".rejected-")));
     // Any other length is corruption: quarantined, with fallback to the older checkpoint.
     resize(TILES + 1)?;
-    let loaded = checkpoint::resume(&out, geometry, "identity", 4)?.unwrap();
+    let loaded = checkpoint::resume(&out, geometry, topology, "identity", 4)?.unwrap();
     assert_eq!(loaded.anchors, 1);
     assert!(!newest.exists());
     Ok(())
@@ -228,7 +261,7 @@ fn checkpoint_counters_and_report_mechanism_parse_to_the_same_json() -> Result<(
     // scripts/core_owner_checkpoint.py admits recovery only if connected.json `counters` and
     // report.json `mechanism` parse equal; the two writers must print every float the same way.
     let counters = super::connected_state::Counters {
-        master_rms_max: [
+        master_rms_max: vec![
             0.8164966106414795,
             1.4999998807907104,
             0.1 + 0.2,

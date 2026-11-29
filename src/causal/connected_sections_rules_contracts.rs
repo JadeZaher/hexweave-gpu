@@ -6,6 +6,8 @@ use super::super::connected_sections_write::{ratio, select, settle};
 use super::super::connected_tile_signal::WARMUP;
 use super::super::core_config::Config;
 use super::*;
+use crate::causal::geometry::Topology;
+use crate::causal::geometry::TILES;
 use serde_json::{json, Value};
 
 /// A run config with `connected` keys over an anchor-exact base of eight anchors.
@@ -131,7 +133,7 @@ fn write_weights_sum_to_one_and_follow_lambert_surprise() -> Result<()> {
 fn lambert_weights_follow_warm_tile_surprise_and_fall_back_when_one_is_cold() -> Result<()> {
     let options: Options = serde_json::from_value(json!({"credit_mode":"anchor_exact",
         "restart":{"floor":0.1,"threshold":0.5,"signal":"tile","law":"lambert"}}))?;
-    let mut tiles = connected_restart::fresh(&options).expect("restart state");
+    let mut tiles = connected_restart::fresh(&options, Topology::built()).expect("restart state");
     // Warm signals at distances 0.1, 0.4 and 0.2 from the reference [1, 0]; bar 0.5.
     for (tile, ema) in [(0, 1.1), (1, 1.4), (2, 0.8)] {
         let signal = &mut tiles[tile].signal;

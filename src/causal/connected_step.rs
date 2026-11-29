@@ -10,7 +10,6 @@ use super::{
     connected_store::Store,
     connected_update,
     execution::TrainingSource,
-    geometry::TILES,
     shared::Prefix,
     tile_gradients::TileGradients,
     tuning,
@@ -56,7 +55,7 @@ fn complete<S: TrainingSource>(
     rate: f64,
     threaded: bool,
 ) -> Result<f32> {
-    let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+    let revisions = store.revisions();
     let (bytes, prefix, trace) = forward(state, store, source, options, &revisions)?;
     let full = source.pending_prefix(&state.cursor)?.len();
     let (s, tile_opts) = super::connected_landmark::scaled(options, bytes.len(), full);
@@ -115,7 +114,7 @@ pub(super) fn forward<S: TrainingSource>(
     store: &mut Store,
     source: &S,
     options: Options,
-    revisions: &[u64; TILES],
+    revisions: &[u64],
 ) -> Result<(Vec<u8>, Prefix, Trace)> {
     let clock = std::time::Instant::now();
     let (bytes, _) =
@@ -131,7 +130,7 @@ pub(super) fn route(
     state: &mut State,
     store: &mut Store,
     options: Options,
-    revisions: &[u64; TILES],
+    revisions: &[u64],
     prefix: &Prefix,
     clock: std::time::Instant,
 ) -> Result<Trace> {
@@ -276,7 +275,7 @@ pub(super) fn observe(
     trace: &Trace,
     credit: &Credit,
     target: &[f32],
-    revisions: &[u64; TILES],
+    revisions: &[u64],
     options: Options,
 ) -> Result<()> {
     for (frame, correction) in trace.frames.iter().zip(&credit.corrections) {

@@ -5,7 +5,7 @@ use super::connected_anchor::Trace;
 use super::connected_config::{CreditMode, Options};
 use super::connected_signal::{Memory, Record};
 use super::connected_state::State;
-use super::geometry::{Geometry, START_TILE, TILES};
+use super::geometry::Geometry;
 use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 
@@ -98,17 +98,17 @@ pub(super) struct Estimate {
     /// Anchors folded; equals the completed-anchor count.
     pub samples: u64,
     /// Anchors whose live route visited each tile.
-    pub visits: [u64; TILES],
+    pub visits: Vec<u64>,
     /// EMA of "the live route visited the tile on this anchor".
-    pub share: [f64; TILES],
+    pub share: Vec<f64>,
     /// EMA of the anchor advantage (loss - baseline) over visited and over unvisited anchors.
-    pub advantage_visited: [f64; TILES],
-    pub advantage_unvisited: [f64; TILES],
+    pub advantage_visited: Vec<f64>,
+    pub advantage_unvisited: Vec<f64>,
     /// Bonus-steered live-anchor route decisions per deciding tile, those whose argmax the bonus
     /// changed, and their summed mean absolute neighbour bonus.
-    pub decisions: [u64; TILES],
-    pub changed: [u64; TILES],
-    pub bonus_sum: [f64; TILES],
+    pub decisions: Vec<u64>,
+    pub changed: Vec<u64>,
+    pub bonus_sum: Vec<f64>,
 }
 
 /// A bonus-steered route decision: whether the bonus moved the argmax, and its mean |bonus|.
@@ -120,14 +120,14 @@ pub(super) struct Steer {
 
 /// One live anchor's route as the estimate folds it.
 pub(super) struct Visit {
-    visited: [bool; TILES],
+    visited: Vec<bool>,
     steers: Vec<(usize, Steer)>,
 }
 
 impl Visit {
     /// The tiles `trace` visited and its bonus-steered decisions.
     pub fn of(trace: &Trace) -> Self {
-        let mut visited = [false; TILES];
+        let mut visited = vec![false; trace.versions.len()];
         trace
             .frames
             .iter()
@@ -142,8 +142,17 @@ impl Visit {
 }
 
 /// Fresh estimates when `options.balance` is configured.
-pub(super) fn fresh(options: &Options) -> Option<Estimate> {
-    options.balance.map(|_| Estimate::default())
+pub(super) fn fresh(options: &Options, tiles: usize) -> Option<Estimate> {
+    options.balance.map(|_| Estimate {
+        samples: 0,
+        visits: vec![0; tiles],
+        share: vec![0.0; tiles],
+        advantage_visited: vec![0.0; tiles],
+        advantage_unvisited: vec![0.0; tiles],
+        decisions: vec![0; tiles],
+        changed: vec![0; tiles],
+        bonus_sum: vec![0.0; tiles],
+    })
 }
 
 /// Shared memory with the eviction policy `options` selects (training and evaluation alike).
@@ -160,7 +169,12 @@ pub(super) fn evict(records: &[Record], balanced: bool) -> usize {
     if !balanced {
         return 0;
     }
-    let mut held = [0usize; TILES];
+    let tiles = records
+        .iter()
+        .map(|record| record.tile_id + 1)
+        .max()
+        .unwrap_or(0);
+    let mut held = vec![0usize; tiles];
     records.iter().for_each(|record| held[record.tile_id] += 1);
     let most = held.iter().copied().max().unwrap_or(0);
     records
@@ -171,19 +185,24 @@ pub(super) fn evict(records: &[Record], balanced: bool) -> usize {
 
 /// Per-tile ratio `mean share / max(share, TINY)` over the outer tiles; 1 for the start tile
 /// (visited every anchor by construction), before `horizon` anchors and while the mean is tiny.
-fn ratios(estimate: &Estimate, horizon: u64) -> [f64; TILES] {
-    let outer = (0..TILES).filter(|&tile| tile != START_TILE);
-    let mean = outer.map(|tile| estimate.share[tile]).sum::<f64>() / (TILES - 1) as f64;
+fn ratios(estimate: &Estimate, horizon: u64) -> Vec<f64> {
+    // One share per tile; the start tile is the centre, the middle id (`Topology::start`).
+    let tiles = estimate.share.len();
+    let start = tiles / 2;
+    let outer = (0..tiles).filter(|&tile| tile != start);
+    let mean = outer.map(|tile| estimate.share[tile]).sum::<f64>() / (tiles - 1) as f64;
     if estimate.samples < horizon || mean <= TINY {
-        return [1.0; TILES];
+        return vec![1.0; tiles];
     }
-    std::array::from_fn(|tile| {
-        if tile == START_TILE {
-            1.0
-        } else {
-            mean / estimate.share[tile].max(TINY)
-        }
-    })
+    (0..tiles)
+        .map(|tile| {
+            if tile == start {
+                1.0
+            } else {
+                mean / estimate.share[tile].max(TINY)
+            }
+        })
+        .collect()
 }
 
 /// `tile`'s balance rate multiplier `clamp(r ^ rate, 1/4, 4)`; exactly 1 when `rate` is 0.
@@ -221,12 +240,14 @@ pub(super) fn rate_factor_at(
 }
 
 /// Training route bonus per destination tile, `clamp(route ln r, -2, 2)`; None when off.
-pub(super) fn bonus(options: &Options, estimate: Option<&Estimate>) -> Option<[f32; TILES]> {
+pub(super) fn bonus(options: &Options, estimate: Option<&Estimate>) -> Option<Vec<f32>> {
     let balance = options.balance?;
     let (route, estimate) = (balance.route, estimate.filter(|_| balance.route > 0.0)?);
     Some(
         ratios(estimate, balance.horizon)
-            .map(|ratio| (route * ratio.ln()).clamp(-MAX_BONUS, MAX_BONUS) as f32),
+            .into_iter()
+            .map(|ratio| (route * ratio.ln()).clamp(-MAX_BONUS, MAX_BONUS) as f32)
+            .collect(),
     )
 }
 
@@ -243,7 +264,7 @@ pub(super) fn observe(state: &mut State, visit: &Visit, loss: f32) -> Result<()>
     let weight = |count: u64| (count as f64).recip().max((balance.horizon as f64).recip());
     estimate.samples += 1;
     let share_weight = weight(estimate.samples);
-    for tile in 0..TILES {
+    for tile in 0..visit.visited.len() {
         let hit = visit.visited[tile];
         estimate.share[tile] += share_weight * (f64::from(u8::from(hit)) - estimate.share[tile]);
         let (count, average) = if hit {

@@ -1,6 +1,6 @@
 use super::cursor::Cursor;
 use super::data::Dataset;
-use super::geometry::{Geometry, TILES, VOCAB};
+use super::geometry::{Geometry, Topology, VOCAB};
 use super::history::History;
 use super::predictor::Predictor;
 use super::shared::Shared;
@@ -19,12 +19,14 @@ pub(super) use super::state_counters::Counters;
 
 pub(super) struct State {
     pub geometry: Geometry,
+    /// The run's mesh; `tile_versions` has one entry per tile.
+    pub topology: &'static Topology,
     pub seed: u64,
     pub global_opportunity: u64,
     pub baseline: f32,
     pub shared: Shared,
     pub predictor: Predictor,
-    pub tile_versions: [u64; TILES],
+    pub tile_versions: Vec<u64>,
     pub history: History,
     pub cursor: Cursor,
     pub counters: Counters,
@@ -42,11 +44,21 @@ pub(super) fn count(value: &mut u64, amount: usize) -> Result<()> {
 }
 
 impl State {
-    pub fn new(geometry: Geometry, seed: u64, dataset: &Dataset) -> Result<Self> {
-        Self::with_cursor(geometry, seed, Cursor::start(dataset)?)
+    pub fn new(
+        geometry: Geometry,
+        topology: &'static Topology,
+        seed: u64,
+        dataset: &Dataset,
+    ) -> Result<Self> {
+        Self::with_cursor(geometry, topology, seed, Cursor::start(dataset)?)
     }
 
-    pub fn with_cursor(geometry: Geometry, seed: u64, cursor: Cursor) -> Result<Self> {
+    pub fn with_cursor(
+        geometry: Geometry,
+        topology: &'static Topology,
+        seed: u64,
+        cursor: Cursor,
+    ) -> Result<Self> {
         geometry.validate()?;
         ensure!(
             cursor.supervised_targets == 0
@@ -57,12 +69,13 @@ impl State {
         );
         Ok(Self {
             geometry,
+            topology,
             seed,
             global_opportunity: 0,
             baseline: (VOCAB as f32).ln(),
             shared: Shared::new(geometry, seed)?,
             predictor: Predictor::new(geometry, seed)?,
-            tile_versions: [0; TILES],
+            tile_versions: vec![0; topology.tiles()],
             history: History::default(),
             cursor,
             counters: Counters::default(),
@@ -96,6 +109,8 @@ impl State {
     /// Validate complete continuation state; dataset identity is checked separately.
     pub fn validate_boundary(&self) -> Result<()> {
         self.geometry.validate()?;
+        self.topology
+            .check_len(self.tile_versions.len(), "core tile_versions")?;
         ensure!(
             self.boundary == Boundary::Ready,
             "only complete Ready state can continue or checkpoint"
@@ -111,6 +126,7 @@ impl State {
         self.counters.validate_schedule(
             self.global_opportunity,
             self.geometry,
+            self.topology.tiles(),
             self.anchors_only(),
             self.history.records.is_empty(),
         )?;

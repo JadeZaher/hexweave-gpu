@@ -3,7 +3,7 @@
 use super::super::connected_checkpoint_io as io;
 use super::super::connected_sections::{payload, MAX_SECTIONS};
 use super::super::connected_store_codec;
-use super::super::geometry::{Geometry, TILES};
+use super::super::geometry::{Geometry, Topology};
 use super::super::storage_paths::digest;
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
@@ -72,16 +72,20 @@ impl Drop for Scratch {
 }
 
 /// The hashed payload set: manifest, common state, tiles and any shared-section bundles present.
-fn payloads(path: &Path, geometry: Geometry) -> Result<Vec<(String, u64)>> {
+fn payloads(
+    path: &Path,
+    geometry: Geometry,
+    topology: &'static Topology,
+) -> Result<Vec<(String, u64)>> {
     let mut payloads = vec![
         ("manifest.json".to_string(), 1024 * 1024),
         ("connected.json".to_string(), io::COMMON_CAP),
         ("shared.bin".to_string(), io::COMMON_CAP),
     ];
-    for id in 0..TILES {
+    for id in 0..topology.tiles() {
         payloads.push((
             format!("tiles/{id}.bin"),
-            connected_store_codec::cap(geometry, id)?,
+            connected_store_codec::cap(geometry, topology, id)?,
         ));
     }
     // Section files are bound by the manifest, so a dropped one fails the verifying load.
@@ -94,9 +98,13 @@ fn payloads(path: &Path, geometry: Geometry) -> Result<Vec<(String, u64)>> {
     Ok(payloads)
 }
 
-pub(super) fn checkpoint_hash(path: &Path, geometry: Geometry) -> Result<String> {
+pub(super) fn checkpoint_hash(
+    path: &Path,
+    geometry: Geometry,
+    topology: &'static Topology,
+) -> Result<String> {
     let mut hashes = BTreeMap::new();
-    for (name, cap) in payloads(path, geometry)? {
+    for (name, cap) in payloads(path, geometry, topology)? {
         let hash = io::hash(&path.join(&name), cap)?;
         hashes.insert(name, hash);
     }
@@ -104,10 +112,15 @@ pub(super) fn checkpoint_hash(path: &Path, geometry: Geometry) -> Result<String>
 }
 
 /// Copies the hashed checkpoint payload set into owned scratch and returns its checkpoint hash.
-pub(super) fn snapshot(source: &Path, target: &Path, geometry: Geometry) -> Result<String> {
+pub(super) fn snapshot(
+    source: &Path,
+    target: &Path,
+    geometry: Geometry,
+    topology: &'static Topology,
+) -> Result<String> {
     std::fs::create_dir_all(target.join("tiles"))?;
     let mut hashes = BTreeMap::new();
-    for (name, cap) in payloads(source, geometry)? {
+    for (name, cap) in payloads(source, geometry, topology)? {
         let hash = io::copy(&source.join(&name), &target.join(&name), cap)?;
         hashes.insert(name, hash);
     }

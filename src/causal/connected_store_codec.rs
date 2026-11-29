@@ -1,6 +1,6 @@
 //! Streaming tile-plus-Adam payloads for connected training; see AGENTS.md.
 
-use super::geometry::{Geometry, MATRIX_COUNT};
+use super::geometry::{Geometry, Topology, MATRIX_COUNT};
 use super::state_codec::encode_tile;
 use super::tile::Tile;
 use super::tuning::Latents;
@@ -44,34 +44,43 @@ impl<W: Write> Write for Hashed<W> {
     }
 }
 
-pub(super) fn packed_length(geometry: Geometry, id: usize) -> Result<usize> {
+pub(super) fn packed_length(
+    geometry: Geometry,
+    topology: &'static Topology,
+    id: usize,
+) -> Result<usize> {
     Ok(48
         + geometry
-            .shapes(id)?
+            .shapes(topology, id)?
             .iter()
             .map(|(r, c)| 12 + (r * c).div_ceil(4))
             .sum::<usize>())
 }
 
-pub(super) fn cap(geometry: Geometry, id: usize) -> Result<u64> {
-    let shapes = geometry.shapes(id)?;
+pub(super) fn cap(geometry: Geometry, topology: &'static Topology, id: usize) -> Result<u64> {
+    let shapes = geometry.shapes(topology, id)?;
     Ok((32
-        + packed_length(geometry, id)?
+        + packed_length(geometry, topology, id)?
         + (shapes.len() + 1) * 32
         + shapes.iter().map(|(r, c)| r * c * 12).sum::<usize>()
-        + geometry.routes(id)? * geometry.width * 12
+        + topology.routes(id)? * geometry.width * 12
         + shapes.iter().map(|(r, c)| r * c).sum::<usize>()
         + super::connected_trace::bytes(geometry.width)
         + 8
         + super::connected_deep::bytes(geometry.width)) as u64)
 }
 
-pub(super) fn latent_length(geometry: Geometry, id: usize, matrix: usize) -> Result<usize> {
+pub(super) fn latent_length(
+    geometry: Geometry,
+    topology: &'static Topology,
+    id: usize,
+    matrix: usize,
+) -> Result<usize> {
     if matrix == MATRIX_COUNT {
-        return Ok(geometry.routes(id)? * geometry.width);
+        return Ok(topology.routes(id)? * geometry.width);
     }
     ensure!(matrix < MATRIX_COUNT, "invalid connected latent matrix");
-    let (rows, cols) = geometry.shapes(id)?[matrix];
+    let (rows, cols) = geometry.shapes(topology, id)?[matrix];
     Ok(rows * cols)
 }
 
@@ -85,7 +94,7 @@ pub(super) fn validate(tile: &Tile, values: &Latents) -> Result<()> {
             "noncanonical tile latent order"
         );
         previous = Some(*matrix);
-        let length = latent_length(tile.geometry, tile.id, *matrix)?;
+        let length = latent_length(tile.geometry, tile.topology, tile.id, *matrix)?;
         super::connected_adam::validate(latent, length)?;
     }
     Ok(())
@@ -99,7 +108,7 @@ fn encode(
 ) -> Result<()> {
     validate(tile, values)?;
     ensure!(
-        last_direction.len() == tile.geometry.tile_coefficients(tile.id)?
+        last_direction.len() == tile.geometry.tile_coefficients(tile.topology, tile.id)?
             && last_direction.iter().all(|value| (-1..=1).contains(value)),
         "invalid trit direction history"
     );
@@ -217,7 +226,11 @@ pub(super) fn encode_bytes(
     last_direction: &[i8],
 ) -> Result<(String, Vec<u8>)> {
     let mut writer = Hashed {
-        inner: Vec::with_capacity(usize::try_from(cap(tile.geometry, tile.id)?)?),
+        inner: Vec::with_capacity(usize::try_from(cap(
+            tile.geometry,
+            tile.topology,
+            tile.id,
+        )?)?),
         hash: Sha256::new(),
         bytes: 0,
     };

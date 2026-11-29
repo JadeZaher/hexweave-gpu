@@ -48,11 +48,12 @@ pub(super) struct RecordState<'a> {
     pub ahead: &'a mut Ahead,
 }
 
-/// Per-tile max latent Adam step (index 0..TILES) plus tied E's step (index TILES).
-fn latent_steps() -> Vec<u64> {
-    let mut steps = vec![0u64; super::geometry::TILES + 1];
+/// Per-tile max latent Adam step (index 0..tiles) plus tied E's step (index tiles).
+fn latent_steps(tiles: usize) -> Vec<u64> {
+    let mut steps = vec![0u64; tiles + 1];
     for ((owner, _), step) in tuning::steps() {
-        steps[owner] = steps[owner].max(step);
+        let index = tuning::stored_owner(owner, tiles);
+        steps[index] = steps[index].max(step);
     }
     steps
 }
@@ -98,7 +99,7 @@ pub(super) fn record(
         "train_loss": (state.counters.anchor_loss_sum - recording.marks.loss) / trained.max(1) as f64,
         "anchors_per_second": trained as f64 / seconds.max(1e-9),
         "elapsed_seconds": started.elapsed().as_secs_f64(), "eval": evaluation,
-        "telemetry": telemetry::drain(seconds), "latent_steps": latent_steps(),
+        "telemetry": telemetry::drain(seconds), "latent_steps": latent_steps(state.topology.tiles()),
         "train_ahead_prequential_bits_per_byte": train_ahead,
         "train_ahead_window_start": window_start,
     });

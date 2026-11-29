@@ -1,7 +1,7 @@
 //! Core-path checkpoints: resident model plus latent state, hash-manifested and fsynced; see AGENTS.md §core.
 
 use super::checkpoint_state::StateRecord;
-use super::geometry::Geometry;
+use super::geometry::{Geometry, Topology};
 use super::resident::ResidentStore;
 use super::state::State;
 use super::state_codec::{decode_predictor, decode_shared, encode_predictor, encode_shared};
@@ -119,7 +119,8 @@ pub(super) fn save(
         "tiles.bin".into(),
         super::core_stream::write_tiles(&partial.join("tiles.bin"), store)?,
     );
-    let (hash, calls) = super::core_stream::write_latents(&partial.join("latent.bin"))?;
+    let tiles = store.tiles.len();
+    let (hash, calls) = super::core_stream::write_latents(&partial.join("latent.bin"), tiles)?;
     files.insert("latent.bin".into(), hash);
     let manifest = Manifest {
         schema: 1,
@@ -180,6 +181,32 @@ fn check_identity(path: &Path, manifest: &Manifest, identity: &str) -> Result<()
     Ok(())
 }
 
+/// Named tile-count refusal from the hash-verified `state.json`, shown before the identity check
+/// (a different radius changes the identity too); any unreadable or unverified file is left to `load`.
+fn check_tiles(path: &Path, manifest: &Manifest, topology: &Topology) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Saved {
+        tile_versions: Vec<u64>,
+    }
+    let Ok(bytes) = std::fs::read(path.join("state.json")) else {
+        return Ok(());
+    };
+    if manifest.files.get("state.json") != Some(&digest(&bytes)) {
+        return Ok(());
+    }
+    let Ok(saved) = serde_json::from_slice::<Saved>(&bytes) else {
+        return Ok(());
+    };
+    ensure!(
+        saved.tile_versions.len() == topology.tiles(),
+        "core checkpoint has {} tiles but the run config's geometry.radius {} has {}; set geometry.radius (or tiles) to the checkpoint's",
+        saved.tile_versions.len(),
+        topology.radius(),
+        topology.tiles()
+    );
+    Ok(())
+}
+
 /// Quarantinable: hash, decode/serde, missing expected file or name/anchor mismatch; never other I/O.
 pub(super) fn integrity_failure(error: &anyhow::Error) -> bool {
     error.chain().all(|cause| {
@@ -215,9 +242,11 @@ fn quarantined(out: &Path) -> Result<usize> {
 pub(super) fn load(
     path: &Path,
     geometry: Geometry,
+    topology: &Topology,
     identity: &str,
 ) -> Result<(State, ResidentStore)> {
     let manifest = manifest(path)?;
+    check_tiles(path, &manifest, topology)?;
     check_identity(path, &manifest, identity)?;
     ensure!(
         manifest.schema == 1,
@@ -247,8 +276,15 @@ pub(super) fn load(
     } else {
         super::predictor::Predictor::new(geometry, record.seed)?
     };
-    let versions = record.tile_versions;
+    let versions = record.tile_versions.clone();
     let state = record.restore(shared, predictor)?;
+    ensure!(
+        state.topology == topology,
+        "core checkpoint has {} tiles but the run config's geometry.radius {} has {}; set geometry.radius (or tiles) to the checkpoint's",
+        state.topology.tiles(),
+        topology.radius(),
+        topology.tiles()
+    );
     ensure!(
         state.global_opportunity == manifest.anchors,
         "checkpoint anchor count mismatch"
@@ -266,16 +302,18 @@ pub(super) fn load(
 pub(super) fn resume(
     out: &Path,
     geometry: Geometry,
+    topology: &Topology,
     identity: &str,
 ) -> Result<Option<(State, ResidentStore, PathBuf)>> {
     let mut candidates = checkpoints(out)?;
     for path in &candidates {
         if let Ok(found) = manifest(path) {
+            check_tiles(path, &found, topology)?;
             check_identity(path, &found, identity)?;
         }
     }
     while let Some(path) = candidates.pop() {
-        match load(&path, geometry, identity) {
+        match load(&path, geometry, topology, identity) {
             Ok((state, store)) => return Ok(Some((state, store, path))),
             Err(error) if integrity_failure(&error) => {
                 eprintln!("checkpoint {} rejected: {error:#}", path.display());

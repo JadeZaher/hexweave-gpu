@@ -1456,6 +1456,14 @@ Risks: the sweep-path search is backtracking without memoisation and is untested
 `exp/routing` and must adopt `Topology`; not verified: widths in `shared.rs`, rope table sizes,
 binary payload formats, kernel width assumptions.
 
+**Stage 2 status (2026-11-29, `exp/geometry-dial`).** Tile count is a run setting:
+`geometry.radius` 1-3 (or `tiles` 7/19/37), one binary, `tiles19` a no-op for runs. The
+interned `Topology` (mesh, sweep path, start, turn tables) is owned by state, stores and tiles;
+per-tile arrays are length-checked `Vec`s (JSON identical); bundle and `tiles.bin` bytes carry
+no count; core `latent.bin` keeps E's owner as the tile count. The backtracking sweep search
+never backtracks on a hex (37 calls at radius 3, 61 at radius 4); radius 4 is not admitted yet.
+Details: `src/causal/CONNECTED.md` §Tile count.
+
 ### 19.2 Speed branch, second stage: results and review (2026-11-29)
 `exp/gpu-forward` at `a7735a4` (baseline merged at `e414923`), binary
 `work/bins/gpu-forward-943e7ecdef76.exe`. Anchors per second on the real tile-order config with

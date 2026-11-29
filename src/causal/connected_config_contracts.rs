@@ -1,6 +1,8 @@
 //! Connected run identity and admission tables.
 
 use super::*;
+use crate::causal::geometry::Topology;
+use crate::causal::geometry::TILES;
 use anyhow::Context;
 use serde_json::{json, Value};
 
@@ -277,7 +279,8 @@ fn default_restart_options_and_state_keep_the_earlier_identity_and_record() -> R
     let options = bare.connected.context("connected")?;
     assert_eq!(serde_json::to_value(options.restart)?, live);
     // A fresh tile serializes exactly the earlier TileRestart keys, so its record is unchanged.
-    let tiles = super::super::connected_restart::fresh(&options).context("restart")?;
+    let tiles =
+        super::super::connected_restart::fresh(&options, Topology::built()).context("restart")?;
     let record = serde_json::to_value(&tiles[0])?;
     let mut keys: Vec<&String> = record.as_object().context("object")?.keys().collect();
     keys.sort();

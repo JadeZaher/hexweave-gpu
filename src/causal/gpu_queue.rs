@@ -6,7 +6,7 @@ use super::connected_simd as simd;
 use super::connected_store::Store;
 use super::connected_update::{self as update, Mode};
 use super::ffn;
-use super::geometry::{Geometry, TILES};
+use super::geometry::Geometry;
 use super::gpu_cuda::CudaContext;
 use super::norm;
 use super::tile::Tile;
@@ -169,7 +169,7 @@ pub(super) fn execute_stacked_tile_queue(
             a_adj[idx] = pa * g * slope;
         }
     }
-    let mut grads = TileGradients::zeros(tile.geometry, tile.id)?;
+    let mut grads = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
     let (s_m, s_d) = (1.0 / batch as f32, scale_d / batch as f32);
     let outputs = if let Some((ctx, cache)) = &mut cuda {
         let ptrs = cache.slots.last().context("missing VRAM slot")?.ptrs;
@@ -209,7 +209,7 @@ fn run_cpu_waves(
     let start = Instant::now();
     let (mut first_out, mut first_grad) = (Vec::new(), 0.0f32);
     for w in 0..waves {
-        let lease = store.checkout(w % TILES)?;
+        let lease = store.checkout(w % store.topology.tiles())?;
         let (out, grads) =
             execute_stacked_tile_queue(lease.tile(), inputs, upstreams, wave_size, None)?;
         if w == 0 {
@@ -240,7 +240,10 @@ pub fn gpu_bench(
     });
     let root = std::path::PathBuf::from("work").join(format!("gpu-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let mut store = Store::new_precision(&root, geometry, 7, VRAM_SLOT_CAP, Precision::Fp32)?;
+    // The bench runs the default 7-tile mesh.
+    let topology = super::geometry::Topology::of(1)?;
+    let mut store =
+        Store::new_precision(&root, geometry, topology, 7, VRAM_SLOT_CAP, Precision::Fp32)?;
     let options = Options {
         precision: Precision::Fp32,
         slice_mode,
@@ -264,7 +267,7 @@ pub fn gpu_bench(
     let gpu_start = Instant::now();
     let (mut gpu_queue_ms, mut gpu_out, mut gpu_grad) = (0.0f64, Vec::new(), 0.0f32);
     for w in 0..waves {
-        let (mut lease, q0) = (store.checkout(w % TILES)?, Instant::now());
+        let (mut lease, q0) = (store.checkout(w % store.topology.tiles())?, Instant::now());
         let (t, ws) = (lease.tile(), wave_size);
         let (out, grads) =
             execute_stacked_tile_queue(t, &inputs, &upstreams, ws, Some((&cuda, &mut vram)))?;
@@ -286,7 +289,7 @@ pub fn gpu_bench(
         "gpu_device": cuda.device_name, "total_vram_mib": cuda.total_vram_bytes / (1024 * 1024),
         "simd_kernel": crate::ternary::kernel_name()?, "fma_enabled": simd::fma_available(),
         "waves": waves, "wave_queue_batch": wave_size, "total_queued_visits": waves * wave_size,
-        "total_tiles_on_disk": TILES, "vram_slot_cap": VRAM_SLOT_CAP,
+        "total_tiles_on_disk": store.topology.tiles(), "vram_slot_cap": VRAM_SLOT_CAP,
         "peak_resident_vram_slots": vram.peak_slots, "peak_vram_tile_bytes": vram.peak_vram_bytes,
         "vram_cache_hits": vram.hits, "vram_cache_misses": vram.misses, "vram_cache_evictions": vram.evictions,
         "cpu_avx2_fma_ms": cpu_ms, "gpu_cuda_ptx_queue_ms": gpu_queue_ms, "gpu_cuda_ptx_with_step_ms": gpu_ms,

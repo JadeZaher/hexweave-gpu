@@ -1,4 +1,5 @@
-//! Nineteen-tile (`tiles19`) paged train, resume and completion flow; see CONNECTED.md §Tile count.
+//! Nineteen-tile (radius 2) paged train, resume and completion flow, in every build; see
+//! CONNECTED.md §Tile count.
 
 use super::super::connected_checkpoint as checkpoint;
 use super::super::connected_config::Options;
@@ -8,7 +9,7 @@ use super::super::connected_step;
 use super::super::connected_store::Store;
 use super::super::core_config::Config;
 use super::super::core_corpus::Corpus;
-use super::super::geometry::{Geometry, TILES};
+use super::super::geometry::{Geometry, Topology};
 use super::super::storage_paths::digest;
 use super::super::tuning;
 use super::{complete_geometry, io};
@@ -58,7 +59,7 @@ fn steps(state: &mut State, store: &mut Store, corpus: &Corpus, count: usize) ->
 
 #[test]
 fn tiles19_trains_paged_resumes_bit_exactly_and_completes() -> Result<()> {
-    assert_eq!(TILES, 19);
+    let topology = Topology::of(2)?;
     let root = io::Scratch::new()?;
     let (corpus, config, options) = corpus(&root.path)?;
     let _guard = tuning::scoped(config.knobs());
@@ -67,12 +68,14 @@ fn tiles19_trains_paged_resumes_bit_exactly_and_completes() -> Result<()> {
         let mut store = Store::new_precision(
             &root.path.join(name),
             geometry,
+            topology,
             7,
             options.workers,
             options.precision,
         )?;
         store.set_paging(RESIDENT, options.write_behind_tiles)?;
-        Ok((State::new(geometry, 7, corpus.cursor(0)?, &options)?, store))
+        let state = State::new(geometry, topology, 7, corpus.cursor(0)?, &options)?;
+        Ok((state, store))
     };
     let (mut reference, mut reference_store) = fresh("reference")?;
     let expected = steps(&mut reference, &mut reference_store, &corpus, 8)?;
@@ -87,8 +90,9 @@ fn tiles19_trains_paged_resumes_bit_exactly_and_completes() -> Result<()> {
         &first.payloads()?,
     )?;
     drop((first, first_store));
-    let loaded = checkpoint::resume(&root.path, geometry, &identity, options.workers)?.unwrap();
-    let mut resumed = State::restore(&loaded.payloads, geometry, 7)?;
+    let workers = options.workers;
+    let loaded = checkpoint::resume(&root.path, geometry, topology, &identity, workers)?.unwrap();
+    let mut resumed = State::restore(&loaded.payloads, geometry, topology, 7)?;
     resumed.options = resumed.options.with_paging(&options);
     let mut store = loaded.store;
     store.set_paging(RESIDENT, options.write_behind_tiles)?;
@@ -105,14 +109,14 @@ fn tiles19_trains_paged_resumes_bit_exactly_and_completes() -> Result<()> {
             .collect::<Vec<_>>()
     };
     assert_eq!(meta(&store), meta(&reference_store));
-    assert!(store.slots.len() == TILES && store.stats().peak_resident <= RESIDENT);
+    assert!(store.slots.len() == 19 && store.stats().peak_resident <= RESIDENT);
     // Routes left the resident set (so tiles were paged) and reached the outer ring (routes < 7).
     let counters = &resumed.counters;
-    let visited: Vec<usize> = (0..TILES)
+    let visited: Vec<usize> = (0..topology.tiles())
         .filter(|&tile| counters.anchor_visits[tile] + counters.local_visits[tile] > 0)
         .collect();
     assert!(visited.len() > RESIDENT, "only {visited:?} visited");
-    let outer = |&tile: &usize| geometry.routes(tile).is_ok_and(|routes| routes < 7);
+    let outer = |&tile: &usize| topology.routes(tile).is_ok_and(|routes| routes < 7);
     assert!(
         visited.iter().any(outer),
         "no outer-ring tile in {visited:?}"
@@ -126,7 +130,7 @@ fn tiles19_trains_paged_resumes_bit_exactly_and_completes() -> Result<()> {
     let result = complete_geometry(&config, &name, "the ", 4, geometry)?;
     assert_eq!(result["before_sha256"], result["after_sha256"]);
     assert!(result["generated_bytes"].as_u64().unwrap() > 0);
-    // A seven-tile manifest is refused by tile count, not misread, and left in place.
+    // A seven-tile manifest is refused by tile count, naming the radius setting, and left in place.
     let path = root
         .path
         .join("checkpoints")
@@ -135,11 +139,12 @@ fn tiles19_trains_paged_resumes_bit_exactly_and_completes() -> Result<()> {
     let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
     manifest["tiles"].as_array_mut().unwrap().truncate(7);
     std::fs::write(&path, serde_json::to_vec(&manifest)?)?;
-    let error = checkpoint::resume(&root.path, geometry, &identity, 2)
+    let error = checkpoint::resume(&root.path, geometry, topology, &identity, 2)
         .err()
         .unwrap();
-    assert!(format!("{error:#}")
-        .contains("has 7 tiles but this binary is built for 19; use the default build"));
+    assert!(
+        format!("{error:#}").contains("has 7 tiles but the run config's geometry.radius 2 has 19")
+    );
     assert!(path.exists());
     Ok(())
 }

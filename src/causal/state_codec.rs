@@ -1,4 +1,4 @@
-use super::geometry::{Geometry, EVIDENCE_RULE, MATRIX_COUNT, VOCAB};
+use super::geometry::{Geometry, Topology, EVIDENCE_RULE, MATRIX_COUNT, VOCAB};
 use super::predictor::Predictor;
 use super::shared::Shared;
 use super::tile::Tile;
@@ -140,7 +140,7 @@ pub(super) fn encode_tile(tile: &Tile) -> Result<Vec<u8>> {
         0,
         tile.id as u32,
         tile.version,
-        &tile.geometry.shapes(tile.id)?,
+        &tile.shapes()?,
         &tile.packed(),
     )
 }
@@ -148,6 +148,7 @@ pub(super) fn encode_tile(tile: &Tile) -> Result<Vec<u8>> {
 pub(super) fn decode_tile(
     bytes: &[u8],
     geometry: Geometry,
+    topology: &'static Topology,
     id: usize,
     version: u64,
 ) -> Result<Tile> {
@@ -157,9 +158,9 @@ pub(super) fn decode_tile(
         0,
         u32::try_from(id)?,
         version,
-        &geometry.shapes(id)?,
+        &geometry.shapes(topology, id)?,
     )?;
-    Tile::from_packed(geometry, id, version, &packed, EVIDENCE_RULE)
+    Tile::from_packed(geometry, topology, id, version, &packed, EVIDENCE_RULE)
 }
 
 pub(super) fn encode_shared(shared: &Shared) -> Result<Vec<u8>> {

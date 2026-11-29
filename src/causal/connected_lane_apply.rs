@@ -6,21 +6,30 @@ use super::connected_restart as restart;
 use super::connected_state::{Counters, State};
 use super::connected_store::Store;
 use super::connected_update::{self, Mode, UpdateMetrics};
-use super::geometry::TILES;
 use super::norm;
 use super::tile_gradients::TileGradients;
 use anyhow::Result;
 
-/// Per-tile sums of read-only local gradients and their contribution counts for one phase.
+/// Per-tile sums of read-only local gradients and their contribution counts for one phase;
+/// grown to the highest tile touched (tiles past it hold nothing).
 #[derive(Default)]
 pub(super) struct Accumulator {
-    sums: [Option<(TileGradients, u32)>; TILES],
-    exact: [bool; TILES],
+    sums: Vec<Option<(TileGradients, u32)>>,
+    exact: Vec<bool>,
 }
 
 impl Accumulator {
+    /// Grows both per-tile vectors to hold `tile`.
+    fn reserve(&mut self, tile: usize) {
+        if self.sums.len() <= tile {
+            self.sums.resize_with(tile + 1, || None);
+            self.exact.resize(tile + 1, false);
+        }
+    }
+
     /// Adds one lane visit's local gradient to `tile`'s running sum.
     pub fn add(&mut self, tile: usize, gradient: TileGradients) -> Result<()> {
+        self.reserve(tile);
         let slot = &mut self.sums[tile];
         if let Some((sum, count)) = slot {
             for (matrix_idx, (total, values)) in
@@ -40,6 +49,7 @@ impl Accumulator {
 
     /// Adds an exact anchor-route visit gradient to `tile`'s running sum and marks `tile` exact.
     pub fn add_exact(&mut self, tile: usize, gradient: TileGradients) -> Result<()> {
+        self.reserve(tile);
         self.exact[tile] = true;
         self.add(tile, gradient)
     }
@@ -49,13 +59,14 @@ impl Accumulator {
     pub fn exact_sum(
         &mut self,
         tile: usize,
-        geometry: super::geometry::Geometry,
+        (geometry, topology): (super::geometry::Geometry, &super::geometry::Topology),
         visits: u32,
     ) -> Result<&mut TileGradients> {
+        self.reserve(tile);
         self.exact[tile] = true;
         let (sum, count) = match &mut self.sums[tile] {
             Some(slot) => slot,
-            empty => empty.insert((TileGradients::zeros(geometry, tile)?, 0)),
+            empty => empty.insert((TileGradients::zeros(geometry, topology, tile)?, 0)),
         };
         *count += visits;
         Ok(sum)
@@ -73,7 +84,7 @@ impl Accumulator {
         store: &mut Store,
         options: &Options,
         rate: f64,
-        gains: &[f32; TILES],
+        gains: &[f32],
     ) -> Result<()> {
         for (tile, &gain) in gains.iter().enumerate() {
             if let Some(mean) = self.take_mean(tile) {
@@ -95,7 +106,7 @@ impl Accumulator {
 
     /// Removes `tile`'s sum, divides non-queued matrices by count, and returns `(mean, count)`.
     pub(super) fn take_mean_with_count(&mut self, tile: usize) -> Option<(TileGradients, u32)> {
-        let (mut mean, count) = self.sums[tile].take()?;
+        let (mut mean, count) = self.sums.get_mut(tile)?.take()?;
         for (matrix_idx, values) in mean.values.iter_mut().enumerate() {
             if super::gpu_live::skip_host_ffn_accum(matrix_idx) {
                 continue;
@@ -115,7 +126,7 @@ impl Accumulator {
         options: &Options,
         use_trust: bool,
     ) -> Result<()> {
-        for (tile, exact) in self.exact.into_iter().enumerate() {
+        for (tile, exact) in std::mem::take(&mut self.exact).into_iter().enumerate() {
             if self.sums[tile].is_none() {
                 continue;
             }
@@ -218,7 +229,7 @@ pub(super) fn update_routes(
     options: Options,
     rate: f64,
 ) -> Result<()> {
-    for tile in (0..TILES).filter(|&tile| routed(&options, trace, tile)) {
+    for tile in (0..state.topology.tiles()).filter(|&tile| routed(&options, trace, tile)) {
         let gradient = connected_anchor::route_gradient(
             store,
             state.geometry,

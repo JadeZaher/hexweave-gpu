@@ -11,6 +11,7 @@ use super::geometry::Geometry;
 use super::resident::ResidentStore;
 use super::state::State;
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::io::{Error as Io, ErrorKind};
@@ -26,9 +27,9 @@ fn core_resume_is_bit_exact_and_falls_back_past_corruption() -> Result<()> {
     let geometry = Geometry::candidate();
     let (out, mixed) = (fresh_temp("resume")?, fresh_temp("mixed")?);
     let _core = tuning::scoped(Knobs::core(0.003, 7));
-    let mut state = State::with_cursor(geometry, 7, drill.cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, drill.cursor(0)?)?;
     state.anchor_only = true;
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     train(&mut state, &mut store, &drill, 5)?;
     core_checkpoint::save(&out, &state, &store, "identity")?;
     let foreign = core_checkpoint::save(&mixed, &state, &store, "other")?;
@@ -44,7 +45,7 @@ fn core_resume_is_bit_exact_and_falls_back_past_corruption() -> Result<()> {
         Ok(std::fs::write(&tiles, bytes)?)
     };
     let refused = |run: &Path| -> Result<bool> {
-        let error = core_checkpoint::resume(run, geometry, "identity").err();
+        let error = core_checkpoint::resume(run, geometry, Topology::built(), "identity").err();
         Ok(format!("{:#}", error.context("resume succeeded")?).contains("different run identity"))
     };
     corrupt(&newest)?;
@@ -53,7 +54,8 @@ fn core_resume_is_bit_exact_and_falls_back_past_corruption() -> Result<()> {
         refused(&mixed)? && mixed_newest.exists(),
         "an older foreign checkpoint must stop resume before a corrupt newer one is quarantined"
     );
-    let foreign_load = core_checkpoint::load(&foreign, geometry, "identity").err();
+    let foreign_load =
+        core_checkpoint::load(&foreign, geometry, Topology::built(), "identity").err();
     for (error, quarantine) in [
         (anyhow::Error::from(Io::from(ErrorKind::NotFound)), true),
         (
@@ -79,7 +81,7 @@ fn core_resume_is_bit_exact_and_falls_back_past_corruption() -> Result<()> {
     std::fs::remove_dir_all(&mixed)?;
     let partial = out.join("checkpoints").join("a000000000015.partial");
     std::fs::create_dir_all(&partial)?;
-    let error = core_checkpoint::resume(&out, geometry, "other").err();
+    let error = core_checkpoint::resume(&out, geometry, Topology::built(), "other").err();
     assert!(format!("{:#}", error.context("foreign resume succeeded")?)
         .contains("different run identity"));
     assert!(
@@ -88,7 +90,8 @@ fn core_resume_is_bit_exact_and_falls_back_past_corruption() -> Result<()> {
     );
     tuning::install(Knobs::core(0.003, 7));
     let (mut resumed, mut store, path) =
-        core_checkpoint::resume(&out, geometry, "identity")?.context("no checkpoint resumed")?;
+        core_checkpoint::resume(&out, geometry, Topology::built(), "identity")?
+            .context("no checkpoint resumed")?;
     assert!(path.ends_with("a000000000005") && !newest.exists());
     assert!(
         partial.exists(),
@@ -112,11 +115,52 @@ fn core_resume_is_bit_exact_and_falls_back_past_corruption() -> Result<()> {
         "finds only quarantined ones",
     ] {
         assert!(
-            core_checkpoint::resume(&out, geometry, "identity").is_err(),
+            core_checkpoint::resume(&out, geometry, Topology::built(), "identity").is_err(),
             "resume that {attempt} must refuse a fresh start"
         );
     }
     std::fs::remove_dir_all(&out)?;
+    Ok(())
+}
+
+/// Radius 2 and 3 meshes (19, 37 tiles): save then load restores state, tiles, E and every latent
+/// (including the tied E's, stored as the tile count) bit for bit; a wrong radius gets the named refusal.
+#[test]
+fn core_checkpoint_round_trips_at_radius_two_and_three() -> Result<()> {
+    let source = assay()?;
+    let drill = Drill::new(&source, 7)?;
+    let geometry = Geometry::candidate();
+    for radius in [2, 3] {
+        let (topology, other) = (Topology::of(radius)?, Topology::of(radius - 1)?);
+        let out = fresh_temp(&format!("radius-{radius}"))?;
+        let _core = tuning::scoped(Knobs::core(0.003, 7));
+        let mut state = State::with_cursor(geometry, topology, 7, drill.cursor(0)?)?;
+        state.anchor_only = true;
+        let mut store = ResidentStore::new(geometry, topology, 7)?;
+        train(&mut state, &mut store, &drill, 2)?;
+        let keys: Vec<_> = tuning::export().0.into_iter().map(|(key, _)| key).collect();
+        assert!(
+            keys.contains(&tuning::EMBEDDING_KEY),
+            "no E latent at radius {radius}"
+        );
+        assert!(
+            keys.iter().any(|key| key.0 < topology.tiles()),
+            "no tile latent"
+        );
+        let saved = fingerprint(&state, &store)?;
+        let path = core_checkpoint::save(&out, &state, &store, "identity")?;
+        assert!(path.join("latent.bin").exists() && path.join("tiles.bin").exists());
+        tuning::install(Knobs::core(0.003, 7));
+        let (loaded, loaded_store) = core_checkpoint::load(&path, geometry, topology, "identity")?;
+        assert!(
+            fingerprint(&loaded, &loaded_store)? == saved,
+            "radius {radius} round trip"
+        );
+        let refusal = core_checkpoint::load(&path, geometry, other, "other").err();
+        let message = format!("{:#}", refusal.context("wrong radius loaded")?);
+        assert!(message.contains("set geometry.radius"), "{message}");
+        std::fs::remove_dir_all(&out)?;
+    }
     Ok(())
 }
 
@@ -130,9 +174,9 @@ fn best_checkpoint_selection_survives_repeats_and_ignores_other_runs() -> Result
     let geometry = Geometry::candidate();
     let out = fresh_temp("best")?;
     let _core = tuning::scoped(Knobs::core(0.003, 7));
-    let mut state = State::with_cursor(geometry, 7, drill.cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, drill.cursor(0)?)?;
     state.anchor_only = true;
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     train(&mut state, &mut store, &drill, 1)?;
     let mut best = core_best::best_so_far(&out, "identity", 16);
     for score in [2.0, 1.0, 3.0] {
@@ -185,15 +229,16 @@ fn float_forward_resume_is_bit_exact() -> Result<()> {
         ..Knobs::core(0.003, 7)
     };
     let _float = tuning::scoped(knobs);
-    let mut state = State::with_cursor(geometry, 7, drill.cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, drill.cursor(0)?)?;
     state.anchor_only = true;
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     train(&mut state, &mut store, &drill, 4)?;
     let saved = core_checkpoint::save(&out, &state, &store, "identity")?;
     train(&mut state, &mut store, &drill, 4)?;
     let uninterrupted = fingerprint(&state, &store)?;
     tuning::install(knobs);
-    let (mut resumed, mut store) = core_checkpoint::load(&saved, geometry, "identity")?;
+    let (mut resumed, mut store) =
+        core_checkpoint::load(&saved, geometry, Topology::built(), "identity")?;
     train(&mut resumed, &mut store, &drill, 4)?;
     assert!(
         fingerprint(&resumed, &store)? == uninterrupted,

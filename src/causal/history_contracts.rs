@@ -11,6 +11,7 @@ use super::resident::ResidentStore;
 use super::state::State;
 use super::telemetry;
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
@@ -25,9 +26,9 @@ fn drill_run(
     let _scope = tuning::scoped(knobs);
     telemetry::drain(0.0);
     let drill = Drill::new(source, 7)?;
-    let mut state = State::with_cursor(geometry, 7, drill.cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, drill.cursor(0)?)?;
     state.anchor_only = true;
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     let mut losses = Vec::with_capacity(usize::try_from(anchors)?);
     for _ in 0..anchors {
         match execution::step(&mut state, &mut store, &drill, false)? {
@@ -101,8 +102,8 @@ fn history_off_observe_returns_readout_loss_bit_for_bit() -> Result<()> {
     };
     let _scope = tuning::scoped(off);
     let drill = Drill::new(&source, 7)?;
-    let state = State::with_cursor(geometry, 7, drill.cursor(0)?)?;
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let state = State::with_cursor(geometry, Topology::built(), 7, drill.cursor(0)?)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     let prefix = state.shared.prefix(b"history off replay probe")?;
     let trace = forward_path(
         &mut store,
@@ -110,7 +111,7 @@ fn history_off_observe_returns_readout_loss_bit_for_bit() -> Result<()> {
         &prefix,
         vec![0.0; geometry.width],
         &mut None,
-        state.tile_versions,
+        state.tile_versions.clone(),
     )?;
     let expected = state.shared.readout(&trace.output)?.loss(b'z')?;
     let observed = Replay::default().observe(&state, &mut store, &prefix, &trace, b'z')?;

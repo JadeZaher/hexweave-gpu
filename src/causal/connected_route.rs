@@ -5,7 +5,6 @@ use super::connected_balance::{self as balance, Steer};
 use super::connected_config::{CreditMode, Options};
 use super::connected_state::State;
 use super::execution::destination;
-use super::geometry::TILES;
 use super::routing;
 use super::tile::{Forward, Tile};
 use super::tuning;
@@ -120,10 +119,10 @@ pub(super) fn draw(options: &Options, state: &State, key: &[u64], seed: u64) -> 
 }
 
 /// A pass's route choice: RNG (`None` is argmax) and per-destination-tile logit bonus.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Draw {
     pub random: Option<u64>,
-    pub bonus: Option<[f32; TILES]>,
+    pub bonus: Option<Vec<f32>>,
     /// Follow the fixed sweep path instead of choosing actions.
     pub sweep: bool,
 }
@@ -144,7 +143,6 @@ impl Draw {
         }
     }
 
-
     /// Chooses an action, each neighbour's logit raised by its destination's bonus when present.
     pub fn route(
         &mut self,
@@ -155,12 +153,13 @@ impl Draw {
         // An all-zero bonus (warm-up, neutral estimate) takes the untilted path bit for bit.
         let Some(bonus) = self
             .bonus
+            .as_deref()
             .filter(|bonus| bonus.iter().any(|&value| value != 0.0))
         else {
             return Ok((tile.route(forward, history, &mut self.random)?, None));
         };
         let policy = tile.route_probabilities(forward, history)?;
-        let mesh = super::geometry::mesh();
+        let mesh = tile.topology.mesh();
         let (mut adjusted, mut magnitude, mut neighbours) = (policy.clone(), 0.0f32, 0u16);
         for (action, probability) in adjusted.iter_mut().enumerate() {
             if let Some(next) = destination(mesh, tile.id, Some(action))? {

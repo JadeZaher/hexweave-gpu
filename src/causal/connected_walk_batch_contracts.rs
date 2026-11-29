@@ -8,6 +8,7 @@ use super::super::core_corpus::window_before;
 use super::super::geometry::Geometry;
 use super::contracts::{arm, knobs, options, text_corpus, wave};
 use super::ROUTES;
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 /// Clears this thread's peak, runs `run`, and asserts `0 < measured peak <= estimate`.
@@ -40,7 +41,12 @@ fn batched_walk_waves_and_evaluation_equal_per_visit_bitwise() -> Result<()> {
                 batch_visits,
                 ..options(inversion, turned)?
             };
-            let estimate = estimate_bytes(&options, Geometry::fixture(), corpus.window);
+            let estimate = estimate_bytes(
+                &options,
+                Geometry::fixture(),
+                Topology::built(),
+                corpus.window,
+            );
             let (mut state, mut store) = arm(&out.join(&name), &corpus, options)?;
             ROUTES.with(|log| log.take());
             let mut losses = Vec::new();

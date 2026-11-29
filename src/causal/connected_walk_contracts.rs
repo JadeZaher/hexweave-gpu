@@ -20,6 +20,7 @@ use super::super::tile_gradients::TileGradients;
 use super::super::tuning::{self, Knobs};
 use super::*;
 use super::{ARGMAX, ROUTES};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -57,10 +58,17 @@ pub(super) fn text_corpus(root: &Path) -> Result<Corpus> {
 
 /// A fresh state and capped store over `corpus` under `options`.
 pub(super) fn arm(root: &Path, corpus: &Corpus, options: Options) -> Result<(State, Store)> {
-    let state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
+    let state = State::new(
+        Geometry::fixture(),
+        Topology::built(),
+        7,
+        corpus.cursor(0)?,
+        &options,
+    )?;
     let mut store = Store::new_precision(
         &root.join("tiles"),
         Geometry::fixture(),
+        Topology::built(),
         7,
         options.workers,
         options.precision,
@@ -149,7 +157,7 @@ fn lambert_factor_and_inversion_invariants() -> Result<()> {
     assert_eq!(dwell(1.5), 1.0);
     let logits = [0.9f32, -0.4, 0.3, 1.7, -1.1, 0.2, 0.0];
     let legal: Vec<Option<usize>> = vec![Some(0), Some(1), None, Some(4), Some(5), Some(6), None];
-    let mut factors = [1.0f32; TILES];
+    let mut factors = vec![1.0f32; TILES];
     factors[4] = -2.0;
     let (base, _) = executed(&logits, &legal, Some(&factors))?;
     // Adding a constant to every logit changes nothing.
@@ -160,7 +168,7 @@ fn lambert_factor_and_inversion_invariants() -> Result<()> {
         .for_each(|(a, b)| assert!((a - b).abs() < 1e-6));
     // Masked slots get zero; an inverted liked move (slot 3 -> tile 4) loses mass.
     assert_eq!((base[2], base[6]), (0.0, 0.0));
-    let (plain, _) = executed(&logits, &legal, Some(&[1.0; TILES]))?;
+    let (plain, _) = executed(&logits, &legal, Some(&vec![1.0; TILES]))?;
     assert!(base[3] < plain[3]);
     // A disliked move (slot 1, centred logit < 0) is untouched by its own factor.
     factors[1] = 1.9;
@@ -172,10 +180,10 @@ fn lambert_factor_and_inversion_invariants() -> Result<()> {
 /// A fixture tile with synthetic decision inputs.
 fn decision_inputs(tile: usize) -> Result<(Tile, Mean)> {
     let geometry = Geometry::fixture();
-    let (d, r) = (geometry.width, geometry.routes(tile)?);
+    let (d, r) = (geometry.width, Topology::built().routes(tile)?);
     let wave = |n: usize, phase: f32| (0..n).map(|i| (i as f32 * 0.37 + phase).sin()).collect();
     Ok((
-        Tile::new(geometry, tile, 11)?,
+        Tile::new(geometry, Topology::built(), tile, 11)?,
         Mean {
             output: wave(d, 0.1),
             heads: wave(2 * d + r, 0.7),
@@ -187,7 +195,7 @@ fn decision_inputs(tile: usize) -> Result<(Tile, Mean)> {
 
 /// The walk's route gradient for `slot` scored on `distribution`.
 fn gradient(tile: &Tile, mean: &Mean, distribution: &[f32], slot: usize) -> Result<TileGradients> {
-    let mut gradient = TileGradients::zeros(tile.geometry, tile.id)?;
+    let mut gradient = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
     let features = (&mean.output[..], &mean.latent[..], &mean.history[..]);
     routing::policy_on(tile, features, distribution, slot, 0.75, &mut gradient)?;
     Ok(gradient)
@@ -202,7 +210,7 @@ fn walk_gradient_reduces_to_policy_gradient_and_maps_back_under_a_turn() -> Resu
     let (distribution, _) = executed(&logits, &open, None)?;
     let learned = routing::probabilities(&tile, &mean.output, &mean.heads, &mean.history)?;
     assert_eq!(distribution, learned);
-    let mut expected = TileGradients::zeros(tile.geometry, tile.id)?;
+    let mut expected = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
     let (output, heads, latent, history) = (&mean.output, &mean.heads, &mean.latent, &mean.history);
     routing::policy(
         &tile,
@@ -219,16 +227,20 @@ fn walk_gradient_reduces_to_policy_gradient_and_maps_back_under_a_turn() -> Resu
         expected.values
     );
     // Under turn k the taken tile maps back to the chosen slot and the gradient is unchanged.
-    let mut visited = [false; TILES];
+    let mut visited = vec![false; TILES];
     visited[START_TILE] = true;
     let plain = Steering {
+        topology: Topology::built(),
         visits: TILES,
         factors: None,
         turn: 0,
     };
     let base = decide(&plain, START_TILE, &logits, &visited, &mut None)?.expect("free move");
     for k in 1..6 {
-        let steering = Steering { turn: k, ..plain };
+        let steering = Steering {
+            turn: k,
+            ..plain.clone()
+        };
         let choice = decide(&steering, START_TILE, &logits, &visited, &mut None)?.expect("move");
         let back = unturn(choice.next, k);
         assert_eq!(mesh().neighbors(START_TILE)?[choice.slot], back);
@@ -247,15 +259,16 @@ fn walk_gradient_reduces_to_policy_gradient_and_maps_back_under_a_turn() -> Resu
 fn turned_walks_are_legal_on_the_mesh() -> Result<()> {
     for k in 0..6 {
         let steering = Steering {
+            topology: Topology::built(),
             visits: TILES,
             factors: None,
             turn: k,
         };
         let mut random = Some(0x5eed ^ k as u64);
-        let (mut tile, mut visited) = (START_TILE, [false; TILES]);
+        let (mut tile, mut visited) = (START_TILE, vec![false; TILES]);
         visited[START_TILE] = true;
         loop {
-            let routes = Geometry::fixture().routes(tile)?;
+            let routes = Topology::built().routes(tile)?;
             let logits: Vec<f32> = (0..routes).map(|i| ((i + tile) as f32).cos()).collect();
             let Some(choice) = decide(&steering, tile, &logits, &visited, &mut random)? else {
                 break;
@@ -303,8 +316,9 @@ fn evaluation_is_frozen_deterministic_and_resume_is_exact() -> Result<()> {
     assert_eq!(scores[0], scores[1]);
     assert_eq!(first.payloads()?, saved);
     drop((first, first_store));
-    let loaded = checkpoint::resume(&run, Geometry::fixture(), "identity", 2)?.unwrap();
-    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let loaded =
+        checkpoint::resume(&run, Geometry::fixture(), Topology::built(), "identity", 2)?.unwrap();
+    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     let mut store = loaded.store;
     store.set_paging(2, 0)?;
     wave(&mut resumed, &mut store, &corpus)?;

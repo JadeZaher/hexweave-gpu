@@ -27,7 +27,7 @@ impl Tile {
             norm::vector(prefix, memory.len())?;
         }
         if let Some(gradient) = gradients.as_deref() {
-            gradient.validate(self.geometry, self.id)?;
+            gradient.validate(self.geometry, self.topology, self.id)?;
         }
         let started = tile_lap(clock::GRAD_OBJECT, started);
         ensure!(
@@ -91,7 +91,7 @@ impl Tile {
         }
         let started = tile_lap(clock::ATTN_BWD, started);
         if let Some(gradient) = gradients {
-            gradient.validate(self.geometry, self.id)?;
+            gradient.validate(self.geometry, self.topology, self.id)?;
         }
         tile_lap(clock::GRAD_OBJECT, started);
         Ok((result, history_adjoint))

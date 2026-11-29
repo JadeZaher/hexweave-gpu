@@ -6,6 +6,7 @@ use super::evaluation::parse_answer;
 use super::generation::{generate, generate_story, lowest_maximum, Reason, Terminal};
 use super::geometry::{Geometry, VOCAB};
 use super::state::State;
+use crate::causal::geometry::Topology;
 use crate::ternary::TernaryMatrix;
 use anyhow::Result;
 
@@ -16,7 +17,7 @@ mod fixture;
 fn fixed_byte(preferred: Option<u8>) -> Result<(State, fixture::Store)> {
     let source = fixture::Source::new();
     let geometry = Geometry::fixture();
-    let mut state = State::with_cursor(geometry, 83, source.cursor())?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 83, source.cursor())?;
     let mut store = fixture::Store::new(83)?;
     let mut embedding = vec![0i8; geometry.width * VOCAB];
     if let Some(byte) = preferred {
@@ -26,7 +27,8 @@ fn fixed_byte(preferred: Option<u8>) -> Result<(State, fixture::Store)> {
     }
     state.shared.embedding = TernaryMatrix::from_values(geometry.width, VOCAB, &embedding)?;
     for tile in &mut store.tiles {
-        for (matrix, (rows, cols)) in tile.matrices.iter_mut().zip(geometry.shapes(tile.id)?) {
+        let shapes = tile.shapes()?;
+        for (matrix, (rows, cols)) in tile.matrices.iter_mut().zip(shapes) {
             *matrix = TernaryMatrix::from_values(rows, cols, &vec![0; rows * cols])?;
         }
     }
@@ -106,7 +108,7 @@ fn story_generation_uses_the_latest_window_beyond_context() -> Result<()> {
         ..super::tuning::Knobs::PINNED
     });
     let source = fixture::Source::new();
-    let state = State::with_cursor(Geometry::fixture(), 83, source.cursor())?;
+    let state = State::with_cursor(Geometry::fixture(), Topology::built(), 83, source.cursor())?;
     let mut store = fixture::Store::new(83)?;
     let long = generate_story(&state, &mut store, b"abcdefg", 3, 4, Greedy, &mut || {
         Ok(None)
@@ -129,7 +131,7 @@ fn story_window_replays_prompt_and_generated_history() -> Result<()> {
         ..super::tuning::Knobs::PINNED
     });
     let source = fixture::Source::new();
-    let state = State::with_cursor(Geometry::fixture(), 83, source.cursor())?;
+    let state = State::with_cursor(Geometry::fixture(), Topology::built(), 83, source.cursor())?;
     let mut store = fixture::Store::new(83)?;
     let prompt = b"abcdefg";
     let window = 4;
@@ -147,7 +149,7 @@ fn story_window_replays_prompt_and_generated_history() -> Result<()> {
     let mut replay = Replay::default();
     let mut visible = prompt.to_vec();
     let mut expected = Vec::new();
-    let mut routes = Routes::default();
+    let mut routes = Routes::new(state.topology.tiles());
     let mut reason = Reason::ByteBudget;
     let mut predictions = 0;
     let mut warmup_history_nonzero = false;
@@ -165,7 +167,7 @@ fn story_window_replays_prompt_and_generated_history() -> Result<()> {
             &prefix,
             history,
             &mut None,
-            state.tile_versions,
+            state.tile_versions.clone(),
         )?;
         let target = if position < prompt.len() {
             prompt[position]

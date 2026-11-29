@@ -13,6 +13,7 @@ use super::super::scratch_dir::ScratchDir;
 use super::super::storage_paths::digest;
 use super::super::tuning::{self, Knobs};
 use super::*;
+use crate::causal::geometry::Topology;
 
 /// Twenty bytes of train and held-out text: 24 anchors wrap the stream once at anchor 20.
 pub(super) const TEXT: &[u8; 20] = b"the cat sat. a dog.\x03";
@@ -101,8 +102,8 @@ fn frozen_replay_resume_and_generation_reproduce_training_rows() -> Result<()> {
     let path = ScratchDir::new("connected-context")?;
     let corpus = corpus(&path)?;
     let (geometry, options) = (Geometry::fixture(), options());
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
-    let mut store = Store::new(&path.join("tiles"), geometry, 7, 2)?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
+    let mut store = Store::new(&path.join("tiles"), geometry, Topology::built(), 7, 2)?;
     for _ in 0..24 {
         connected_step::step(&mut state, &mut store, &corpus, options, 0.003, false)?;
     }
@@ -124,14 +125,14 @@ fn frozen_replay_resume_and_generation_reproduce_training_rows() -> Result<()> {
         assert_eq!(rows.memory[range.clone()] == raw.memory[range], index == 4);
     }
     // (d) A resumed copy refills positions 20..23 under the same weights.
-    let mut resumed = State::restore(&state.payloads()?, geometry, 7)?;
+    let mut resumed = State::restore(&state.payloads()?, geometry, Topology::built(), 7)?;
     connected_context::refill(&mut resumed, &mut store, &corpus)?;
     let refilled: Vec<_> = (20..24).map(|key| held(&resumed, key)).collect();
     assert!(refilled.iter().all(Option::is_some) && held(&resumed, 19).is_none());
     // Training-order forward passes (frozen: no update) from offset 4 through 9.
     let mut training = Vec::new();
     for _ in 4..10 {
-        let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+        let revisions = store.revisions();
         let (_, _, trace) =
             connected_step::forward(&mut resumed, &mut store, &corpus, options, &revisions)?;
         let target = corpus.anchor_target(&resumed.cursor)?.byte;
@@ -211,7 +212,7 @@ fn refill_uses_the_live_anchor_draw(
     corpus: &Corpus,
 ) -> Result<()> {
     let sampled = |anchors: u64| -> Result<State> {
-        let mut copy = State::restore(&state.payloads()?, state.geometry, 7)?;
+        let mut copy = State::restore(&state.payloads()?, state.geometry, Topology::built(), 7)?;
         copy.options.route_training = RouteTraining::Sampled;
         (copy.cursor, copy.anchors) = (corpus.cursor(anchors)?, anchors);
         Ok(copy)
@@ -219,7 +220,7 @@ fn refill_uses_the_live_anchor_draw(
     let (mut live, mut refilled) = (sampled(24)?, sampled(25)?);
     connected_context::refill(&mut live, store, corpus)?;
     let options = live.options;
-    let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+    let revisions = store.revisions();
     connected_step::forward(&mut live, store, corpus, options, &revisions)?;
     connected_context::refill(&mut refilled, store, corpus)?;
     let state_at = |copy: &State| {
@@ -244,8 +245,20 @@ fn warm_up_observes_true_context_like_a_continuous_replay() -> Result<()> {
         history: true,
         ..options()
     };
-    let state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
-    let mut store = Store::new(&path.join("tiles"), Geometry::fixture(), 7, 2)?;
+    let state = State::new(
+        Geometry::fixture(),
+        Topology::built(),
+        7,
+        corpus.cursor(0)?,
+        &options,
+    )?;
+    let mut store = Store::new(
+        &path.join("tiles"),
+        Geometry::fixture(),
+        Topology::built(),
+        7,
+        2,
+    )?;
     let budget = Budget {
         started: Instant::now(),
         until: Duration::from_secs(60),

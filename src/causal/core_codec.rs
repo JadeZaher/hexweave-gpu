@@ -1,6 +1,6 @@
 //! Binary payloads of core checkpoints: length-prefixed tiles and little-endian latent state.
 
-use super::geometry::{Geometry, TILES};
+use super::geometry::{Geometry, Topology};
 use super::resident::ResidentStore;
 use super::state_codec::decode_tile;
 #[cfg(test)]
@@ -24,13 +24,20 @@ pub(super) fn encode_tiles(store: &ResidentStore) -> Result<Vec<u8>> {
 pub(super) fn decode_tiles(
     bytes: &[u8],
     geometry: Geometry,
-    versions: [u64; TILES],
+    versions: Vec<u64>,
 ) -> Result<ResidentStore> {
+    let topology = Topology::with_tiles(versions.len())?;
     let mut reader = Reader { bytes, offset: 0 };
-    let mut tiles = Vec::with_capacity(TILES);
+    let mut tiles = Vec::with_capacity(versions.len());
     for (id, version) in versions.into_iter().enumerate() {
         let length = usize::try_from(reader.u64()?)?;
-        tiles.push(decode_tile(reader.take(length)?, geometry, id, version)?);
+        tiles.push(decode_tile(
+            reader.take(length)?,
+            geometry,
+            topology,
+            id,
+            version,
+        )?);
     }
     ensure!(reader.offset == bytes.len(), "trailing tile bytes");
     ResidentStore::from_tiles(tiles, geometry)
@@ -38,7 +45,10 @@ pub(super) fn decode_tiles(
 
 /// Count, then per entry: owner, matrix, step, length, weights, interleaved moments.
 #[cfg(test)]
-pub(super) fn encode_latents(latents: &[((usize, usize), Latent)]) -> Result<Vec<u8>> {
+pub(super) fn encode_latents(
+    latents: &[((usize, usize), Latent)],
+    tiles: usize,
+) -> Result<Vec<u8>> {
     let mut bytes = (latents.len() as u64).to_le_bytes().to_vec();
     for ((owner, matrix), latent) in latents {
         ensure!(
@@ -46,7 +56,7 @@ pub(super) fn encode_latents(latents: &[((usize, usize), Latent)]) -> Result<Vec
             "latent moment shape"
         );
         for value in [
-            *owner as u64,
+            super::tuning::stored_owner(*owner, tiles) as u64,
             *matrix as u64,
             latent.step,
             latent.weights.len() as u64,
@@ -60,13 +70,13 @@ pub(super) fn encode_latents(latents: &[((usize, usize), Latent)]) -> Result<Vec
     Ok(bytes)
 }
 
-pub(super) fn decode_latents(bytes: &[u8]) -> Result<Latents> {
+pub(super) fn decode_latents(bytes: &[u8], tiles: usize) -> Result<Latents> {
     let mut reader = Reader { bytes, offset: 0 };
     let count = reader.u64()?;
     let mut latents = Vec::new();
     for _ in 0..count {
         let (owner, matrix) = (
-            usize::try_from(reader.u64()?)?,
+            super::tuning::loaded_owner(usize::try_from(reader.u64()?)?, tiles),
             usize::try_from(reader.u64()?)?,
         );
         let (step, length) = (reader.u64()?, usize::try_from(reader.u64()?)?);
@@ -150,9 +160,9 @@ mod tests {
                 },
             ),
         ];
-        let encoded = encode_latents(&values)?;
-        assert_eq!(encode_latents(&decode_latents(&encoded)?)?, encoded);
-        assert!(decode_latents(&encoded[..encoded.len() - 1]).is_err());
+        let encoded = encode_latents(&values, 7)?;
+        assert_eq!(encode_latents(&decode_latents(&encoded, 7)?, 7)?, encoded);
+        assert!(decode_latents(&encoded[..encoded.len() - 1], 7).is_err());
         Ok(())
     }
 }

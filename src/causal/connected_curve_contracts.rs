@@ -10,6 +10,7 @@ use super::tile::Tile;
 use super::tile_gradients::{TileGradients, A, CURVE, DOWN, G, P, U};
 use super::tuning::{self, Knobs};
 use super::{connected_step, ffn, pulse};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 #[path = "execution_fixture.rs"]
@@ -33,7 +34,7 @@ fn shared_memory_changes_knots_and_knot_adjoints_match_finite_differences() -> R
         connected: true,
         ..Knobs::PINNED
     });
-    let tile = Tile::new(Geometry::fixture(), 3, 37)?;
+    let tile = Tile::new(Geometry::fixture(), Topology::built(), 3, 37)?;
     let input: Vec<_> = (0..16).map(|j| (j as f32 * 0.31).sin()).collect();
     let history: Vec<_> = (0..16).map(|j| 0.12 * (j as f32 * 0.27).cos()).collect();
     let controls = pulse::forward(&tile, &input, &history)?.curve_controls();
@@ -60,7 +61,7 @@ fn shared_memory_changes_knots_and_knot_adjoints_match_finite_differences() -> R
 
 #[test]
 fn connected_curve_saturates_outside_the_knots_and_other_paths_extrapolate() -> Result<()> {
-    let tile = Tile::new(Geometry::fixture(), 3, 7)?;
+    let tile = Tile::new(Geometry::fixture(), Topology::built(), 3, 7)?;
     let knots = [-1.0f32, 0.25, 0.5];
     // Controls place channel 0's knot heights (at z = -2, 0, 2) exactly on `knots`.
     let mut controls = [0.0; 3];
@@ -140,7 +141,7 @@ fn check_visit_adjoints(slice_mode: SliceMode, visit_norm: bool) -> Result<()> {
     let upstream: Vec<_> = (0..16)
         .map(|j| 0.03 * (j as f32 + 1.0).sin() + 0.02 * visible[j])
         .collect();
-    let mut gradient = TileGradients::zeros(tile.geometry, tile.id)?;
+    let mut gradient = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
     let correction = tile.backward(
         &input,
         &memory,
@@ -227,9 +228,15 @@ fn credit_modes_step_anchor_and_hybrid_paths_with_windowed_slicing() -> Result<(
             ..Knobs::core(0.003, 7)
         });
         let dir = scratch.join(format!("mode-{slot}"));
-        let mut state = State::new(geometry, 7, source.cursor(), &options)?;
-        let mut store =
-            Store::new_precision(&dir, geometry, 7, options.workers, options.precision)?;
+        let mut state = State::new(geometry, Topology::built(), 7, source.cursor(), &options)?;
+        let mut store = Store::new_precision(
+            &dir,
+            geometry,
+            Topology::built(),
+            7,
+            options.workers,
+            options.precision,
+        )?;
         for _ in 0..2 {
             connected_step::step(&mut state, &mut store, &source, options, 0.003, false)?;
         }

@@ -8,6 +8,7 @@ use super::super::scratch_dir::ScratchDir;
 use super::super::storage_paths::digest;
 use super::super::tuning::{self, Knobs};
 use super::*;
+use crate::causal::geometry::Topology;
 
 /// The test's scratch directory; dropping the guard removes it, also on failure.
 fn root() -> Result<ScratchDir> {
@@ -78,8 +79,8 @@ fn measured_replay_preserves_training_state_and_stop_reports_no_scores() -> Resu
         visits: 1,
         ..connected_config::Options::default()
     };
-    let state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
-    let mut store = Store::new(&path.join("tiles"), geometry, 7, 2)?;
+    let state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
+    let mut store = Store::new(&path.join("tiles"), geometry, Topology::built(), 7, 2)?;
     let before = state.payloads()?;
     let assessment = Options {
         budget_seconds: 10,
@@ -124,10 +125,10 @@ fn story_boundaries_trace_real_logits_and_keep_generated_evidence_distinct() -> 
         visits: 1,
         ..connected_config::Options::default()
     };
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
     state.shared.embedding =
         TernaryMatrix::from_values(geometry.width, VOCAB, &vec![0; geometry.width * VOCAB])?;
-    let mut store = Store::new(&path.join("tiles"), geometry, 7, 2)?;
+    let mut store = Store::new(&path.join("tiles"), geometry, Topology::built(), 7, 2)?;
     let before = state.payloads()?;
     let mut generate = |prompt, window, decode| {
         generate_frozen_with_options(
@@ -215,13 +216,16 @@ fn labels_reach_fits_and_lanes_but_scores_stay_target_free() -> Result<()> {
         visits: 2,
         ..connected_config::Options::default()
     };
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
-    let mut store = Store::new(&path.join("tiles"), geometry, 7, 2)?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
+    let mut store = Store::new(&path.join("tiles"), geometry, Topology::built(), 7, 2)?;
     for _ in 0..8 {
         super::super::connected_step::step(&mut state, &mut store, &corpus, options, 0.003, false)?;
     }
     // Observed fits saw real labels: every row's label block (columns 3d..4d) left its seed.
-    let (d, seeded) = (geometry.width, Predictor::new(geometry, 7)?);
+    let (d, seeded) = (
+        geometry.width,
+        Predictor::new(geometry, Topology::built(), 7)?,
+    );
     for start in (0..d).map(|row| row * (4 * d + 2)) {
         let block = start + 3 * d..start + 4 * d;
         assert_ne!(
@@ -234,7 +238,7 @@ fn labels_reach_fits_and_lanes_but_scores_stay_target_free() -> Result<()> {
     // From bit-identical states, the lanes' own predicted corrections follow the label byte.
     let prefix = state.shared.prefix(b"abc")?;
     let mut lanes = |byte| -> Result<Vec<Vec<f32>>> {
-        let mut copy = State::restore(&state.payloads()?, geometry, 7)?;
+        let mut copy = State::restore(&state.payloads()?, geometry, Topology::built(), 7)?;
         let start = copy.epoch;
         super::super::connected_lanes::replay(&mut copy, &mut store, &prefix, byte, options)?;
         let published = copy.memory.records.into_iter();

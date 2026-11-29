@@ -1,8 +1,11 @@
 //! `connected.restart` controls and admission; see CONNECTED.md §Warm restarts.
 
-use super::geometry::TILES;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
+
+#[path = "connected_restart_dial.rs"]
+mod dial;
+pub(super) use dial::Plasticity;
 
 /// Revision lag past which a tile's gain and memory records expire (`Gain::value_at`, `eligible`).
 const REVISION_LAG: u32 = 8;
@@ -59,7 +62,7 @@ pub(super) struct Restart {
     pub replay: u32,
     /// Initial per-tile plasticity dial; absent is all 1.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plasticity: Option<[f64; TILES]>,
+    pub plasticity: Option<Plasticity>,
     #[serde(default, skip_serializing_if = "is_restart_law")]
     pub law: Law,
 }

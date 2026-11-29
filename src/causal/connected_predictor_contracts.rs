@@ -5,6 +5,7 @@ use super::connected_predictor::Predictor;
 use super::connected_signal::{cosine, length, Kind, Record};
 use super::geometry::Geometry;
 use super::{norm, tuning};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 const TILE: usize = 3;
@@ -52,7 +53,7 @@ fn stream(geometry: Geometry, step: u64, scale: f32, kind: Kind) -> Record {
 fn predictor_uses_only_observed_evidence_and_continues_exactly() -> Result<()> {
     let geometry = Geometry::fixture();
     let d = geometry.width;
-    let mut predictor = Predictor::new(geometry, 7)?;
+    let mut predictor = Predictor::new(geometry, Topology::built(), 7)?;
     assert_eq!(predictor.trust(TILE), 0.0);
     let initial = predictor.clone();
     // Unobserved evidence and malformed labels are refused before anything changes.
@@ -142,7 +143,7 @@ fn calibrated_predictor_trusts_consistent_targets_and_shrinks_alternating_ones()
     // One observed byte throughout: its label cannot explain the sign alternation.
     let target = label(geometry.width, 0)?;
     for (odd_sign, trust_range, norm_range, min_cosine) in cases {
-        let mut predictor = Predictor::new(geometry, 7)?;
+        let mut predictor = Predictor::new(geometry, Topology::built(), 7)?;
         for step in 0..400 {
             let sign = if step % 2 == 1 { odd_sign } else { 1.0 };
             let record = stream(geometry, step, 0.01 * sign, Kind::Observed);
@@ -172,7 +173,7 @@ fn predictor_learns_label_conditioned_credit_only_through_the_target_feature() -
     let d = geometry.width;
     // (label visible to the predictor, final trust range, minimum mean prefit cosine of the tail)
     for (visible, trust_range, min_cosine) in [(true, 0.5..=1.0, 0.8), (false, 0.0..=0.1, -1.0)] {
-        let mut predictor = Predictor::new(geometry, 7)?;
+        let mut predictor = Predictor::new(geometry, Topology::built(), 7)?;
         let mut tail_cosine = 0.0;
         for step in 0..1000 {
             // The readout's label term: correction `-k * target` plus small independent noise.

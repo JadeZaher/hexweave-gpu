@@ -17,6 +17,7 @@ use super::core_corpus::Corpus;
 use super::core_schedule::Decay;
 use super::geometry::{Geometry, TILES};
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 use std::path::Path;
 
@@ -48,9 +49,11 @@ fn tiles(state: &State) -> Result<&[TileRestart]> {
     state.restarts.as_deref().context("missing restart state")
 }
 
-fn visits(state: &State) -> [u64; TILES] {
+fn visits(state: &State) -> Vec<u64> {
     let counters = &state.counters;
-    std::array::from_fn(|t| counters.local_visits[t] + counters.anchor_visits[t])
+    (0..TILES)
+        .map(|t| counters.local_visits[t] + counters.anchor_visits[t])
+        .collect()
 }
 
 /// ||ema - reference|| / ||reference||, recomputed independently of `TileSignal::distance`.
@@ -79,8 +82,9 @@ fn round_trip(run: &Path, state: &mut State, mut store: Store, corpus: &Corpus) 
     let continued = steps(state, &mut store, corpus, 4)?;
     drop(store);
     let mut loaded =
-        checkpoint::resume(run, Geometry::fixture(), "identity", 2)?.context("none")?;
-    let mut restored = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+        checkpoint::resume(run, Geometry::fixture(), Topology::built(), "identity", 2)?
+            .context("none")?;
+    let mut restored = State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     assert_eq!(
         steps(&mut restored, &mut loaded.store, corpus, 4)?,
         continued
@@ -103,7 +107,7 @@ fn stagger_spaces_restarts_and_forget_false_keeps_records() -> Result<()> {
     };
     // Keep the prioritized buffer: forget = false must also leave it filled.
     let (mut state, mut store) = start(&out.join("run"), &corpus, &options(Some(restart)))?;
-    let (mut last, mut kept, mut waited, mut served) = (None, 0, [false; TILES], 0);
+    let (mut last, mut kept, mut waited, mut served) = (None, 0, vec![false; TILES], 0);
     for _ in 0..30 {
         let before: Vec<u64> = tiles(&state)?.iter().map(|e| e.restarts).collect();
         steps(&mut state, &mut store, &corpus, 1)?;
@@ -201,7 +205,7 @@ fn restart_replay_steps_only_the_restarted_tile_below_its_position() -> Result<(
     assert!(entry.replays == 1 && replays <= 1);
     // The base arm holds the replay arm's state just before its replay; replay there.
     let position = *entry.recent.back().context("empty ring")?;
-    let revisions = std::array::from_fn(|t| base_store.slots[t].meta.revision);
+    let revisions = base_store.revisions();
     assert!(base
         .memory
         .records

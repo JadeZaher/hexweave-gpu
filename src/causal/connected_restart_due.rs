@@ -3,7 +3,6 @@
 
 use super::connected_restart::TileRestart;
 use super::connected_restart_config::{Law, Restart};
-use super::geometry::TILES;
 
 /// Whether `entry` is due under a discrete-restart `config`.
 fn is_due(entry: &TileRestart, config: Restart) -> bool {
@@ -13,7 +12,7 @@ fn is_due(entry: &TileRestart, config: Restart) -> bool {
 /// Tiles restarting now: every due tile, or under `stagger` at most one once the window passed,
 /// the longest-waiting first (ties: larger drift / bar, then lowest id).
 pub(super) fn due(tiles: &[TileRestart], config: Restart, anchors: u64) -> Vec<usize> {
-    let due = (0..TILES).filter(|&tile| is_due(&tiles[tile], config));
+    let due = (0..tiles.len()).filter(|&tile| is_due(&tiles[tile], config));
     if config.stagger == 0 {
         return due.collect();
     }
@@ -78,7 +77,8 @@ pub(super) fn restart(entry: &mut TileRestart, config: Restart, threshold: f64, 
 
 #[cfg(test)]
 mod tests {
-    use super::{due, Restart, TileRestart, TILES};
+    use super::{due, Restart, TileRestart};
+    use crate::causal::geometry::TILES;
 
     #[test]
     fn stagger_waits_out_the_window_then_serves_the_longest_due() {

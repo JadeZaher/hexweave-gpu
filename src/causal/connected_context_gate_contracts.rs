@@ -11,6 +11,7 @@ use super::super::scratch_dir::ScratchDir;
 use super::super::tuning::{self, Knobs};
 use super::context_contracts::{corpus, options, TEXT};
 use super::*;
+use crate::causal::geometry::Topology;
 
 #[test]
 fn gate_trains_from_zero_survives_a_checkpoint_and_is_read_by_frozen_replays() -> Result<()> {
@@ -25,8 +26,8 @@ fn gate_trains_from_zero_survives_a_checkpoint_and_is_read_by_frozen_replays() -
         ..options()
     };
     let geometry = Geometry::fixture();
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &gated)?;
-    let mut store = Store::new(&path.join("tiles"), geometry, 7, 2)?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &gated)?;
+    let mut store = Store::new(&path.join("tiles"), geometry, Topology::built(), 7, 2)?;
     // A fresh gate is exactly 0, which leaves every row raw even where states are buffered.
     let mut buffer = Context::new(8);
     (1..3u64).for_each(|key| buffer.push(key, vec![0.5; geometry.width]));
@@ -37,9 +38,15 @@ fn gate_trains_from_zero_survives_a_checkpoint_and_is_read_by_frozen_replays() -
     for _ in 0..6 {
         connected_step::step(&mut state, &mut store, &corpus, gated, 0.003, false)?;
     }
-    let restored = State::restore(&state.payloads()?, geometry, 7)?.gate;
+    let restored = State::restore(&state.payloads()?, geometry, Topology::built(), 7)?.gate;
     assert!(restored == state.gate && restored.is_some_and(|g| g.weights[0] != 0.0 && g.step == 6));
-    let plain = State::new(geometry, 7, corpus.cursor(0)?, &options())?;
+    let plain = State::new(
+        geometry,
+        Topology::built(),
+        7,
+        corpus.cursor(0)?,
+        &options(),
+    )?;
     assert!(!String::from_utf8(plain.payloads()?["connected.json"].clone())?.contains("\"gate\""));
     // A frozen replay builds its rows with the checkpoint's trained g, not 0 and not raw.
     let trained = connected_context_gate::value(&state.gate);

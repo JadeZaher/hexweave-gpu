@@ -220,7 +220,7 @@ fn teach(
         let gap: Vec<f32> = frame.output.iter().zip(read).map(|(y, s)| y - s).collect();
         let scale = (norm / super::connected_signal::length(&gap).max(1e-12)) as f32;
         let direction: Vec<f32> = gap.iter().map(|value| value * scale).collect();
-        let mut pulled = TileGradients::zeros(geometry, frame.tile)?;
+        let mut pulled = TileGradients::zeros(geometry, store.topology, frame.tile)?;
         store.read(frame.tile, |tile| {
             ensure!(
                 tile.version == frame.version,

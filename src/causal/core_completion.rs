@@ -57,7 +57,10 @@ pub(super) fn complete_options(
     );
     let config: Config = serde_json::from_slice(&std::fs::read(config_path)?)?;
     config.validate()?;
-    ensure!(fits(config.geometry().context), "prompt exceeds model context");
+    ensure!(
+        fits(config.geometry().context),
+        "prompt exceeds model context"
+    );
     if config.connected.is_some() {
         let decode = super::connected_decode::Options { decoder, ..decode };
         return super::connected_completion::complete(&config, checkpoint, prompt, limit, decode);
@@ -77,7 +80,8 @@ pub(super) fn complete_options(
     let identity = config.identity()?;
     tuning::install(config.knobs());
     let path = config.out.join("checkpoints").join(checkpoint);
-    let (state, mut store) = core_checkpoint::load(&path, config.geometry(), &identity)?;
+    let (state, mut store) =
+        core_checkpoint::load(&path, config.geometry(), config.topology()?, &identity)?;
     ensure!(
         state.cursor.data.schema == "byte-corpus-v1"
             && &state.cursor.data.manifest_sha256 == manifest
@@ -138,7 +142,7 @@ fn completion_uses_a_verified_checkpoint_without_mutating_it() -> Result<()> {
         "kind": "corpus", "root": corpus.path(), "manifest_sha256": manifest,
         "window": 512 }, "seed": 7, "rate": 0.003, "anchors": 1, "wall_seconds": 1,
         "checkpoint_every": 1, "eval_every": 1, "eval_cases": 1, "resume": false,
-        "tiles": super::geometry::TILES });
+        "tiles": super::geometry::Topology::built().tiles() });
     std::fs::write(&config_path, serde_json::to_vec(&document)?)?;
     let config: Config = serde_json::from_value(document.clone())?;
     let _guard = tuning::scoped(config.knobs());
@@ -147,9 +151,10 @@ fn completion_uses_a_verified_checkpoint_without_mutating_it() -> Result<()> {
     cursor.data.schema = "byte-corpus-v1".into();
     cursor.data.manifest_sha256 = manifest;
     cursor.data.dataset_version = "window-512".into();
-    let mut state = State::with_cursor(Geometry::candidate(), 7, cursor)?;
+    let topology = super::geometry::Topology::built();
+    let mut state = State::with_cursor(Geometry::candidate(), topology, 7, cursor)?;
     state.anchor_only = true;
-    let store = ResidentStore::new(state.geometry, 7)?;
+    let store = ResidentStore::new(state.geometry, topology, 7)?;
     let checkpoint = core_checkpoint::save(&out, &state, &store, &config.identity()?)?;
     let before = std::fs::read(checkpoint.join("manifest.json"))?;
     let result = complete(&config_path, "a000000000000", "X", 3)?;
@@ -172,7 +177,7 @@ fn completion_uses_a_verified_checkpoint_without_mutating_it() -> Result<()> {
     assert_eq!(sample(0.9, 3)?["raw_bytes"], sample(0.9, 3)?["raw_bytes"]);
     assert_ne!(sample(0.9, 3)?["raw_bytes"], sample(0.9, 4)?["raw_bytes"]);
     assert!(sample(0.0, 3).is_err());
-    tuning::ripple_latents(&[((super::geometry::TILES, 0), &state.shared.embedding)])?;
+    tuning::ripple_latents(&[(tuning::EMBEDDING_KEY, &state.shared.embedding)])?;
     let (sentinel, _) = tuning::export();
     tuning::import(sentinel, 37);
     let before_optimizer = tuning::export();

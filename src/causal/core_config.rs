@@ -1,13 +1,17 @@
 //! Core run configuration: data kinds, validation and the persisted run identity; see AGENTS.md §core.
 
 use super::core_checkpoint::PROTOCOL;
-use super::geometry::Geometry;
+use super::geometry::{Geometry, Topology};
 use super::storage_paths::digest;
 use super::tuning::Knobs;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Component, PathBuf};
+
+#[path = "core_config_geometry.rs"]
+mod geometry_block;
+pub(super) use geometry_block::GeometryBlock;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
@@ -69,16 +73,13 @@ pub(super) struct Config {
     pub connected: Option<super::connected_config::Options>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_eval: Option<super::connected_eval_config::Options>,
-    /// Compiled tile count the run needs; absent means 7. Checked, never run identity.
+    /// Tile count (7, 19 or 37), an alias of `geometry.radius`; absent means 7. Enters the run
+    /// identity only through the count, and only when it is not 7.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tiles: Option<usize>,
-    /// Tile shape (CONNECTED.md §Geometry settings); absent means the candidate shape.
-    #[serde(default, skip_serializing_if = "is_candidate_geometry")]
-    pub geometry: Option<Geometry>,
-}
-
-fn is_candidate_geometry(value: &Option<Geometry>) -> bool {
-    value.is_none_or(|geometry| geometry == Geometry::candidate())
+    /// Tile shape and radius (CONNECTED.md §Geometry settings); absent means the candidate shape.
+    #[serde(default, skip_serializing_if = "geometry_block::is_default_block")]
+    pub geometry: Option<GeometryBlock>,
 }
 
 fn default_batch() -> u32 {
@@ -104,13 +105,17 @@ fn is_default_eval_spans(value: &usize) -> bool {
 impl Config {
     /// The run's tile shape: the configured `geometry` block, else the candidate.
     pub fn geometry(&self) -> Geometry {
-        self.geometry.unwrap_or_else(Geometry::candidate)
+        self.geometry
+            .map_or_else(Geometry::candidate, GeometryBlock::shape)
+    }
+
+    /// The run's tile count dial: `geometry.radius`, else the `tiles` alias, else 7 tiles.
+    pub fn topology(&self) -> Result<&'static Topology> {
+        geometry_block::topology(self.geometry.and_then(|block| block.radius), self.tiles)
     }
 
     pub fn validate(&self) -> Result<()> {
-        if let Some(mismatch) = super::geometry::tile_mismatch(self.tiles.unwrap_or(7)) {
-            anyhow::bail!("run config needs {mismatch}");
-        }
+        self.topology()?;
         self.geometry().validate()?;
         // Science QA evaluation (`evaluation::evaluate`) and the v2 core path require the candidate.
         ensure!(
@@ -214,8 +219,9 @@ impl Config {
             value["connected"] = serde_json::to_value(options)?;
         }
         // Seven-tile identities predate this key, so only other tile counts record it.
-        if super::geometry::TILES != 7 {
-            value["tiles"] = json!(super::geometry::TILES);
+        let tiles = self.topology()?.tiles();
+        if tiles != 7 {
+            value["tiles"] = json!(tiles);
         }
         Ok(digest(&serde_json::to_vec(&value)?))
     }

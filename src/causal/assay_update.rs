@@ -39,7 +39,7 @@ pub(super) fn draw(base: u64, coordinate: usize) -> f64 {
 }
 
 /// Profile E update shared by the assay ledger and the core path; None keeps the pinned rule.
-pub(super) fn tuned(shared: &mut Shared, gradient: &[f32]) -> Result<Option<u64>> {
+pub(super) fn tuned(shared: &mut Shared, tiles: usize, gradient: &[f32]) -> Result<Option<u64>> {
     let knobs = super::tuning::current();
     let Some(rate) = knobs.embed_rate else {
         return Ok(None);
@@ -49,8 +49,8 @@ pub(super) fn tuned(shared: &mut Shared, gradient: &[f32]) -> Result<Option<u64>
         .version
         .checked_add(1)
         .context("E version overflow")?;
-    let key = (super::geometry::TILES, 0);
-    let moved = super::tuning::update(&knobs, rate, key, &mut shared.embedding, gradient)?;
+    let key = super::tuning::EMBEDDING_KEY;
+    let moved = super::tuning::update(&knobs, rate, key, tiles, &mut shared.embedding, gradient)?;
     if moved > 0 {
         shared.version = next;
     }
@@ -59,6 +59,7 @@ pub(super) fn tuned(shared: &mut Shared, gradient: &[f32]) -> Result<Option<u64>
 
 pub(super) fn apply(
     shared: &mut Shared,
+    tiles: usize,
     gradient: &[f32],
     rule: Rule,
     seed: u64,
@@ -69,7 +70,7 @@ pub(super) fn apply(
         .version
         .checked_add(1)
         .context("E version overflow")?;
-    if let Some(moved) = tuned(shared, gradient)? {
+    if let Some(moved) = tuned(shared, tiles, gradient)? {
         return Ok(Metrics {
             attempts: moved,
             clamped: 0,

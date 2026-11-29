@@ -165,7 +165,7 @@ fn teacher<S: TileStore, F: FnMut() -> Result<Option<Terminal>>>(
                 &prefix,
                 history,
                 &mut None,
-                state.tile_versions,
+                state.tile_versions.clone(),
             )?;
             let loss = replay.observe(state, store, &prefix, &trace, target)?;
             losses.add(loss, row.masks.kind(offset))?;

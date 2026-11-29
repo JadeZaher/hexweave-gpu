@@ -1,4 +1,4 @@
-use super::geometry::{Geometry, MATRIX_COUNT};
+use super::geometry::{Geometry, Topology, MATRIX_COUNT};
 use super::norm;
 use anyhow::{ensure, Result};
 
@@ -21,17 +21,17 @@ pub(super) struct TileGradients {
 }
 
 impl TileGradients {
-    pub fn zeros(geometry: Geometry, id: usize) -> Result<Self> {
+    pub fn zeros(geometry: Geometry, topology: &Topology, id: usize) -> Result<Self> {
         geometry.validate()?;
-        let shapes = geometry.shapes(id)?;
+        let shapes = geometry.shapes(topology, id)?;
         let values = std::array::from_fn(|i| vec![0.0; shapes[i].0 * shapes[i].1]);
         let counted = values.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<f32>();
         super::live_bytes::grow(counted);
         Ok(Self { values, counted })
     }
 
-    pub fn validate(&self, geometry: Geometry, id: usize) -> Result<()> {
-        for (values, (r, c)) in self.values.iter().zip(geometry.shapes(id)?) {
+    pub fn validate(&self, geometry: Geometry, topology: &Topology, id: usize) -> Result<()> {
+        for (values, (r, c)) in self.values.iter().zip(geometry.shapes(topology, id)?) {
             norm::vector(values, r * c)?;
         }
         Ok(())

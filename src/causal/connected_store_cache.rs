@@ -18,7 +18,10 @@ impl Store {
                 .iter()
                 .enumerate()
                 .filter(|(_, live)| **live && !self.precision.is_ternary())
-                .map(|(id, _)| self.geometry.tile_coefficients(id).unwrap_or(0) * 4)
+                .map(|(id, _)| {
+                    let coefficients = self.geometry.tile_coefficients(self.topology, id);
+                    coefficients.unwrap_or(0) * 4
+                })
                 .sum::<usize>();
         self.stats.peak_view_bytes = self
             .stats
@@ -63,8 +66,14 @@ impl Store {
                 let slot = &self.slots[id];
                 // A working blob this process wrote may skip the sha256 verify (`verify_tiles` false).
                 let trusted = !self.verify && self.written[id].as_deref() == Some(&slot.meta.hash);
-                let result =
-                    connected_store_read::load(&slot.path, self.geometry, id, &slot.meta, !trusted);
+                let result = connected_store_read::load(
+                    &slot.path,
+                    self.geometry,
+                    self.topology,
+                    id,
+                    &slot.meta,
+                    !trusted,
+                );
                 self.stats.read_seconds += start.elapsed().as_secs_f64();
                 match result {
                     Ok(value) => {

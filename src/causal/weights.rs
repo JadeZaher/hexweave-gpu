@@ -1,7 +1,6 @@
 //! Weight products for tiles and the tied embedding: ternary kernels, or each matrix's f32 latent
 //! weights in float-forward mode (`tuning::Knobs::float_forward`); see AGENTS.md §core.
 
-use super::geometry::TILES;
 use super::norm;
 use super::shared::Shared;
 use super::tile::Tile;
@@ -200,7 +199,7 @@ impl Shared {
             );
             return Ok((0..rows).map(|row| weights[row * cols + index]).collect());
         }
-        match tuning::with_float((TILES, 0), |w| -> Result<Vec<f32>> {
+        match tuning::with_float(tuning::EMBEDDING_KEY, |w| -> Result<Vec<f32>> {
             ensure!(
                 index < cols && w.len() == rows * cols,
                 "embedding latent shape"
@@ -225,7 +224,7 @@ impl Shared {
             norm::scale_in_place(&mut out, scale)?;
             return Ok(out);
         }
-        project((TILES, 0), &self.embedding, input, scale)
+        project(tuning::EMBEDDING_KEY, &self.embedding, input, scale)
     }
 
     /// `scale * E^T x` (the readout logits).
@@ -241,6 +240,6 @@ impl Shared {
             norm::scale_in_place(&mut out, scale)?;
             return Ok(out);
         }
-        transpose((TILES, 0), &self.embedding, input, scale)
+        transpose(tuning::EMBEDDING_KEY, &self.embedding, input, scale)
     }
 }
