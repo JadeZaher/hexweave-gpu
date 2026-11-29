@@ -2,7 +2,7 @@
 
 use super::super::{connected_config, connected_step};
 use super::*;
-use crate::causal::geometry::Topology;
+use crate::causal::geometry::{Topology, TILES};
 
 pub(super) struct Fixture {
     pub(super) config: Config,
@@ -50,7 +50,7 @@ fn fixture_shape(
         "data":{"kind":"corpus","root":corpus,
         "manifest_sha256":manifest,"window":8},"seed":7,"rate":0.003,
         "anchors":8,"wall_seconds":60,"checkpoint_every":8,"eval_every":8,
-        "eval_cases":1,"resume":false,"connected":options}))?;
+        "eval_cases":1,"resume":false,"connected":options,"tiles":TILES}))?;
     let mut config = config;
     // Paging keys are never serialized, so they reach the config only directly.
     config.connected = Some(options);

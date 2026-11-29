@@ -149,7 +149,7 @@ fn story_window_replays_prompt_and_generated_history() -> Result<()> {
     let mut replay = Replay::default();
     let mut visible = prompt.to_vec();
     let mut expected = Vec::new();
-    let mut routes = Routes::default();
+    let mut routes = Routes::new(state.topology.tiles());
     let mut reason = Reason::ByteBudget;
     let mut predictions = 0;
     let mut warmup_history_nonzero = false;

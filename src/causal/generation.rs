@@ -31,6 +31,14 @@ pub(super) struct Routes {
 }
 
 impl Routes {
+    /// Zero counts, one visit slot per tile.
+    pub fn new(tiles: usize) -> Self {
+        Self {
+            visits: vec![0; tiles],
+            ..Self::default()
+        }
+    }
+
     pub fn include(&mut self, trace: &Trace, state: &State) -> Result<()> {
         for frame in &trace.frames {
             count(&mut self.visits[frame.tile_id], 1)?;
@@ -187,10 +195,7 @@ fn generate_inner<S: TileStore, F: FnMut() -> Result<Option<Terminal>>>(
     let mut visible = Vec::with_capacity(prompt.len() + maximum_new_bytes);
     visible.extend_from_slice(prompt);
     let mut raw_bytes = Vec::with_capacity(maximum_new_bytes);
-    let mut routes = Routes {
-        visits: vec![0; state.topology.tiles()],
-        ..Routes::default()
-    };
+    let mut routes = Routes::new(state.topology.tiles());
     let mut stop_reason = Reason::ByteBudget;
     let mut replay = Replay::default();
     warm_history(state, store, prompt, window, &mut replay)?;

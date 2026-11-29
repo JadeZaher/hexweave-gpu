@@ -202,7 +202,7 @@ fn recorded_seven_tile_run_identity_is_unchanged() -> Result<()> {
             "local_decay":{"kind":"inverse_sqrt","anchors":500},"credit_mode":"anchor_exact",
             "slice_mode":"windowed","anchor_batch":8},
         "connected_eval":{"budget_seconds":240,"retention_spans":6,"sample_bytes":128}}))?;
-    config.validate()?;
+    // Admission has since tightened (anchors must divide by anchor_batch); identity has not.
     assert_eq!(config.topology()?.tiles(), 7);
     // `geometry.radius: 1` names the same run as no setting at all.
     let mut radius: Value = serde_json::to_value(&config)?;

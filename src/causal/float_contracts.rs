@@ -1,7 +1,7 @@
 //! Float-forward numerics: the input-adjoint and tied-embedding oracles rerun on off-lattice latents,
 //! failing outright if float mode does not engage; see AGENTS.md §core.
 
-use super::geometry::{Geometry, TILES};
+use super::geometry::Geometry;
 use super::shared::Shared;
 use super::tile::Tile;
 use super::tuning::{self, Knobs, Scoped};
@@ -22,7 +22,7 @@ fn float_fixture(seed: u64) -> Result<Scoped> {
     let mut keys: Vec<_> = (0..tile.matrices.len())
         .map(|index| ((3, index), &tile.matrices[index]))
         .collect();
-    keys.push(((TILES, 0), &shared.embedding));
+    keys.push((super::tuning::EMBEDDING_KEY, &shared.embedding));
     tuning::ripple_latents(&keys)?;
     ensure!(
         shared.embedding_column(usize::from(b'a'))?
