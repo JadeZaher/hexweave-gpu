@@ -6,10 +6,14 @@ use super::super::core_config::{Config, Data};
 use super::super::geometry::{Geometry, TILES, VOCAB};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Largest admitted `anchor_batch` under tile order (position order keeps `MAX_ANCHOR_BATCH`).
 pub(in crate::causal) const MAX_TILE_ANCHOR_BATCH: u32 = 512;
+
+/// Route actions of the most connected tile: six neighbours plus halt.
+const MAX_ROUTES: usize = 7;
 
 /// Admission bound on the estimated activations one tile-order wave holds.
 const MAX_WAVE_ACTIVATION_BYTES: u64 = 256 << 20;
@@ -73,10 +77,15 @@ pub(in crate::causal) fn validate_run(options: &Options, config: &Config) -> Res
     let Data::Corpus { window, .. } = &config.data else {
         return Ok(());
     };
-    let estimate = estimate_bytes(options, Geometry::candidate(), *window);
+    let estimate = estimate_bytes(options, config.geometry(), *window);
     ensure!(
         estimate <= MAX_WAVE_ACTIVATION_BYTES,
-        "connected wave_order tile activation estimate {estimate} bytes exceeds 256 MiB"
+        "connected wave_order tile activation estimate {estimate} bytes exceeds 256 MiB for width {} ffn {} heads {} window {window}: lower anchor_batch ({}), deep_rows ({}) or the corpus window, or narrow the geometry",
+        config.geometry().width,
+        config.geometry().ffn,
+        config.geometry().heads,
+        options.anchor_batch,
+        options.deep_rows
     );
     Ok(())
 }
@@ -103,7 +112,14 @@ pub(in crate::causal) fn estimate_bytes(
     };
     // Deep rows: every frame may hold R gated rows, their probabilities and their adjoints.
     let deep = options.deep_rows as usize;
-    let frame = (16 + heads + traced) * width + 6 * ffn + heads * (rows + deep) + 2 * deep * width;
+    // Per frame: 18 counted width vectors plus one of slack for scalars and the window's inverse
+    // row, 2 per head (score vectors and summaries), 5 FFN vectors,
+    // the route heads (2 width + routes), attention probabilities, and the deep rows.
+    let frame = (19 + 2 * heads + traced) * width
+        + 5 * ffn
+        + 2 * MAX_ROUTES
+        + heads * (rows + deep)
+        + 2 * deep * width;
     // Window, window adjoint and the dense readout embedding gradient (VOCAB x width).
     let position = 2 * rows * width + VOCAB * width + TILES * frame;
     // An evaluation replay under trace memory also holds every tile's overlay copy.
@@ -118,16 +134,29 @@ pub(in crate::causal) fn estimate_bytes(
 }
 
 /// Process-lifetime peak of measured wave activation bytes; telemetry only, never state.
+#[cfg(not(test))]
 static PEAK_ACTIVATION: AtomicU64 = AtomicU64::new(0);
+
+/// Tests run concurrently on one process, so each test thread keeps its own peak.
+#[cfg(test)]
+thread_local! {
+    static PEAK_ACTIVATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// Raises the measured peak to `bytes`.
 pub(in crate::causal) fn observe_activation(bytes: usize) {
+    #[cfg(not(test))]
     PEAK_ACTIVATION.fetch_max(bytes as u64, Ordering::Relaxed);
+    #[cfg(test)]
+    PEAK_ACTIVATION.with(|peak| peak.set(peak.get().max(bytes as u64)));
 }
 
 /// The largest `wave_activation_bytes` any tile-order wave of this process held.
 pub(in crate::causal) fn peak_activation() -> u64 {
-    PEAK_ACTIVATION.load(Ordering::Relaxed)
+    #[cfg(not(test))]
+    return PEAK_ACTIVATION.load(Ordering::Relaxed);
+    #[cfg(test)]
+    PEAK_ACTIVATION.with(std::cell::Cell::get)
 }
 
 /// Bytes held in windows, frames (with caches) and window adjoints: the wave's peak.

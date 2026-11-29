@@ -26,7 +26,7 @@ pub(super) enum Data {
     Corpus {
         root: PathBuf,
         manifest_sha256: String,
-        /// Bytes of context per prediction, at most the 1,023 the candidate's context allows.
+        /// Bytes of context per prediction, at most one less than the geometry's context (1,023 for the candidate).
         window: usize,
     },
 }
@@ -72,6 +72,13 @@ pub(super) struct Config {
     /// Compiled tile count the run needs; absent means 7. Checked, never run identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tiles: Option<usize>,
+    /// Tile shape (CONNECTED.md §Geometry settings); absent means the candidate shape.
+    #[serde(default, skip_serializing_if = "is_candidate_geometry")]
+    pub geometry: Option<Geometry>,
+}
+
+fn is_candidate_geometry(value: &Option<Geometry>) -> bool {
+    value.is_none_or(|geometry| geometry == Geometry::candidate())
 }
 
 fn default_batch() -> u32 {
@@ -95,12 +102,21 @@ fn is_default_eval_spans(value: &usize) -> bool {
 }
 
 impl Config {
+    /// The run's tile shape: the configured `geometry` block, else the candidate.
+    pub fn geometry(&self) -> Geometry {
+        self.geometry.unwrap_or_else(Geometry::candidate)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if let Some(mismatch) = super::geometry::tile_mismatch(self.tiles.unwrap_or(7)) {
             anyhow::bail!("run config needs {mismatch}");
         }
+        self.geometry().validate()?;
         super::core_schedule::validate(self)?;
         if let Some(options) = self.connected {
+            if options.precision == super::connected_precision::Precision::Fp4 {
+                self.geometry().require_mxfp4()?;
+            }
             options.validate_run(self)?;
             ensure!(
                 self.eval_spans <= 128 && self.eval_cases <= 4,
@@ -144,7 +160,7 @@ impl Config {
             {
                 16383
             } else {
-                1023
+                self.geometry().context - 1
             };
             ensure!(
                 (32..=max_window).contains(window),
@@ -186,7 +202,7 @@ impl Config {
         } else {
             PROTOCOL
         };
-        let mut value = json!({ "protocol": protocol, "geometry": Geometry::candidate(),
+        let mut value = json!({ "protocol": protocol, "geometry": self.geometry(),
                             "data": &self.data, "seed": self.seed, "rate": self.rate,
                             "numerics": self.knobs() });
         if let Some(options) = self.connected {

@@ -34,11 +34,16 @@ fn knobs() -> tuning::Scoped {
 
 /// A fresh state and capped store (resident = workers = 2) over `corpus`.
 fn arm(root: &Path, corpus: &Corpus) -> Result<(State, Store)> {
+    arm_shape(root, corpus, Geometry::fixture())
+}
+
+/// `arm` at an explicit tile shape.
+fn arm_shape(root: &Path, corpus: &Corpus, geometry: Geometry) -> Result<(State, Store)> {
     let options = options()?;
-    let state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
+    let state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
     let mut store = Store::new_precision(
         &root.join("tiles"),
-        Geometry::fixture(),
+        geometry,
         7,
         options.workers,
         options.precision,
@@ -234,5 +239,65 @@ fn candidate_tile_wave_flushes_each_tile_queue_once() -> Result<()> {
     // `flush_wave_tile` also refuses a queue whose job count differs from the tile's N visits.
     train(&mut state, &mut store, &corpus, WaveOrder::Tile, 1)?;
     assert_eq!(flushes(), Some(before + TILES as u64));
+    Ok(())
+}
+
+/// Non-candidate shapes on the host path: the dials hold (resident tiles, held activations),
+/// evaluation scores, and a resume at a wave end is bitwise (CONNECTED.md §Geometry settings).
+#[test]
+fn non_candidate_shapes_hold_the_dials_evaluate_and_resume_bitwise() -> Result<()> {
+    use super::super::connected_eval::replay::Replay;
+    use super::super::core_corpus::window_before;
+    let _guard = knobs();
+    for (width, ffn, heads) in [(32, 96, 4), (64, 192, 4)] {
+        let geometry = Geometry {
+            width,
+            ffn,
+            heads,
+            context: 16,
+        };
+        geometry.validate()?;
+        let out = fresh(&format!("tile-wave-shape-{width}"))?;
+        let mut corpus = text_corpus(&out)?;
+        corpus.window = geometry.context;
+        let (mut straight, mut straight_store) =
+            arm_shape(&out.join("straight"), &corpus, geometry)?;
+        train(
+            &mut straight,
+            &mut straight_store,
+            &corpus,
+            WaveOrder::Tile,
+            2,
+        )?;
+        let workers = straight.options.workers;
+        assert!(straight_store.stats().peak_resident <= workers, "{width}");
+        let estimate = estimate_bytes(&straight.options, geometry, corpus.window);
+        let held = peak_activation();
+        assert!(held > 0 && held <= estimate, "{width}: held {held} estimate {estimate}");
+
+        let run = out.join("run");
+        let (mut first, mut first_store) = arm_shape(&run, &corpus, geometry)?;
+        train(&mut first, &mut first_store, &corpus, WaveOrder::Tile, 1)?;
+        checkpoint::save(&run, &mut first_store, "identity", 8, &first.payloads()?)?;
+        drop((first, first_store));
+        let loaded = checkpoint::resume(&run, geometry, "identity", workers)?.unwrap();
+        let mut resumed = State::restore(&loaded.payloads, geometry, 7)?;
+        let mut store = loaded.store;
+        store.set_paging(workers, 0)?;
+        train(&mut resumed, &mut store, &corpus, WaveOrder::Tile, 1)?;
+        assert_eq!(resumed.payloads()?, straight.payloads()?, "{width}");
+        assert_eq!(tiles(&mut store)?, tiles(&mut straight_store)?, "{width}");
+
+        let text = b"a dog ran by the mat; the cat sat. a dog".to_vec();
+        {
+            let mut replay = Replay::new(&resumed, &mut store)?;
+            for t in 1..5 {
+                let bytes = window_before(&text, t, corpus.window);
+                let loss = replay.score_at(&bytes, text[t], t as u64, 0)?;
+                assert!(loss.is_finite() && loss > 0.0, "{width} {loss}");
+            }
+        }
+        assert!(store.stats().peak_resident <= workers, "{width}");
+    }
     Ok(())
 }

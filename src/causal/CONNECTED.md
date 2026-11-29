@@ -996,8 +996,8 @@ bitwise equal. Completion and samples stay position-major (single-stream generat
 Admission: `route_training: sweep`, `write_behind_tiles: 0`, `anchor_batch` 2..=512 (position order keeps 128),
 `resident_tiles == workers`, no `context_rows`, `context_gate` or `shared`, and K above 1
 is admitted with sweep only here. Run admission refuses an estimated wave activation above
-256 MiB: N x 4 bytes x (2 x rows x width + TILES x ((16 + heads) width + 6 ffn + heads x
-rows)) at the candidate geometry, rows = `log_spans(window)` rows or else the window (an
+256 MiB: N x 4 bytes x (2 x rows x width + TILES x ((19 + 2 heads) width + 5 ffn + 14 + heads x
+rows)) at the run's geometry (`config.geometry()`), rows = `log_spans(window)` rows or else the window (an
 upper bound under landmark spans). Logs and the report add `wave_order` and
 `wave_activation_bytes`, the measured peak bytes of windows, frames and window adjoints
 (process lifetime); `paging.peak_resident` is the store's loaded-tile peak. Untested: the
@@ -1621,6 +1621,44 @@ then fallback to an older checkpoint). Changing the feature changes the binary,
 so resumes run under the pinned build that started the run (`scripts/AGENTS.md`). `resident_tiles` admits `workers..=TILES`, and
 `restart.plasticity` takes exactly `TILES` values. The core v2 path also builds at
 19 tiles but has no 19-tile goldens; only the connected path is a Phase 1 target.
+
+## Geometry settings
+
+A core run config may carry `"geometry": {"width", "ffn", "heads", "context"}` (stage 1
+of docs/HONEY-GROUPS.md 21.1; radius and tile count stay compiled in). Absent means the
+candidate shape (128 / 384 / 4 / 1024). The block is never serialized when it equals
+the candidate, and the run identity hashes `config.geometry()`, so every existing
+config, identity, fingerprint and checkpoint keeps its bytes; any other shape is a
+different identity. `Config::geometry()` is the one reader: `core_train`,
+`connected_train`, `core_completion`, `connected_completion` (+ reach, rotation) and
+tile-order admission all take the shape from it.
+
+`Geometry::validate` is a predicate over admissible shapes (`geometry.rs`
+`check_dials`): width 16..=1024 (16 is the smallest shape ever run; 1024 keeps
+`width x width` within the 2^20-entry ternary bound, which every tile matrix must also
+meet); heads divide width; head width `width / heads` even (rotary pairs); ffn at least
+width; context 1..=1024 (the candidate's ceiling, inside the 4096-entry rope table). A
+corpus window is at most `context - 1`, except 16383 under landmark/log-spans with rope.
+
+MXFP4 rotates 128-value blocks (`mxfp4::hadamard_128`). It used to fall back silently to
+no rotation when a matrix length was not a multiple of 128; it now refuses. A config
+with `precision: fp4` is refused unless width and ffn are multiples of 128 (the FFN
+matrices are `3 x ffn`). `positions.rs` builds its rope/sinusoid tables per width
+(any even width), where it used to accept only 16 and 128.
+
+Tile-order admission estimates held activations from the run's shape and names the
+dials in its refusal (`anchor_batch`, `deep_rows`, corpus window, geometry). The per-frame
+term was corrected here: the old `(16 + heads) width + 6 ffn` undercounted the measured
+bytes by about 4 width + 14 floats per frame under records memory (the cache holds two
+vectors per head and five FFN vectors); the dial test measured 1,142,388 held against
+1,073,152 estimated at width 32. Every live 4,095-window tile config stays below 84 MiB. The width term counts 18 vectors
+plus one of slack for per-frame scalars and the window's inverse row, so the estimate stays
+an upper bound at small widths.
+
+GPU: unchanged. The device path still engages only for exactly the candidate shape
+(`connected_wave`, `gpu_live`, `gpu_queue`), so any other shape runs on the host. Log rows
+and the report carry `geometry` and `compute_path` (`gpu_eligible` or `host`).
+Science QA evaluation (`evaluation.rs`) still refuses non-candidate shapes explicitly.
 
 ## Read-only checkpoint completion
 

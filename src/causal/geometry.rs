@@ -13,6 +13,14 @@ pub(super) const RADIUS: usize = 2;
 pub(super) const TILES: usize = 3 * RADIUS * (RADIUS + 1) + 1;
 /// The centre tile `(q, r) = (0, 0)`: the middle id of the point-symmetric q-then-r order.
 pub(super) const START_TILE: usize = TILES / 2;
+/// Smallest width run so far (the fixture); heads, rope and the trace rows were never exercised below it.
+pub(super) const MIN_WIDTH: usize = 16;
+/// Widest admissible tile: `width x width` stays inside the matrix bound.
+pub(super) const MAX_WIDTH: usize = 1024;
+/// Longest prefix a shape may hold: the candidate's, and below the 4096-entry rope table.
+pub(super) const MAX_CONTEXT: usize = 1024;
+/// Largest ternary matrix, in entries.
+pub(super) const MAX_MATRIX_ENTRIES: usize = 1_048_576;
 pub(super) const VISITS: usize = 4;
 pub(super) const MATRIX_COUNT: usize = 11;
 pub(super) const EVIDENCE_RULE: &str = "threshold-one-canonical-zero-v1";
@@ -63,6 +71,8 @@ pub(super) struct Ledger {
 }
 
 impl Geometry {
+    /// The smallest verified shape (tests and fixtures).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn fixture() -> Self {
         Self {
             width: 16,
@@ -81,22 +91,55 @@ impl Geometry {
         }
     }
 
+    /// Admissible shape: dial rules (`check_dials`) and every tile matrix within the ternary bound.
     pub fn validate(self) -> Result<()> {
-        ensure!(
-            self == Self::fixture() || self == Self::candidate(),
-            "unsupported causal geometry"
-        );
         for id in 0..TILES {
-            for (rows, cols) in self.shapes(id)? {
-                let count = rows
-                    .checked_mul(cols)
-                    .ok_or_else(|| anyhow::anyhow!("shape overflow"))?;
-                ensure!(
-                    (1..=1_048_576).contains(&count),
-                    "matrix exceeds existing ternary bound"
-                );
-            }
+            self.shapes(id)?;
         }
+        Ok(())
+    }
+
+    /// Per-dial rules; the rationale for each bound is in CONNECTED.md §Geometry settings.
+    fn check_dials(self) -> Result<()> {
+        let Self {
+            width,
+            ffn,
+            heads,
+            context,
+        } = self;
+        ensure!(
+            (MIN_WIDTH..=MAX_WIDTH).contains(&width),
+            "geometry width must be in {MIN_WIDTH}..={MAX_WIDTH}, got {width}"
+        );
+        ensure!(
+            heads >= 1 && width % heads == 0,
+            "geometry heads ({heads}) must divide width ({width})"
+        );
+        ensure!(
+            (width / heads) % 2 == 0,
+            "geometry head width {} (width / heads) must be even for rotary pairs",
+            width / heads
+        );
+        ensure!(
+            (width..=MAX_MATRIX_ENTRIES).contains(&ffn),
+            "geometry ffn ({ffn}) must be at least width ({width}) and fit the matrix bound"
+        );
+        ensure!(
+            (1..=MAX_CONTEXT).contains(&context),
+            "geometry context must be in 1..={MAX_CONTEXT}, got {context}"
+        );
+        Ok(())
+    }
+
+    /// MXFP4 rotates 128-value blocks (`mxfp4::hadamard_128`), so every matrix length must be a
+    /// multiple of 128: width and ffn both, since the FFN matrices are `3 x ffn`.
+    pub fn require_mxfp4(self) -> Result<()> {
+        ensure!(
+            self.width % 128 == 0 && self.ffn % 128 == 0,
+            "MXFP4 (precision fp4) needs width and ffn to be multiples of 128 for its 128-value Hadamard rotation; got width {} and ffn {}",
+            self.width,
+            self.ffn
+        );
         Ok(())
     }
 
@@ -111,12 +154,9 @@ impl Geometry {
     }
 
     pub fn shapes(self, id: usize) -> Result<[(usize, usize); MATRIX_COUNT]> {
-        ensure!(
-            self == Self::fixture() || self == Self::candidate(),
-            "unsupported causal geometry"
-        );
+        self.check_dials()?;
         let (d, m, r) = (self.width, self.ffn, self.routes(id)?);
-        Ok([
+        let shapes = [
             (d, d),
             (d, d),
             (d, d),
@@ -128,7 +168,14 @@ impl Geometry {
             (r, 2 * d),
             (d, 2 * d),
             (2 * d + r, d),
-        ])
+        ];
+        for (rows, cols) in shapes {
+            ensure!(
+                (1..=MAX_MATRIX_ENTRIES).contains(&(rows * cols)),
+                "matrix {rows}x{cols} exceeds the {MAX_MATRIX_ENTRIES}-entry ternary bound"
+            );
+        }
+        Ok(shapes)
     }
 
     pub fn tile_coefficients(self, id: usize) -> Result<usize> {

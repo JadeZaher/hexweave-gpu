@@ -1,0 +1,40 @@
+# Experiment: geometry-dial
+
+Fill every heading before code is written (docs/HONEY-GROUPS.md 18.4).
+
+## Question
+Can the tile shape (width, ffn, heads, context) be a run-config setting, with tile count still
+compiled in (stage 1 of 21.1), so a non-candidate shape trains, evaluates and generates on the
+host inside the same dials (resident tiles, held activations) as the candidate?
+
+## Reference arm (same bench line: 98,304 anchors)
+Existing 7- and 19-tile configs bitwise identical: same serialized config, run identity,
+fingerprint and checkpoint bytes with no `geometry` block. No bench line is run; stage 1 is a
+refactor and the identity is proven by the existing golden/identity tests plus a legacy-formula
+identity test.
+
+## Ledger rows this responds to (F-ids from 16.5), or "new idea"
+New idea (dial principle, spec 21).
+
+## What this changes that those rows said could change the outcome
+Arms: n/a for stage 1 (no training arm). It removes the "fixture or candidate" gate and the
+silent MXFP4 no-rotation fallback; it changes no numerics at the candidate or fixture shapes.
+
+## Arms
+n/a for stage 1.
+
+## Signals to read first
+Existing golden/identity tests unchanged; new shape tests (width 32/64, tile order, resume
+bitwise, peak resident <= workers, held bytes <= estimate); admission table messages.
+
+## Pre-registered failure hypothesis
+Some code path outside the files scoped assumes width 16/128 (rope tables, MXFP4 rotation,
+GPU kernels) and either panics or silently changes numerics at another width; or the held-bytes
+estimate undercounts at a non-candidate shape.
+
+## Tuning arms if it fails
+Make the offending site parametric or refuse the shape explicitly; widen the estimate to the
+measured held bytes; narrow the admissible-shape predicate.
+
+## Result (written when the experiment ends, before merge or parking)
+Stage 1 built and tested (tiles19 and default: 206 lib tests each, 0 failed). Hypothesis half-confirmed: rope tables (16/128 only), the silent MXFP4 fallback and the wave admission estimate (undercounted by ~6% under records memory, measured at width 32) all assumed a shape; each is now parametric or refuses. No bench line run; no numerics change at fixture or candidate shapes.

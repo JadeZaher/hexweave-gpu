@@ -102,6 +102,7 @@ impl Log {
         }
         add_scale(&mut line, state, &self.previous, interval_anchors);
         add_waves(&mut line, state, &self.previous);
+        add_shape(&mut line, state);
         if let Some(prior) = self.readout_prior.take() {
             line["readout_prior"] = json!(prior);
         }
@@ -128,6 +129,13 @@ pub(super) fn gains(state: &State, store: &Store) -> Vec<f32> {
 /// Per-tile predictor trust; local update multipliers are `gains * trust`.
 pub(super) fn trust(state: &State) -> Vec<f64> {
     (0..TILES).map(|tile| state.predictor.trust(tile)).collect()
+}
+
+/// Adds the run's tile shape and compute path: only the candidate shape may use the GPU (CONNECTED.md §Geometry settings).
+pub(super) fn add_shape(value: &mut Value, state: &State) {
+    let eligible = state.geometry == super::super::geometry::Geometry::candidate();
+    value["geometry"] = json!(state.geometry);
+    value["compute_path"] = json!(if eligible { "gpu_eligible" } else { "host" });
 }
 
 /// Adds `anchor_batch` and, above 1, waves and mean tiles stepped per wave since `previous`.

@@ -6,13 +6,19 @@ use std::sync::OnceLock;
 
 const MAX_DIST: usize = 4096;
 
+/// Rotary/sinusoidal table for `width`, built once per width (one slot per even width up to the
+/// geometry's `MAX_WIDTH`), so any admitted shape works and the lookup stays lock-free.
 fn rope_table(width: usize) -> &'static [(f32, f32)] {
-    static TABLE_16: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
-    static TABLE_128: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
-    let build = |w: usize| {
-        let half = w / 2;
+    const SLOTS: usize = super::geometry::MAX_WIDTH / 2 + 1;
+    static TABLES: [OnceLock<Vec<(f32, f32)>>; SLOTS] = [const { OnceLock::new() }; SLOTS];
+    assert!(
+        width % 2 == 0 && width / 2 < SLOTS,
+        "unsupported RoPE width {width}"
+    );
+    TABLES[width / 2].get_or_init(|| {
+        let half = width / 2;
         let inv: Vec<f64> = (0..half)
-            .map(|j| 10000_f64.powf(-2.0 * j as f64 / w as f64))
+            .map(|j| 10000_f64.powf(-2.0 * j as f64 / width as f64))
             .collect();
         let mut table = Vec::with_capacity(MAX_DIST * half);
         for dist in 0..MAX_DIST {
@@ -23,12 +29,7 @@ fn rope_table(width: usize) -> &'static [(f32, f32)] {
             }
         }
         table
-    };
-    match width {
-        16 => TABLE_16.get_or_init(|| build(16)),
-        128 => TABLE_128.get_or_init(|| build(128)),
-        _ => unreachable!("unsupported RoPE width {width}"),
-    }
+    })
 }
 
 /// Adds absolute sinusoidal position encoding unless RoPE is active in `tuning::current()`.
@@ -37,7 +38,9 @@ pub(super) fn add(position: usize, embedding: &mut [f32]) -> Result<()> {
         return super::norm::finite(embedding);
     }
     ensure!(
-        matches!(embedding.len(), 16 | 128) && position < MAX_DIST,
+        embedding.len() % 2 == 0
+            && embedding.len() <= super::geometry::MAX_WIDTH
+            && position < MAX_DIST,
         "invalid sinusoidal position shape"
     );
     let width = embedding.len();

@@ -152,6 +152,8 @@ mod connected_curve_contracts;
 #[cfg(test)]
 mod connected_forward_contracts;
 #[cfg(test)]
+mod connected_geometry_contracts;
+#[cfg(test)]
 mod connected_golden_contracts;
 #[cfg(test)]
 mod connected_numeric_contracts;
