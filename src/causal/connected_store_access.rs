@@ -110,7 +110,7 @@ impl Store {
                 return Err(error);
             }
         };
-        if let Err(error) = tuning::put_tile(id, std::mem::take(latents)) {
+        if let Err(error) = tuning::put_tile(id, self.topology.tiles(), std::mem::take(latents)) {
             tuning::take_tile(id);
             self.abort(id);
             return Err(error);

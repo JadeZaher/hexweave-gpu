@@ -95,7 +95,7 @@ fn read_detects_optimizer_mutation_without_retaining_serialized_state() -> Resul
     let result = store.read(3, |_| {
         let mut values = tuning::take_tile(3);
         values[0].1.weights[0] += 1.0;
-        tuning::put_tile(3, values)?;
+        tuning::put_tile(3, TILES, values)?;
         Ok(())
     });
     assert!(result.is_err());
@@ -127,9 +127,9 @@ fn callback_failures_detach_latents_and_poison_store() -> Result<()> {
         assert!(store.read(0, |_| Ok(())).is_err());
         fs::write(&store.slots[0].path, original)?;
         let (_, values) = store.load(3)?;
-        tuning::put_tile(3, values)?;
+        tuning::put_tile(3, TILES, values)?;
         let before_steps = tuning::steps();
-        assert!(tuning::put_tile(3, Vec::new()).is_err());
+        assert!(tuning::put_tile(3, TILES, Vec::new()).is_err());
         assert!(store.read(3, |_| Ok(())).is_err());
         assert_eq!(tuning::steps(), before_steps);
         drop(tuning::take_tile(3));

@@ -123,6 +123,47 @@ fn core_resume_is_bit_exact_and_falls_back_past_corruption() -> Result<()> {
     Ok(())
 }
 
+/// Radius 2 and 3 meshes (19, 37 tiles): save then load restores state, tiles, E and every latent
+/// (including the tied E's, stored as the tile count) bit for bit; a wrong radius gets the named refusal.
+#[test]
+fn core_checkpoint_round_trips_at_radius_two_and_three() -> Result<()> {
+    let source = assay()?;
+    let drill = Drill::new(&source, 7)?;
+    let geometry = Geometry::candidate();
+    for radius in [2, 3] {
+        let (topology, other) = (Topology::of(radius)?, Topology::of(radius - 1)?);
+        let out = fresh_temp(&format!("radius-{radius}"))?;
+        let _core = tuning::scoped(Knobs::core(0.003, 7));
+        let mut state = State::with_cursor(geometry, topology, 7, drill.cursor(0)?)?;
+        state.anchor_only = true;
+        let mut store = ResidentStore::new(geometry, topology, 7)?;
+        train(&mut state, &mut store, &drill, 2)?;
+        let keys: Vec<_> = tuning::export().0.into_iter().map(|(key, _)| key).collect();
+        assert!(
+            keys.contains(&tuning::EMBEDDING_KEY),
+            "no E latent at radius {radius}"
+        );
+        assert!(
+            keys.iter().any(|key| key.0 < topology.tiles()),
+            "no tile latent"
+        );
+        let saved = fingerprint(&state, &store)?;
+        let path = core_checkpoint::save(&out, &state, &store, "identity")?;
+        assert!(path.join("latent.bin").exists() && path.join("tiles.bin").exists());
+        tuning::install(Knobs::core(0.003, 7));
+        let (loaded, loaded_store) = core_checkpoint::load(&path, geometry, topology, "identity")?;
+        assert!(
+            fingerprint(&loaded, &loaded_store)? == saved,
+            "radius {radius} round trip"
+        );
+        let refusal = core_checkpoint::load(&path, geometry, other, "other").err();
+        let message = format!("{:#}", refusal.context("wrong radius loaded")?);
+        assert!(message.contains("set geometry.radius"), "{message}");
+        std::fs::remove_dir_all(&out)?;
+    }
+    Ok(())
+}
+
 /// Keep-best: a better score is saved under out/best with an identity-stamped selection; a better
 /// repeat at an anchor that already has a best checkpoint (resume after a crash between save and
 /// selection) still records; another run's selection is ignored; a fresh run refuses the directory.

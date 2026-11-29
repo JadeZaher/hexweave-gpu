@@ -145,11 +145,8 @@ pub(super) fn take_tile(owner: usize) -> Latents {
 }
 
 /// Attach a tile's latent entries only when all keys are unique and absent.
-pub(super) fn put_tile(owner: usize, values: Latents) -> Result<()> {
-    ensure!(
-        owner < super::geometry::tiles_of(super::geometry::MAX_RADIUS),
-        "invalid tile latent owner"
-    );
+pub(super) fn put_tile(owner: usize, tiles: usize, values: Latents) -> Result<()> {
+    ensure!(owner < tiles, "invalid tile latent owner");
     LATENTS.with(|cell| {
         let mut map = cell.borrow_mut();
         ensure!(
@@ -173,11 +170,12 @@ pub(super) fn update(
     knobs: &Knobs,
     rate: f64,
     key: (usize, usize),
+    tiles: usize,
     matrix: &mut TernaryMatrix,
     gradient: &[f32],
 ) -> Result<usize> {
     ensure!(rate.is_finite() && rate >= 0.0, "invalid tuned rate");
-    let stream = || stream(knobs.seed, key.0, key.1);
+    let stream = || keyed_stream(knobs.seed, key, tiles);
     match knobs.update {
         Update::Normalized => {
             matrix.apply_stochastic(gradient, effective(rate, gradient), stream())
@@ -211,7 +209,12 @@ pub(super) fn update(
     }
 }
 
-/// Fresh counter-based draw stream per stochastic update call.
+/// Draw stream of `key` as payloads name it: the tied E hashes as the run's tile count.
+fn keyed_stream(seed: u64, key: (usize, usize), tiles: usize) -> u64 {
+    stream(seed, stored_owner(key.0, tiles), key.1)
+}
+
+/// Fresh counter-based draw stream per call; `owner` is the stored id (the tied E is the tile count).
 pub(super) fn stream(seed: u64, owner: usize, matrix: usize) -> u64 {
     hash(seed, &[owner as u64, matrix as u64, next_call()])
 }
@@ -240,4 +243,32 @@ fn mix(value: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tied E's stochastic-rounding draws are the pre-dial bits: hash(seed, [tiles, 0, call]).
+    #[test]
+    fn embedding_stream_hashes_the_tile_count_like_before() {
+        reset();
+        // Expected values from an independent SplitMix64 fold of [7, 0, 0] (and [19, 0, 0]).
+        assert_eq!(keyed_stream(7, EMBEDDING_KEY, 7), 0xbed9_61e4_594c_f65e);
+        reset();
+        assert_eq!(keyed_stream(7, EMBEDDING_KEY, 19), 0xc8f2_d911_66b6_5fc2);
+        reset();
+        assert_eq!(keyed_stream(7, (3, 2), 7), hash(7, &[3, 2, 0]));
+        assert_eq!(keyed_stream(7, (3, 2), 7), hash(7, &[3, 2, 1]));
+    }
+
+    /// A run refuses latent owners beyond its own tile count.
+    #[test]
+    fn put_tile_bounds_owner_by_the_run_tile_count() {
+        reset();
+        assert!(put_tile(7, 7, Vec::new()).is_err());
+        assert!(put_tile(6, 7, Vec::new()).is_ok());
+        assert!(put_tile(7, 19, Vec::new()).is_ok());
+        reset();
+    }
 }

@@ -104,7 +104,7 @@ impl Paged {
         let original = fingerprint
             .then(|| snapshot::latent_digest(&values))
             .transpose()?;
-        tuning::put_tile(id, values)?;
+        tuning::put_tile(id, self.topology().tiles(), values)?;
         self.live = true;
         self.peak_live = self.peak_live.max(1);
         Ok((tile, original))

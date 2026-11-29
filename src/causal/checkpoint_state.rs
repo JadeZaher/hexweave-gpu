@@ -127,6 +127,11 @@ impl StateRecord {
         let topology = Topology::with_tiles(self.tile_versions.len())?;
         let mut records = Vec::with_capacity(self.history.len());
         for record in self.history {
+            topology.check_len(record.tile_versions.len(), "history tile_versions")?;
+            ensure!(
+                record.tile_id < topology.tiles(),
+                "history tile id out of range"
+            );
             ensure!(
                 record.feature_bits.len()
                     == if super::tuning::current().fit_predictor {

@@ -1,7 +1,7 @@
 //! Cache parity, bounded eviction and failed-write contracts.
 
 use super::*;
-use crate::causal::geometry::Topology;
+use crate::causal::geometry::{Topology, TILES};
 
 fn change(store: &mut Store, id: usize, step: u64) -> Result<()> {
     let mut lease = store.checkout(id)?;
@@ -122,6 +122,7 @@ fn immutable_read_rejects_and_cleans_hidden_optimizer_mutation() -> Result<()> {
             store.read(3, |_tile| -> Result<()> {
                 tuning::put_tile(
                     3,
+                    TILES,
                     vec![(
                         (3, 0),
                         Latent {

@@ -181,6 +181,32 @@ fn check_identity(path: &Path, manifest: &Manifest, identity: &str) -> Result<()
     Ok(())
 }
 
+/// Named tile-count refusal from the hash-verified `state.json`, shown before the identity check
+/// (a different radius changes the identity too); any unreadable or unverified file is left to `load`.
+fn check_tiles(path: &Path, manifest: &Manifest, topology: &Topology) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Saved {
+        tile_versions: Vec<u64>,
+    }
+    let Ok(bytes) = std::fs::read(path.join("state.json")) else {
+        return Ok(());
+    };
+    if manifest.files.get("state.json") != Some(&digest(&bytes)) {
+        return Ok(());
+    }
+    let Ok(saved) = serde_json::from_slice::<Saved>(&bytes) else {
+        return Ok(());
+    };
+    ensure!(
+        saved.tile_versions.len() == topology.tiles(),
+        "core checkpoint has {} tiles but the run config's geometry.radius {} has {}; set geometry.radius (or tiles) to the checkpoint's",
+        saved.tile_versions.len(),
+        topology.radius(),
+        topology.tiles()
+    );
+    Ok(())
+}
+
 /// Quarantinable: hash, decode/serde, missing expected file or name/anchor mismatch; never other I/O.
 pub(super) fn integrity_failure(error: &anyhow::Error) -> bool {
     error.chain().all(|cause| {
@@ -220,6 +246,7 @@ pub(super) fn load(
     identity: &str,
 ) -> Result<(State, ResidentStore)> {
     let manifest = manifest(path)?;
+    check_tiles(path, &manifest, topology)?;
     check_identity(path, &manifest, identity)?;
     ensure!(
         manifest.schema == 1,
@@ -281,6 +308,7 @@ pub(super) fn resume(
     let mut candidates = checkpoints(out)?;
     for path in &candidates {
         if let Ok(found) = manifest(path) {
+            check_tiles(path, &found, topology)?;
             check_identity(path, &found, identity)?;
         }
     }

@@ -106,6 +106,7 @@ pub(super) fn apply_shared(state: &mut State, gradient: &[f32]) -> Result<usize>
     if let Some(assay) = &mut state.assay {
         let metrics = super::assay_update::apply(
             &mut state.shared,
+            state.topology.tiles(),
             gradient,
             assay.rule,
             state.seed,
@@ -114,7 +115,9 @@ pub(super) fn apply_shared(state: &mut State, gradient: &[f32]) -> Result<usize>
         let transitions = usize::try_from(metrics.transitions)?;
         assay.embedding.add(&metrics)?;
         Ok(transitions)
-    } else if let Some(moved) = super::assay_update::tuned(&mut state.shared, gradient)? {
+    } else if let Some(moved) =
+        super::assay_update::tuned(&mut state.shared, state.topology.tiles(), gradient)?
+    {
         Ok(usize::try_from(moved)?)
     } else {
         state.shared.apply(gradient)

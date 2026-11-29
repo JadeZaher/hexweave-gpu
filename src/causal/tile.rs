@@ -239,9 +239,14 @@ impl Tile {
             self.matrices.iter_mut().zip(&gradients.values).enumerate()
         {
             transitions[index] = match knobs.rate(index) {
-                Some(rate) => {
-                    super::tuning::update(&knobs, rate, (self.id, index), matrix, gradient)?
-                }
+                Some(rate) => super::tuning::update(
+                    &knobs,
+                    rate,
+                    (self.id, index),
+                    self.topology.tiles(),
+                    matrix,
+                    gradient,
+                )?,
                 None => matrix.apply_gradient(&mut Evidence::new(matrix.len())?, gradient, 1)?,
             };
         }
