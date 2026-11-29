@@ -1306,3 +1306,49 @@ Raw: 57% / 56% of words real; 28% / 23% of long words real; 20% / 18% of word pa
 Sampling is deterministic for fixed seeds (rescoring reproduced the word measures exactly). Ten
 samples per run: the 10-point language gap is mostly the repeat measure and is not yet separable
 from seed noise (T1n pending).
+
+## 20. Data: what the runs actually train on (2026-11-29, owner question: is interleaving poisoning the runs)
+
+### 20.1 Measured facts
+- **Order.** Target n is training byte n (`core_corpus.rs:165-170`,
+  `completion_offset: n % self.length`). A run reads `train.txt` from byte 0, once, in file order.
+- **Coverage.** A bench-line run (98,304 anchors) trains on the first 98,304 bytes: 44 documents,
+  0.66% of the 14.9 MB corpus. The 25 h runs covered the first 1.9 MB (13%).
+- **Mixture.** The corpus (`mixed-tiny-wiki`) is 75% encyclopedia text by bytes. The first 16 KB
+  is one encyclopedia article; the first 98 KB is 69% encyclopedia. A bench-line run has seen about
+  30 KB of stories.
+- **Interleaving** is by whole document: story segments (median 0.5 KB, mean 2 KB) alternate with
+  encyclopedia segments (median 2 KB, mean 2.9 KB), separated by the END byte.
+- **The window crosses documents.** The window is the previous 4,095 bytes regardless of END
+  (`pending_prefix`, `core_corpus.rs:255-262`); only the start of the stream gets `[START]`. For a
+  typical story position most of the window is the preceding encyclopedia article.
+- **Sampling.** `hexweave complete` pads a short prompt with a fixed encyclopedia passage, so a
+  story prompt is sampled with about 3.9 KB of encyclopedia text in front of it.
+- A stories-only corpus already exists (`work/corpora/tinystories`, 21 MB).
+
+### 20.2 What this does and does not explain
+- It explains much of the **register** failure (story prompts continued with markup and digits):
+  three quarters of the training bytes are encyclopedia text, markup bytes are the easiest to
+  predict, the context in front of a story is usually an unrelated article, and the rubric's own
+  padding puts an article in front of the story prompt. The last point is a flaw in the
+  measurement, fixed by in-register window filler (18.5 tooling).
+- It makes "language at the bench line" a **low-data** measurement: under 20,000 words seen once.
+  Arms are still comparable (all see the same bytes in the same order), but the absolute level is
+  bounded by exposure, which makes anchors per second (section 19) part of the language goal.
+- It does not by itself explain the repeat fault or the weak long-word rate.
+- Order effects: every run's first 16,384 anchors are one article, so the early curve
+  (and the tile-order "early lag", ledger F6) is measured on a single document.
+
+### 20.3 Hypotheses and arms (bench line, tile order, seed 7)
+| Arm | Change | Question |
+|---|---|---|
+| I0 | none (T1) | reference |
+| I1 | stories-only corpus | how much of the language gap is the mixture; judged on the story prompt and story pairs |
+| I2 | window stops at the last END (rows before it masked or replaced by `[START]`), deep rows and traces cleared at END | does cross-document context hurt |
+| I3 | same corpus, documents grouped by register in long runs (for example 64 KB of stories, then 64 KB of articles) | is fine-grained alternation the problem, or the mixture itself |
+| I4 | several passes over the first 98 KB against one pass over 393 KB at equal anchors | reuse against fresh data at this scale |
+Signals: rubric register and repeats; the cross-register contrast (story items scored after an
+article preamble against after a story preamble); per-register bits per byte.
+Failure hypothesis for I1: language on stories improves but only because the task is easier;
+check by scoring I0 and I1 on the same story pairs and story prompt with the same story preamble.
+I1 needs no code and is queued second. I2-I4 need a corpus tool and a window option.
