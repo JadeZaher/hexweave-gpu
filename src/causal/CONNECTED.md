@@ -1003,6 +1003,93 @@ upper bound under landmark spans). Logs and the report add `wave_order` and
 (process lifetime); `paging.peak_resident` is the store's loaded-tile peak. Untested: the
 GPU wave queue under tile order (19 flushes per wave) and any quality effect.
 
+### Tile clock
+Under `anchor_batch > 1` the run log carries `tile_seconds` beside `phase_seconds`
+(`connected_phase_clock.rs`, docs/HONEY-GROUPS.md §19 H0): cumulative process-lifetime
+seconds of `attn_fwd`, `pulse_fwd`, `ffn_fwd`, `norm_route` (visit validation, the residual
+RMS norms and the output assembly, forward and backward), `ffn_bwd`, `pulse_bwd`, `attn_bwd`
+(including routing policy credit when present), `grad_object` (per-visit `TileGradients`
+allocation, its two validations and the accumulator add; under batched visits the final
+check of the tile sum), `task` and `credit` (tile-order readout and credit passes), and
+`flush` and `apply` inside the tile step. The parts nest inside the phases; they are
+relaxed atomic counters and never state. Evaluation and completion visits also count.
+`observe`, `shared_step` and `advance` split the tile-order bookkeeping pass (`shared`).
+`tile_passes` counts batched and per-visit tile passes (forward, backward, evaluation forward,
+evaluation backward) so an arm that silently did not batch shows. `wait_seconds`
+(`connected_wait_clock.rs`) laps work that can block: `read_file` (whole tile file read),
+`decode` (parse, finite checks and the sha256 verify), `hash` (sha256 alone, reads and
+writes), `attach` (precision view), `encode` (serialize, hash and file writes), `fsync`,
+`place` (rename or verified duplicate), `checkpoint` and `log`, plus process `cpu_seconds`
+(user + kernel, `GetProcessTimes`) and `wall_seconds`; `paging` already carries bytes and
+counts read and written.
+
+`connected.sync_tiles` (default true, never serialized; a resume may change it) skips the
+fsync of working tile blobs. Results cannot depend on it: within the process a written file
+reads back from the OS cache, and resume reads only checkpoints, whose tile copies are always
+fsynced (`connected_checkpoint_io.rs` `copy`). A crash can leave unsynced working blobs, which
+`remove_obsolete` and the next restore replace.
+
+`connected.verify_tiles` (default true, never serialized) false skips the sha256 verify when
+reading a working blob this process wrote itself (`Store::written[id]` equals the slot hash;
+`connected_store_cache.rs` `load`). sha256 is still computed on every write (it names the
+blob and is the slot hash) and checked on every checkpoint copy and restore. Which files are
+which: working blobs are `<out>/connected-tiles/<sha256>.bin`, rewritten every wave; checkpoint
+copies are `<out>/checkpoints/aNNN/tiles/<id>.bin`. Resume (`connected_train.rs` `open` ->
+`connected_checkpoint::resume` -> `Store::restore`) re-copies checkpoint tiles into fresh
+working blobs and verifies them, so no post-crash path reads an unverified working blob.
+
+`attach` builds a tile's precision view on every load (`connected_precision::attach_tile`):
+under FP32 it copies each master matrix into the view. Removing the copy means the view
+borrowing the masters, a type change across every reader; not done.
+
+Tile order still refuses `write_behind_tiles > 0` (`connected_tile_wave_admit.rs` `validate`).
+The pass-4 double lease (read, then `step_tile` checkout) is a cache hit whatever
+`write_behind_tiles` is, since nothing touches the store between them. But write-behind would
+cost here: a tile taken from the pending buffer stays dirty (`take_pending` removes its
+bytes), so its clean eviction in pass 2 encodes and hashes it again. Admitting it needs
+pending bytes kept for unchanged tiles and proof that a publish cannot race a live lease.
+
+### Batched visits
+`connected.batch_visits` (default true; never serialized, so never run identity, and a resume
+may change it through `Options::with_paging`) runs a loaded tile's N tile-order visits as one
+batch: `Tile::forward_batch` / `backward_batch` (`tile_batch.rs`, `tile_batch_reverse.rs`,
+`attention_batch.rs`), called from pass 2, pass 4 and tile-major evaluation. Results are
+bitwise equal to one visit at a time (docs/HONEY-GROUPS.md §19 H1;
+`connected_batch_contracts.rs`), for three reasons:
+
+- Position lanes (`position_lanes.rs`): a product runs one AVX2 lane per position over a
+  transposed input; each lane computes `acc = acc + w * x` per column in column order from
+  the seed `f32: Sum` itself uses (taken from `std::iter::empty::<f32>().sum()`), mul and add
+  separately rounded, so it is `rows_product`'s iterator sum exactly. Transposes keep each
+  output element's row order and run lanes across columns, reusing each weight row for all
+  positions in 64-column blocks. Tails pad lanes (discarded); no AVX2 means scalar loops.
+- Direct accumulation: each position's weight terms add `(l * scale) * r` straight into the
+  tile's exact sum (`Accumulator::exact_sum`), in cursor order. This equals building a zeroed
+  `TileGradients` per visit and adding it because every sum element receives at most one term
+  per visit (heads own disjoint K/V rows, CURVE entries are per channel and segment, policy
+  credit never runs in a wave) and the sum is never -0.0 (it starts at +0.0, and a rounded
+  sum is -0.0 only when both addends are), so `s + (0 + t) == s + t`. The per-call
+  whole-matrix finite scans are replaced by one `validate` of the sum per tile.
+- Deep rows use the mass gate exactly as `attention::forward_rows` (shared `mass_weights`,
+  `gated_softmax`, `gate_gradient`): closed (g = 0) rows are left out of the probabilities and
+  only feed the gate gradient.
+- Everything else per position (rope dots, softmax, curve, slice seed, deep-row credit, trace
+  gate gradients, the GPU FFN-backward queue) runs the per-visit code in cursor order, and
+  per-visit telemetry (`deep::observe_rows`, trace reads) is fed the same values in order.
+
+A tile runs batched only with an explicit weight view (`precision` not ternary) and host
+attention and FFN (`gpu_live::host_batch`: rope or no device, and inside a wave without
+`full_gpu_visits`), which applies those refusals' state change once. The windowed FFN slice
+still computes full products and masks after them (`ffn.rs`); unchanged in H1.
+
+### Predictor kernels
+`connected_predictor_kernels.rs`: `row_sums` interleaves eight rows' f64 sums (each row
+still adds in column order from the `f64: Sum` seed), and `adam` walks rows then columns
+(no per-element divide and modulo) compiled for AVX2 so it vectorizes; every element's
+operations are unchanged, so the predictor is bitwise equal. The fits themselves stay
+sequential: fit i reads the weights fit i-1 wrote (one Adam step over all weights per fit),
+so positions cannot be batched without changing results.
+
 ### Trace memory
 `connected.memory_kind: "trace"` (default `"records"`, then omitted from serialization so
 earlier identities hold) replaces the source of every tile's `history` input with the tile's

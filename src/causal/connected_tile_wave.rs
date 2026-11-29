@@ -72,11 +72,13 @@ pub(super) fn wave<S: TrainingSource>(
     let rows = batch.as_ref().zip(held.as_ref());
     let (mut traces, reads) = forward(state, store, &options, &revisions, (&windows, rows))?;
     let clock = lap(phase_clock::ROUTE, clock);
+    let started = Instant::now();
     let tasks = traces
         .iter()
         .zip(&windows)
         .map(|(trace, window)| state.shared.task(&trace.output, window.target))
         .collect::<Result<Vec<_>>>()?;
+    phase_clock::tile_lap(phase_clock::TASK, started);
     let clock = lap(phase_clock::GATHER, clock);
     let mean = windows.iter().map(|window| window.scale).sum::<f64>() / windows.len() as f64;
     let scale = rate_scale(&options, mean);
@@ -105,12 +107,14 @@ pub(super) fn wave<S: TrainingSource>(
     }
     state.deep = held;
     let clock = Instant::now();
+    let started = clock;
     let credits = windows
         .iter()
         .zip(tasks)
         .zip(adjoints)
         .map(|((window, task), adjoint)| credit(&state.shared, window, task, adjoint))
         .collect::<Result<Vec<_>>>()?;
+    phase_clock::tile_lap(phase_clock::CREDIT, started);
     let clock = lap(phase_clock::GATHER, clock);
     let (loss, visited) = positions(
         state,
@@ -182,7 +186,9 @@ fn positions<S: TrainingSource>(
         if options.deep_rows > 0 {
             deep::observe_loss(index, traces.len(), tally.loss);
         }
+        let started = Instant::now();
         connected_step::observe(state, trace, credit, &target, revisions, *options)?;
+        let started = phase_clock::tile_lap(phase_clock::OBSERVE, started);
         for frame in &trace.frames {
             state.counters.local_visits[frame.tile] += 1;
         }
@@ -203,6 +209,7 @@ fn positions<S: TrainingSource>(
             state.counters.waves.completed += 1;
             state.counters.waves.tiles_stepped += updates.len() as u64;
         }
+        let started = phase_clock::tile_lap(phase_clock::SHARED_STEP, started);
         let seen = restart::visited(state, &mark);
         connected_step::advance(state, source, &tally)?;
         restart::observe_loss(state, &seen, tally.loss)?;
@@ -210,6 +217,7 @@ fn positions<S: TrainingSource>(
             *count += u64::from(flag);
         }
         loss += f64::from(tally.loss);
+        phase_clock::tile_lap(phase_clock::ADVANCE, started);
     }
     Ok((loss, visited))
 }
@@ -217,3 +225,7 @@ fn positions<S: TrainingSource>(
 #[cfg(test)]
 #[path = "connected_tile_wave_contracts.rs"]
 mod contracts;
+
+#[cfg(test)]
+#[path = "connected_batch_contracts.rs"]
+mod batch_contracts;

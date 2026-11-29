@@ -10,6 +10,7 @@ mod assay_state;
 mod assay_update;
 mod attention;
 mod attention_reverse;
+mod attention_batch;
 mod checkpoint_state;
 mod child_io;
 mod config;
@@ -32,6 +33,7 @@ mod connected_landmark;
 mod connected_lane_apply;
 mod connected_lanes;
 mod connected_phase_clock;
+mod connected_wait_clock;
 mod connected_plasticity;
 mod connected_precision;
 #[cfg(test)]
@@ -114,6 +116,7 @@ mod history;
 mod immutable;
 mod mxfp4;
 mod norm;
+mod position_lanes;
 mod positions;
 mod predictor;
 #[cfg(test)]

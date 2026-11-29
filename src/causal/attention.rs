@@ -135,7 +135,7 @@ pub(super) fn forward_rows(
 
 /// `exp(s_j) / Z` for each deep score, Z the window mass plus `gate` times the deep mass, taken
 /// from the overall maximum so no exponent overflows.
-fn mass_weights(window: &[f32], deep: &[f32], gate: f32, out: &mut [f32]) {
+pub(super) fn mass_weights(window: &[f32], deep: &[f32], gate: f32, out: &mut [f32]) {
     let top = window
         .iter()
         .chain(deep)
@@ -151,7 +151,7 @@ fn mass_weights(window: &[f32], deep: &[f32], gate: f32, out: &mut [f32]) {
 
 /// Softmax with rows from `shallow` on weighted by `gate` (`w = g exp(s)`), in place; `weights`
 /// receives the deep rows' ungated `exp(s) / Z`.
-fn gated_softmax(values: &mut [f32], shallow: usize, gate: f32, weights: &mut [f32]) -> Result<()> {
+pub(super) fn gated_softmax(values: &mut [f32], shallow: usize, gate: f32, weights: &mut [f32]) -> Result<()> {
     norm::finite(values)?;
     let (window, deep) = values.split_at(shallow);
     mass_weights(window, deep, gate, weights);
