@@ -2,8 +2,7 @@
 //! wave's mean tile outputs (no revisits, optional inversion and turn); see CONNECTED.md
 //! §Walk routes.
 
-use super::super::connected_sweep::path;
-use super::super::geometry::{mesh, turn, unturn, Geometry, START_TILE, TILES};
+use super::super::geometry::{Geometry, Topology};
 use super::super::tile::Tile;
 use super::super::{norm, routing};
 use super::window::Window;
@@ -64,11 +63,11 @@ pub(in crate::causal) struct Choice {
 
 /// The executed tile of each action slot at `tile` under turn k: slot j of the router's frame
 /// tile rot^-k(tile) mapped through rot^k; None for halt.
-fn targets(tile: usize, k: usize) -> Result<Vec<Option<usize>>> {
-    let own = mesh().neighbors(unturn(tile, k))?;
+fn targets(topology: &Topology, tile: usize, k: usize) -> Result<Vec<Option<usize>>> {
+    let own = topology.mesh().neighbors(topology.unturn(tile, k))?;
     Ok(own
         .into_iter()
-        .map(|n| Some(turn(n, k)))
+        .map(|n| Some(topology.turn(n, k)))
         .chain([None])
         .collect())
 }
@@ -79,7 +78,7 @@ fn targets(tile: usize, k: usize) -> Result<Vec<Option<usize>>> {
 pub(in crate::causal) fn executed(
     logits: &[f32],
     legal: &[Option<usize>],
-    factors: Option<&[f32; TILES]>,
+    factors: Option<&[f32]>,
 ) -> Result<(Vec<f32>, f64)> {
     ensure!(
         logits.len() == legal.len() && legal.iter().any(Option::is_some),
@@ -131,10 +130,10 @@ pub(in crate::causal) fn decide(
     steering: &Steering,
     tile: usize,
     logits: &[f32],
-    visited: &[bool; TILES],
+    visited: &[bool],
     random: &mut Option<u64>,
 ) -> Result<Option<Choice>> {
-    let targets = targets(tile, steering.turn)?;
+    let targets = targets(steering.topology, tile, steering.turn)?;
     let legal: Vec<Option<usize>> = targets
         .iter()
         .map(|t| t.filter(|&next| !visited[next]))
@@ -142,13 +141,13 @@ pub(in crate::causal) fn decide(
     if legal.iter().all(Option::is_none) {
         return Ok(None);
     }
-    let (distribution, factor) = executed(logits, &legal, steering.factors.as_ref())?;
+    let (distribution, factor) = executed(logits, &legal, steering.factors.as_deref())?;
     let mut slot = routing::choose(&distribution, random)?;
     if legal[slot].is_none() {
         // Rounding of a sampled draw past the last legal mass: the last legal slot.
         slot = legal.iter().rposition(Option::is_some).unwrap_or(slot);
     }
-    let plain = match steering.factors {
+    let plain = match &steering.factors {
         Some(_) => routing::choose(&executed(logits, &legal, None)?.0, &mut None)?,
         None => slot,
     };
@@ -164,7 +163,7 @@ pub(in crate::causal) fn decide(
     let logit_max = legal_logits()
         .map(|l| (l - centre).abs())
         .fold(0.0, f64::max);
-    let unturned = mesh().neighbors(tile)?;
+    let unturned = steering.topology.mesh().neighbors(tile)?;
     Ok(Some(Choice {
         slot,
         next: legal[slot].expect("legal slot"),
@@ -179,9 +178,10 @@ pub(in crate::causal) fn decide(
 /// Builds a wave route one tile at a time: the sweep path (no steering), a walk decided from
 /// the previous block's mean inputs, or a route already decided for this block (`fixed`).
 pub(in crate::causal) struct Walker {
+    topology: &'static Topology,
     steering: Option<Steering>,
     random: Option<u64>,
-    visited: [bool; TILES],
+    visited: Vec<bool>,
     route: WaveRoute,
     inputs: Option<(Geometry, Window)>,
     fixed: Option<(Vec<usize>, Vec<Option<usize>>)>,
@@ -189,15 +189,20 @@ pub(in crate::causal) struct Walker {
 
 impl Walker {
     /// A route from the centre; `random` None takes argmax decisions (evaluation).
-    pub fn new(steering: Option<Steering>, random: Option<u64>) -> Self {
-        let mut visited = [false; TILES];
-        visited[START_TILE] = true;
+    pub fn new(
+        topology: &'static Topology,
+        steering: Option<Steering>,
+        random: Option<u64>,
+    ) -> Self {
+        let mut visited = vec![false; topology.tiles()];
+        visited[topology.start()] = true;
         Self {
+            topology,
             steering,
             random,
             visited,
             route: WaveRoute {
-                tiles: vec![START_TILE],
+                tiles: vec![topology.start()],
                 ..WaveRoute::default()
             },
             inputs: None,
@@ -218,15 +223,15 @@ impl Walker {
         };
         Self {
             inputs: Some((geometry, inputs)),
-            ..Self::new(Some(steering), random)
+            ..Self::new(steering.topology, Some(steering), random)
         }
     }
 
     /// Replays a route already decided for this block.
-    pub fn fixed(route: (Vec<usize>, Vec<Option<usize>>)) -> Self {
+    pub fn fixed(topology: &'static Topology, route: (Vec<usize>, Vec<Option<usize>>)) -> Self {
         Self {
             fixed: Some(route),
-            ..Self::new(None, None)
+            ..Self::new(topology, None, None)
         }
     }
 
@@ -242,25 +247,24 @@ impl Walker {
     /// After running the current tile: its action and the next tile, or None at the route's end.
     pub fn advance(&mut self, tile: &Tile) -> Result<Option<usize>> {
         let depth = self.route.tiles.len() - 1;
-        let action = match (&self.fixed, self.steering) {
+        let path = self.topology.path();
+        let action = match (&self.fixed, &self.steering) {
             (Some((tiles, actions)), _) => actions[depth].map(|a| (a, tiles[depth + 1], None)),
-            (None, None) => path()[depth]
-                .action
-                .map(|a| (a, path()[depth + 1].tile, None)),
+            (None, None) => path[depth].action.map(|a| (a, path[depth + 1].tile, None)),
             (None, Some(steering)) if self.route.tiles.len() < steering.visits => {
                 let (geometry, inputs) = self.inputs.as_ref().expect("a deciding walk has inputs");
-                let mean = inputs.mean(*geometry, depth, geometry.routes(tile.id)?)?;
+                let mean = inputs.mean(*geometry, depth, tile.routes()?)?;
                 let logits = routing::logits(tile, &mean.output, &mean.heads, &mean.history)?;
                 if depth == 0 {
                     // Raw argmax over all slots; equal logits take the lowest index.
                     let raw = (0..logits.len())
                         .reduce(|best, i| if logits[i] > logits[best] { i } else { best })
                         .unwrap_or(0);
-                    let first = mesh().neighbors(tile.id)?.get(raw).copied();
+                    let first = self.topology.mesh().neighbors(tile.id)?.get(raw).copied();
                     self.route.stats.first = Some(first);
                 }
                 let visited = &self.visited;
-                decide(&steering, tile.id, &logits, visited, &mut self.random)?
+                decide(steering, tile.id, &logits, visited, &mut self.random)?
                     .map(|choice| (choice.slot, choice.next, Some((choice, mean))))
             }
             _ => None,

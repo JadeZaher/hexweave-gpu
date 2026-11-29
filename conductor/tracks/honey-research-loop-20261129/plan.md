@@ -46,8 +46,10 @@ test sweep -> arms to the bench line -> rubric row -> ledger row.
 
 ## Phase 7: candidate gate, then quantization (spec 22.1)
 - [ ] Second seed and a longer run for the best arm of each family
-- [ ] Candidate gate: sentence-level reasoning score at a competitive anchor count (thresholds set
-      from the first reasoning-score rows, confirmed by the owner)
+- [x] Candidate gate set (owner confirmed 2026-11-29, spec 18.7): 240 pairs, two seeds, overall >= 75%,
+      every family >= 60%, agreement and cause-and-effect >= 65%, judged score agreeing, reached by
+      98,304, 196,608 or 393,216 anchors
+- [ ] An arm passes the candidate gate
 - [ ] Per-tile capacity setting; post-training quantization of the candidate guided by per-tile
       measurements (skip cost, depth-curve share, mixability)
 - [ ] Shape and tile count as run settings (21.1): stage 1 built, stages 2-4 to do

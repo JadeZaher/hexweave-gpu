@@ -9,7 +9,6 @@ use super::super::connected_store::Store;
 use super::super::connected_trace::Read;
 use super::super::connected_walk::{self as walk, Walker, WaveRoute};
 use super::super::execution::TrainingSource;
-use super::super::geometry::TILES;
 use super::super::shared::Prefix;
 use super::super::tile::{Cache, Forward, Tile, Visit};
 use anyhow::{ensure, Result};
@@ -87,7 +86,7 @@ pub(in crate::causal) fn forward(
     state: &mut State,
     store: &mut Store,
     options: &Options,
-    (revisions, mut walker, mut window): (&[u64; TILES], Walker, Option<&mut walk::Window>),
+    (revisions, mut walker, mut window): (&[u64], Walker, Option<&mut walk::Window>),
     (windows, rows): (&[Window], Option<(&Batch, &deep::Cache)>),
 ) -> Result<(Vec<Trace>, Vec<Vec<Read>>, WaveRoute)> {
     use super::super::store_api::TileStore;
@@ -96,12 +95,13 @@ pub(in crate::causal) fn forward(
         .iter()
         .map(|window| window.prefix.initial(state.geometry).to_vec())
         .collect();
-    let mut frames: Vec<Vec<Frame>> = windows.iter().map(|_| Vec::with_capacity(TILES)).collect();
+    let tiles = state.topology.tiles();
+    let mut frames: Vec<Vec<Frame>> = windows.iter().map(|_| Vec::with_capacity(tiles)).collect();
     let mut reads: Vec<Vec<Read>> = windows.iter().map(|_| Vec::new()).collect();
     let traced = !options.memory_kind.is_records();
     let width = state.geometry.width;
     let geometry = state.geometry;
-    for depth in 0..TILES {
+    for depth in 0..tiles {
         let tile_id = walker.current();
         let previous: Vec<&[f32]> = match (depth, rows) {
             (1.., Some(_)) => frames.iter().map(|f| &f[depth - 1].output[..]).collect(),
@@ -203,7 +203,7 @@ pub(in crate::causal) fn forward(
         .map(|(frames, output)| Trace {
             frames,
             output,
-            versions,
+            versions: versions.clone(),
             read: None,
         })
         .collect();

@@ -24,19 +24,27 @@ pub(super) enum Terminal {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Routes {
-    pub visits: [u64; super::geometry::TILES],
+    pub visits: Vec<u64>,
     pub route_calls: u64,
     pub halts: u64,
     pub forced_exits: u64,
 }
 
 impl Routes {
+    /// Zero counts, one visit slot per tile.
+    pub fn new(tiles: usize) -> Self {
+        Self {
+            visits: vec![0; tiles],
+            ..Self::default()
+        }
+    }
+
     pub fn include(&mut self, trace: &Trace, state: &State) -> Result<()> {
         for frame in &trace.frames {
             count(&mut self.visits[frame.tile_id], 1)?;
             if let Some(action) = frame.action {
                 count(&mut self.route_calls, 1)?;
-                if action + 1 == state.geometry.routes(frame.tile_id)? {
+                if action + 1 == state.topology.routes(frame.tile_id)? {
                     count(&mut self.halts, 1)?;
                 }
             } else {
@@ -143,7 +151,7 @@ fn warm_history<S: TileStore>(
             &prefix,
             history,
             &mut None,
-            state.tile_versions,
+            state.tile_versions.clone(),
         )?;
         replay.observe(state, store, &prefix, &trace, prompt[t])?;
     }
@@ -187,7 +195,7 @@ fn generate_inner<S: TileStore, F: FnMut() -> Result<Option<Terminal>>>(
     let mut visible = Vec::with_capacity(prompt.len() + maximum_new_bytes);
     visible.extend_from_slice(prompt);
     let mut raw_bytes = Vec::with_capacity(maximum_new_bytes);
-    let mut routes = Routes::default();
+    let mut routes = Routes::new(state.topology.tiles());
     let mut stop_reason = Reason::ByteBudget;
     let mut replay = Replay::default();
     warm_history(state, store, prompt, window, &mut replay)?;
@@ -205,7 +213,7 @@ fn generate_inner<S: TileStore, F: FnMut() -> Result<Option<Terminal>>>(
             &prefix,
             history,
             &mut None,
-            state.tile_versions,
+            state.tile_versions.clone(),
         )?;
         routes.include(&trace, state)?;
         let readout = state.shared.readout(&trace.output)?;

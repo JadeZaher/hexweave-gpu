@@ -8,7 +8,6 @@ use super::super::super::super::connected_signal::{Kind, Record};
 use super::super::super::super::connected_state::State;
 use super::super::super::super::connected_store::Store;
 use super::super::super::super::connected_walk as walk;
-use super::super::super::super::geometry::TILES;
 use super::super::super::super::norm;
 use super::super::super::super::store_api::TileStore;
 use super::super::super::super::tile::{Cache, Tile, Visit};
@@ -19,7 +18,8 @@ use anyhow::{ensure, Result};
 /// Forward over depth: at each depth every live unit runs its current tile, units on the same
 /// tile sharing one read (the sweep route puts every unit of a depth on one tile).
 pub(super) fn forward(chunks: &mut [Chunk], jobs: &[Job], store: &mut Store, facts: &Facts) -> Result<()> {
-    for depth in 0..TILES {
+    let tiles = store.topology().tiles();
+    for depth in 0..tiles {
         let live = chunks
             .iter()
             .enumerate()
@@ -155,7 +155,7 @@ pub(super) fn finish_forward(chunk: &mut Chunk, lane: &mut Lane, facts: &Facts) 
         let outputs: Vec<Vec<&[f32]>> = chunk
             .frames
             .iter()
-            .map(|f| f[..TILES - 1].iter().map(|f| &f.output[..]).collect())
+            .map(|f| f[..lane.state.topology.tiles() - 1].iter().map(|f| &f.output[..]).collect())
             .collect();
         batch.push(cache, &outputs);
     }
@@ -172,7 +172,7 @@ pub(super) fn finish_forward(chunk: &mut Chunk, lane: &mut Lane, facts: &Facts) 
         .map(|(frames, output)| Trace {
             frames,
             output,
-            versions: facts.versions,
+            versions: facts.versions.clone(),
             read: None,
         })
         .collect();
@@ -182,6 +182,7 @@ pub(super) fn finish_forward(chunk: &mut Chunk, lane: &mut Lane, facts: &Facts) 
 /// Readout tasks, then backward over depth from the end of every unit route, one read per
 /// tile per step shared by the units whose route has that tile there.
 pub(super) fn backward(chunks: &mut [Chunk], jobs: &[Job], store: &mut Store) -> Result<()> {
+    let tiles = store.topology().tiles();
     for chunk in chunks.iter_mut() {
         let shared = &jobs[chunk.job].lane.state.shared;
         let text = &jobs[chunk.job].text;
@@ -196,7 +197,7 @@ pub(super) fn backward(chunks: &mut [Chunk], jobs: &[Job], store: &mut Store) ->
             .iter()
             .map(|task| task.input_correction.clone())
             .collect();
-        chunk.corrections = chunk.traces.iter().map(|_| Vec::with_capacity(TILES)).collect();
+        chunk.corrections = chunk.traces.iter().map(|_| Vec::with_capacity(tiles)).collect();
     }
     let longest = chunks.iter().map(|c| c.traces[0].frames.len()).max().unwrap_or(0);
     for step in 0..longest {

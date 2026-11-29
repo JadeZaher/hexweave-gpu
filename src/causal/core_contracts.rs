@@ -17,6 +17,7 @@ use super::state_codec::{encode_predictor, encode_shared, encode_tile};
 use super::storage_paths::digest;
 use super::tuning::{self, Knobs};
 use super::tuning_sources::Shuffled;
+use crate::causal::geometry::Topology;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -35,7 +36,7 @@ pub(super) fn fingerprint(state: &State, store: &ResidentStore) -> Result<Vec<Ve
     parts.extend([
         encode_shared(&state.shared)?,
         encode_predictor(&state.predictor)?,
-        encode_latents(&latents)?,
+        encode_latents(&latents, state.topology.tiles())?,
         calls.to_le_bytes().to_vec(),
         serde_json::to_vec(&state.history)?,
         state.baseline.to_bits().to_le_bytes().to_vec(),
@@ -77,9 +78,9 @@ fn harness_fingerprint(source: &Source, geometry: Geometry, anchors: u64) -> Res
         inner: source,
         salt: tuning::hash(7, &[0]),
     };
-    let mut state = State::with_cursor(geometry, 7, cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, cursor(0)?)?;
     state.assay = Some(Progress::new(Rule::Magnitude));
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     let out = fresh_temp("parity")?;
     std::fs::create_dir_all(&out)?;
     let mut never = || -> Result<Option<Terminal>> { Ok(None) };
@@ -104,9 +105,9 @@ fn core_drill_reproduces_validated_harness_numerics() -> Result<()> {
     let harness = harness_fingerprint(&source, geometry, 12)?;
     let _core = tuning::scoped(Knobs::core(0.003, 7));
     let drill = Drill::new(&source, 7)?;
-    let mut state = State::with_cursor(geometry, 7, drill.cursor(0)?)?;
+    let mut state = State::with_cursor(geometry, Topology::built(), 7, drill.cursor(0)?)?;
     state.anchor_only = true;
-    let mut store = ResidentStore::new(geometry, 7)?;
+    let mut store = ResidentStore::new(geometry, Topology::built(), 7)?;
     train(&mut state, &mut store, &drill, 12)?;
     let core = fingerprint(&state, &store)?;
     assert!(
@@ -122,6 +123,22 @@ fn core_drill_reproduces_validated_harness_numerics() -> Result<()> {
     Ok(())
 }
 
+/// Config and recorded `run_identity` (its report.json) of the 19-tile honey-i1 run.
+const HONEY_I1_IDENTITY: &str = "7bccbc96a2fd43b2d9da1c23472d2504756e27cdf7a26ec8c0a3b3af2f0b91a5";
+const HONEY_I1_CONFIG: &str = r#"{"schema":1,"out":"work/core-runs/honey-i1-stories-only-fp32-s7-20261129",
+"data":{"kind":"corpus","root":"work/corpora/tinystories","window":4095,
+"manifest_sha256":"2710d21277ed6e1817477ae6a61444ace674b7dc371a1ec3ea304a9e93575af8"},
+"seed":7,"rate":0.0015,"anchors":98304,"wall_seconds":21600,"checkpoint_every":32768,
+"eval_every":32768,"eval_cases":4,"eval_spans":32,"resume":false,
+"connected":{"lanes":8,"workers":4,"visits":4,"memory_capacity":32,"predictor_rate":0.0015,
+"gain_min":0.25,"gain_max":4.0,"max_update_norm":1.0,"weight_decay":0.001,
+"master_rms_cap":3.0,"precision":"fp32","local_rate":0.0008,"local_decay":{"kind":"constant"},
+"credit_mode":"anchor_exact","slice_mode":"windowed","anchor_batch":32,"resident_tiles":4,
+"write_behind_tiles":0,"restart":{"floor":0.25,"threshold":0.02,"signal":"tile","law":"lambert"},
+"prefix_conv":true,"rope":true,"log_spans":true,"window_curriculum":true,
+"route_training":"sweep","wave_order":"tile","memory_lag":32},
+"connected_eval":{"budget_seconds":600,"retention_spans":6,"sample_bytes":128},"tiles":19}"#;
+
 /// The persisted run identity: a golden digest pins the formula, and only numerics fields move it.
 #[test]
 fn run_identity_is_pinned_and_ignores_schedule_fields() -> Result<()> {
@@ -134,11 +151,17 @@ fn run_identity_is_pinned_and_ignores_schedule_fields() -> Result<()> {
         identity_of(&serde_json::to_vec(&config)?)
     };
     let reference = identity("schema", json!(1))?;
-    // The golden is the seven-tile identity; another tile count must not share it.
+    // The golden is the seven-tile identity, in every build; another tile count must not share it.
     let golden = "3deb9cffc7dc59b300050f6834d1c28bb0f309b9163d8ff31b5b5038a81bb5ac";
-    assert!(
-        (reference == golden) != cfg!(feature = "tiles19"),
-        "identity formula changed (old checkpoints will not resume) or 19 tiles reused it"
+    assert_eq!(
+        reference, golden,
+        "identity formula changed (old checkpoints will not resume)"
+    );
+    assert_ne!(identity("tiles", json!(19))?, golden, "19 tiles reused it");
+    assert_eq!(
+        identity_of(HONEY_I1_CONFIG.as_bytes())?,
+        HONEY_I1_IDENTITY,
+        "19-tile identity moved"
     );
     for (field, value, moves) in [
         ("seed", json!(8), true),

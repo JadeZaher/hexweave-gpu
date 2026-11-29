@@ -9,6 +9,7 @@ use super::connected_store::Store;
 use super::geometry::Geometry;
 use super::storage_paths::digest;
 use super::tuning::{self, Knobs};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 use serde_json::json;
 
@@ -36,9 +37,16 @@ fn trajectory(name: &str, options: serde_json::Value, anchors: usize) -> Result<
         .collect();
     let corpus = corpus(&out.join("corpus"), &text)?;
     let geometry = Geometry::fixture();
-    let mut state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
     let root = out.join("connected-tiles");
-    let mut store = Store::new_precision(&root, geometry, 7, options.workers, options.precision)?;
+    let mut store = Store::new_precision(
+        &root,
+        geometry,
+        Topology::built(),
+        7,
+        options.workers,
+        options.precision,
+    )?;
     store.set_paging(options.resident(), options.write_behind_tiles)?;
     let mut bytes = Vec::new();
     for _ in 0..anchors {

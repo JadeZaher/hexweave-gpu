@@ -52,7 +52,7 @@ fn execute(
     } else {
         None
     };
-    let next = destination(super::super::geometry::mesh(), tile.id, action)?;
+    let next = destination(tile.topology.mesh(), tile.id, action)?;
     let record = Record {
         input: job.input,
         output: forward.output.clone(),
@@ -67,7 +67,7 @@ fn execute(
     };
     // Zero trust gives zero gain: no local differentiation, update or Adam moment change.
     let gradient = if train && job.gain > 0.0 {
-        let mut gradient = TileGradients::zeros(tile.geometry, tile.id)?;
+        let mut gradient = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
         tile.backward(
             &record.input,
             &prefix.memory,

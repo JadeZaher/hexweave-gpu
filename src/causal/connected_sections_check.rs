@@ -2,7 +2,7 @@
 
 use super::super::connected_state::State;
 use super::super::connected_update_scale::rms;
-use super::super::geometry::{MATRIX_COUNT, START_TILE, TILES};
+use super::super::geometry::MATRIX_COUNT;
 use super::{Section, Slot};
 use anyhow::{bail, ensure, Result};
 use serde_json::{json, Value};
@@ -18,12 +18,12 @@ pub(in super::super) fn validate(state: &State) -> Result<()> {
     ensure!(
         sections.sections.len() == count
             && queue.slots.len() == count
-            && queue.tile_weight_sum.len() == TILES
-            && queue.tile_weight_visits.len() == TILES
+            && queue.tile_weight_sum.len() == state.topology.tiles()
+            && queue.tile_weight_visits.len() == state.topology.tiles()
             && sections
                 .sections
                 .iter()
-                .all(|section| section.tile.id == START_TILE
+                .all(|section| section.tile.id == state.topology.start()
                     && section.tile.weights.is_some() != state.options.precision.is_ternary()),
         "connected shared section shape"
     );

@@ -50,7 +50,7 @@ pub(super) fn compare(
 
 fn summary(state: &State, store: &mut Store, view: View) -> Result<Value> {
     let mut matrices = Vec::new();
-    for id in 0..super::geometry::TILES {
+    for id in 0..state.topology.tiles() {
         let lease = store.checkout(id)?;
         let weights = lease
             .tile()

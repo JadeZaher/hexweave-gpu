@@ -1456,6 +1456,14 @@ Risks: the sweep-path search is backtracking without memoisation and is untested
 `exp/routing` and must adopt `Topology`; not verified: widths in `shared.rs`, rope table sizes,
 binary payload formats, kernel width assumptions.
 
+**Stage 2 status (2026-11-29, `exp/geometry-dial`).** Tile count is a run setting:
+`geometry.radius` 1-3 (or `tiles` 7/19/37), one binary, `tiles19` a no-op for runs. The
+interned `Topology` (mesh, sweep path, start, turn tables) is owned by state, stores and tiles;
+per-tile arrays are length-checked `Vec`s (JSON identical); bundle and `tiles.bin` bytes carry
+no count; core `latent.bin` keeps E's owner as the tile count. The backtracking sweep search
+never backtracks on a hex (37 calls at radius 3, 61 at radius 4); radius 4 is not admitted yet.
+Details: `src/causal/CONNECTED.md` §Tile count.
+
 ### 19.2 Speed branch, second stage: results and review (2026-11-29)
 `exp/gpu-forward` at `a7735a4` (baseline merged at `e414923`), binary
 `work/bins/gpu-forward-943e7ecdef76.exe`. Anchors per second on the real tile-order config with
@@ -1641,3 +1649,31 @@ Mean readout loss in nats, change against the unreplaced path:
   see whether they do. Rerun it on stories-only checkpoints of the sweep reference and of each
   routing and depth arm.
 - Not shown: anything about training with mixed weights. Checkpoints are from the mixed corpus.
+
+### 18.7 Sentence-level scoring built; first readings and the candidate gate (2026-11-29)
+**Gate confirmed by the owner 2026-11-29** ("the proposed horizon is reasonable the gate numbers look good"): the thresholds and the 98,304 / 196,608 / 393,216 ladder below are in force.
+`exp/sentence-score` (58c89ca): `hexweave score` (teacher-forced bits for two continuations of a
+context), 240 minimal pairs in six families of 40 (`datasets/rubric/minimal_pairs.jsonl`; every
+continuation word in the training vocabulary, differing words within a factor 4.7 in frequency,
+lengths within 2 bytes), in-register window filler, judge export/import. Not yet merged; being
+made fast enough to run the full set on every arm (it took about 7 s per continuation).
+
+**First readings** (mixed-corpus checkpoints, every fourth item = 60 items, so about +/-6 points):
+| Run | Overall | Word order | Agreement | Reference | Cause-effect | Contrast | Completion |
+|---|---|---|---|---|---|---|---|
+| Byte bigram (floor, full 240) | 48.8% | 68% | 43% | 38% | 48% | 48% | 50% |
+| Sweep at 98,304 | 62% | 10/10 | 5/10 | 7/10 | 3/10 | 5/10 | 7/10 |
+| T1 at 114,688 | 68% | 10/10 | 5/10 | 6/10 | 4/10 | 8/10 | 8/10 |
+Both models get word order right (so does the bigram model, mostly) and are at chance or below
+on agreement and cause-and-effect: no sentence-level reasoning yet, as the samples suggest.
+In-register filler changed overall accuracy by 1 to 2 items and the cross-register contrast was
++6.7 and -1.7 points: no consistent leak from the previous document at this resolution.
+
+**Proposed candidate gate (for the owner to confirm or change).** On the full 240 pairs, with
+in-register filler, on two seeds:
+- overall accuracy at least 75%;
+- every family at least 60% (26 of 40 is the smallest count clearly above chance);
+- agreement and cause-and-effect, the two families at chance today, each at least 65%;
+- the judged sentence score on samples agreeing in direction;
+- reached within the current bench-line ladder (98,304 -> 196,608 -> 393,216 anchors).
+What counts as a competitive anchor count beyond that ladder is left to the owner.

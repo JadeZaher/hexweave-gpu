@@ -16,6 +16,8 @@ use super::super::geometry::Geometry;
 use super::super::store_api::TileStore;
 use super::super::tuning::{self, Knobs};
 use super::*;
+use crate::causal::geometry::Topology;
+use crate::causal::geometry::TILES;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -51,10 +53,17 @@ fn options(changes: Value) -> Result<Options> {
 /// A fresh deep-row state and capped store trained for `waves` tile-order waves.
 fn arm(root: &Path, corpus: &Corpus, waves: usize) -> Result<(State, Store)> {
     let options = options(json!({}))?;
-    let mut state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
+    let mut state = State::new(
+        Geometry::fixture(),
+        Topology::built(),
+        7,
+        corpus.cursor(0)?,
+        &options,
+    )?;
     let mut store = Store::new_precision(
         &root.join("tiles"),
         Geometry::fixture(),
+        Topology::built(),
         7,
         2,
         options.precision,
@@ -88,11 +97,18 @@ fn a_closed_gate_wave_equals_deep_rows_off_bitwise() -> Result<()> {
     let mut runs = Vec::new();
     for rows in [0, ROWS] {
         let options = options(json!({"deep_rows": rows}))?;
-        let mut state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
+        let mut state = State::new(
+            Geometry::fixture(),
+            Topology::built(),
+            7,
+            corpus.cursor(0)?,
+            &options,
+        )?;
         let root = out.join(format!("r{rows}"));
         let mut store = Store::new_precision(
             &root.join("tiles"),
             Geometry::fixture(),
+            Topology::built(),
             7,
             2,
             options.precision,
@@ -149,7 +165,7 @@ fn evaluation_warms_the_deep_cache_before_the_first_scored_byte() -> Result<()> 
 
 /// Each position's deep-row keys, newest first, when `keys` are scored in `chunks`.
 fn resolved(chunk: usize, keys: std::ops::Range<u64>, start: u64) -> Result<Vec<Vec<u64>>> {
-    let mut cache = Cache::new(ROWS as usize);
+    let mut cache = Cache::new(ROWS as usize, crate::causal::geometry::TILES);
     let mut seen = Vec::new();
     let keys: Vec<u64> = keys.collect();
     for part in keys.chunks(chunk) {
@@ -224,12 +240,14 @@ fn deep_rows_resume_bitwise_at_a_wave_end_with_gates_in_the_tile_bundle() -> Res
     assert_eq!(magic(&mut first_store, 1)?, b"HWCONN05".to_vec());
     checkpoint::save(&run, &mut first_store, "identity", 8, &first.payloads()?)?;
     drop((first, first_store));
-    let mut refusing = checkpoint::resume(&run, Geometry::fixture(), "identity", 2)?.unwrap();
+    let mut refusing =
+        checkpoint::resume(&run, Geometry::fixture(), Topology::built(), "identity", 2)?.unwrap();
     refusing.store.refuse_deep = true;
     assert!(refusing.store.read(path()[1].tile, |_| Ok(())).is_err());
     drop(refusing);
-    let loaded = checkpoint::resume(&run, Geometry::fixture(), "identity", 2)?.unwrap();
-    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let loaded =
+        checkpoint::resume(&run, Geometry::fixture(), Topology::built(), "identity", 2)?.unwrap();
+    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     let mut store = loaded.store;
     store.set_paging(2, 0)?;
     train(&mut resumed, &mut store, &corpus, 1)?;
@@ -265,7 +283,19 @@ fn deep_rows_admission() -> Result<()> {
     }
     // The activation estimate counts the deep rows, their probabilities and the cache.
     let geometry = Geometry::candidate();
-    let without = estimate_bytes(&options(json!({"deep_rows":0}))?, geometry, 1023);
-    assert!(estimate_bytes(&options(json!({"deep_rows":32}))?, geometry, 1023) > without);
+    let without = estimate_bytes(
+        &options(json!({"deep_rows":0}))?,
+        geometry,
+        Topology::built(),
+        1023,
+    );
+    assert!(
+        estimate_bytes(
+            &options(json!({"deep_rows":32}))?,
+            geometry,
+            Topology::built(),
+            1023
+        ) > without
+    );
     Ok(())
 }

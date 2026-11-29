@@ -1,8 +1,6 @@
 //! Two-phase route credit and correction records; see STUDY.md for the backward-pass costs.
 
 use super::execution::{checked_tile, Trace};
-#[cfg(test)]
-use super::geometry::TILES;
 use super::history::Record;
 use super::norm;
 use super::shared::Prefix;
@@ -108,6 +106,7 @@ pub(super) fn apply_shared(state: &mut State, gradient: &[f32]) -> Result<usize>
     if let Some(assay) = &mut state.assay {
         let metrics = super::assay_update::apply(
             &mut state.shared,
+            state.topology.tiles(),
             gradient,
             assay.rule,
             state.seed,
@@ -116,7 +115,9 @@ pub(super) fn apply_shared(state: &mut State, gradient: &[f32]) -> Result<usize>
         let transitions = usize::try_from(metrics.transitions)?;
         assay.embedding.add(&metrics)?;
         Ok(transitions)
-    } else if let Some(moved) = super::assay_update::tuned(&mut state.shared, gradient)? {
+    } else if let Some(moved) =
+        super::assay_update::tuned(&mut state.shared, state.topology.tiles(), gradient)?
+    {
         Ok(usize::try_from(moved)?)
     } else {
         state.shared.apply(gradient)
@@ -133,13 +134,13 @@ fn commit_tiles<S: TileStore>(
     corrections: &[Vec<f32>],
     advantage: f32,
 ) -> Result<()> {
-    for id in 0..TILES {
+    for id in 0..state.topology.tiles() {
         if !trace.frames.iter().any(|frame| frame.tile_id == id) {
             continue;
         }
         let (transitions, version) = store.update(id, |tile| {
             checked_tile(tile, state.geometry, id, trace.tile_versions[id])?;
-            let mut gradient = TileGradients::zeros(state.geometry, id)?;
+            let mut gradient = TileGradients::zeros(state.geometry, state.topology, id)?;
             telemetry::time(Phase::TileBackward, || -> Result<()> {
                 for (frame, correction) in trace.frames.iter().zip(corrections) {
                     if frame.tile_id != id {
@@ -179,7 +180,7 @@ pub(super) fn records(
     shared_version: u64,
     opportunity: u64,
 ) -> Result<Vec<Record>> {
-    let mesh = super::geometry::mesh();
+    let mesh = state.topology.mesh();
     let mut records = Vec::with_capacity(trace.frames.len());
     for (index, frame) in trace.frames.iter().enumerate() {
         let output = trace
@@ -197,7 +198,7 @@ pub(super) fn records(
         records.push(Record {
             features,
             correction: norm::unit_clip(&corrections[index])?,
-            tile_versions: trace.tile_versions,
+            tile_versions: trace.tile_versions.clone(),
             shared_version,
             opportunity,
             tile_id: frame.tile_id,

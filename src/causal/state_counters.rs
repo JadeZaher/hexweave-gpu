@@ -1,4 +1,4 @@
-use super::geometry::{Geometry, MATRIX_COUNT, TILES};
+use super::geometry::{Geometry, Topology, MATRIX_COUNT};
 #[cfg(test)]
 use super::predictor_joint::Update;
 use super::state::count;
@@ -53,13 +53,13 @@ fn is_zero_float(value: &f64) -> bool {
 impl Counters {
     pub fn visit(
         &mut self,
-        geometry: Geometry,
+        topology: &Topology,
         id: usize,
         action: Option<usize>,
         depth: usize,
-        seen: &mut u32,
+        seen: &mut u64,
     ) -> Result<()> {
-        ensure!(id < TILES && depth < 4, "invalid visit metadata");
+        ensure!(id < topology.tiles() && depth < 4, "invalid visit metadata");
         count(&mut self.visits, 1)?;
         if *seen & (1 << id) != 0 {
             count(&mut self.repeated_visits, 1)?;
@@ -71,11 +71,11 @@ impl Counters {
         } else {
             let action = action.context("early visit missing route")?;
             ensure!(
-                action < geometry.routes(id)?,
+                action < topology.routes(id)?,
                 "route action outside legal set"
             );
             count(&mut self.sampled_routes, 1)?;
-            if action + 1 == geometry.routes(id)? {
+            if action + 1 == topology.routes(id)? {
                 count(&mut self.halts, 1)?;
             }
         }
@@ -130,6 +130,7 @@ impl Counters {
         &self,
         opportunity: u64,
         geometry: Geometry,
+        tiles: usize,
         assay: bool,
         history_empty: bool,
     ) -> Result<()> {
@@ -179,7 +180,7 @@ impl Counters {
                     && self.optimizer_steps.checked_mul(batch) == Some(self.anchors)
                     && self.anchor_tile_commits >= self.optimizer_steps
                     && self.anchor_tile_commits
-                        <= self.optimizer_steps.saturating_mul(TILES as u64)
+                        <= self.optimizer_steps.saturating_mul(tiles as u64)
                     && self.anchor_tile_commits <= self.visits - self.repeated_visits
                     && self.predictor_anchor_updates == 0
                     && self.predictor_anchor_pairs == 0

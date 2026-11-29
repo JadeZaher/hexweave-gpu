@@ -7,6 +7,7 @@ use super::super::{
     tuning::Latent,
 };
 use super::{Latents, Slot};
+use crate::causal::geometry::Topology;
 use anyhow::{ensure, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -58,7 +59,7 @@ impl<R: Read> Reader<R> {
 }
 
 pub(super) fn load(geometry: Geometry, id: usize, slot: &Slot) -> Result<(Tile, Latents)> {
-    let shapes = geometry.shapes(id)?;
+    let shapes = geometry.shapes(Topology::built(), id)?;
     let coefficients: usize = shapes.iter().map(|(r, c)| r * c).sum();
     let tile_length = 48
         + shapes.len() * 12
@@ -88,7 +89,7 @@ pub(super) fn load(geometry: Geometry, id: usize, slot: &Slot) -> Result<(Tile, 
     );
     let mut bytes = vec![0; tile_length];
     reader.bytes(&mut bytes)?;
-    let tile = decode_tile(&bytes, geometry, id, slot.version)?;
+    let tile = decode_tile(&bytes, geometry, Topology::built(), id, slot.version)?;
     drop(bytes);
     let count = reader.u64()?;
     ensure!(count <= shapes.len() as u64, "too many tile latents");
@@ -154,7 +155,7 @@ fn rejects_malformed_streams_before_installing_latents() -> Result<()> {
     let original = fs::read(&store.slots[id].path)?;
     let tile_len = u64::from_le_bytes(original[..8].try_into()?) as usize;
     let prefix = &original[..8 + tile_len];
-    let shapes = geometry.shapes(id)?;
+    let shapes = geometry.shapes(Topology::built(), id)?;
     let matrix = shapes
         .iter()
         .enumerate()
@@ -169,7 +170,7 @@ fn rejects_malformed_streams_before_installing_latents() -> Result<()> {
     };
     let one = vec![((id, matrix), latent.clone())];
     let mut valid = prefix.to_vec();
-    valid.extend_from_slice(&encode_latents(&one)?);
+    valid.extend_from_slice(&encode_latents(&one, crate::causal::geometry::TILES)?);
     store.slots[id].steps = 1;
     fs::write(&store.slots[id].path, &valid)?;
     store.slots[id].hash = digest(&valid);
@@ -181,7 +182,10 @@ fn rejects_malformed_streams_before_installing_latents() -> Result<()> {
     let offset = prefix.len() + 8 + 24;
     bad_length[offset..offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
     let mut duplicate = prefix.to_vec();
-    duplicate.extend_from_slice(&encode_latents(&[one[0].clone(), one[0].clone()])?);
+    duplicate.extend_from_slice(&encode_latents(
+        &[one[0].clone(), one[0].clone()],
+        crate::causal::geometry::TILES,
+    )?);
     let mut trailing = valid.clone();
     trailing.push(0);
     let mut nonfinite = valid.clone();

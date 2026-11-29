@@ -6,8 +6,6 @@ use super::connected_config::Options;
 use super::connected_lane_apply::Accumulator;
 use super::connected_state::State;
 use super::connected_store::Store;
-use super::execution::START_TILE;
-use super::geometry::TILES;
 use super::shared::Prefix;
 use super::store_api::TileStore;
 use super::tile_gradients::TileGradients;
@@ -91,7 +89,7 @@ pub(super) fn run_anchor_predicted(
             frame.tile,
         )?;
         let correction = state.predictor.predict(&features, frame.tile)?;
-        let mut gradient = TileGradients::zeros(state.geometry, frame.tile)?;
+        let mut gradient = TileGradients::zeros(state.geometry, state.topology, frame.tile)?;
         store.read(frame.tile, |tile| {
             tile.backward(
                 &frame.input,
@@ -146,7 +144,7 @@ fn drive(
     let label = state.shared.target_feature(target)?;
     let mut lanes: Vec<_> = (0..options.lanes)
         .map(|_| Lane {
-            tile: START_TILE,
+            tile: state.topology.start(),
             input: prefix.initial(state.geometry).to_vec(),
             depth: 0,
             done: false,
@@ -227,7 +225,8 @@ fn publish(
 }
 
 fn select(lanes: &[Lane], workers: usize, deferred: &mut u64) -> Vec<usize> {
-    let mut used = [false; TILES];
+    let tiles = lanes.iter().map(|lane| lane.tile + 1).max().unwrap_or(0);
+    let mut used = vec![false; tiles];
     let mut selected = Vec::new();
     for (index, lane) in lanes.iter().enumerate() {
         if lane.done {
@@ -254,7 +253,7 @@ fn prepare(
     options: &Options,
 ) -> Result<Vec<Job>> {
     let mut jobs = Vec::with_capacity(selected.len());
-    let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+    let revisions = store.revisions();
     let shared_revision = state.shared_latent.as_ref().map_or(0, |latent| latent.step);
     for &index in selected {
         let lane = &lanes[index];

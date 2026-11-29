@@ -10,6 +10,8 @@ use super::super::geometry::Geometry;
 use super::super::tile_gradients::TileGradients;
 use super::super::tuning::Knobs;
 use super::*;
+use crate::causal::geometry::Topology;
+use crate::causal::geometry::TILES;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -109,10 +111,11 @@ fn options(batch: u32) -> Result<Options> {
 
 fn arm(root: &Path, corpus: &Corpus, options: Options) -> Result<(State, Store)> {
     let geometry = Geometry::fixture();
-    let state = State::new(geometry, 7, corpus.cursor(0)?, &options)?;
+    let state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
     let mut store = Store::new_precision(
         &root.join("connected-tiles"),
         geometry,
+        Topology::built(),
         7,
         options.workers,
         options.precision,
@@ -121,8 +124,8 @@ fn arm(root: &Path, corpus: &Corpus, options: Options) -> Result<(State, Store)>
     Ok((state, store))
 }
 
-fn revisions(store: &Store) -> [u64; TILES] {
-    std::array::from_fn(|tile| store.slots[tile].meta.revision)
+fn revisions(store: &Store) -> Vec<u64> {
+    store.revisions()
 }
 
 /// Runs `waves` waves, checking each boundary's commits; returns the most tiles one wave touched.
@@ -193,8 +196,9 @@ fn waves_freeze_tiles_page_within_the_cap_and_resume_exactly() -> Result<()> {
     train(&mut first, &mut first_store, &corpus, 2)?;
     checkpoint::save(&run, &mut first_store, "identity", 8, &first.payloads()?)?;
     drop((first, first_store));
-    let loaded = checkpoint::resume(&run, Geometry::fixture(), "identity", 2)?.unwrap();
-    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let loaded =
+        checkpoint::resume(&run, Geometry::fixture(), Topology::built(), "identity", 2)?.unwrap();
+    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     let mut store = loaded.store;
     store.set_paging(2, 0)?;
     train(&mut resumed, &mut store, &corpus, 1)?;
@@ -237,7 +241,7 @@ fn route_and_local_accumulators_apply_the_mean_of_their_contributions() -> Resul
     for (exact, first, second) in [(false, 1.0f32, 3.0f32), (true, -2.0, 6.0)] {
         let mut accumulator = Accumulator::default();
         for value in [first, second] {
-            let mut gradient = TileGradients::zeros(Geometry::fixture(), 0)?;
+            let mut gradient = TileGradients::zeros(Geometry::fixture(), Topology::built(), 0)?;
             gradient
                 .values
                 .iter_mut()

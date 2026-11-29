@@ -1,4 +1,4 @@
-use super::geometry::{Geometry, EVIDENCE_RULE, RADIUS};
+use super::geometry::{Geometry, EVIDENCE_RULE, MAX_RADIUS};
 use super::norm;
 use crate::ternary::TernaryMatrix;
 use anyhow::{ensure, Result};
@@ -56,7 +56,7 @@ impl Predictor {
         ensure!(
             [q, r, q + r]
                 .iter()
-                .all(|value| value.unsigned_abs() as usize <= RADIUS),
+                .all(|value| value.unsigned_abs() as usize <= MAX_RADIUS),
             "invalid predictor coordinate"
         );
         let x = norm::rms(input)?;

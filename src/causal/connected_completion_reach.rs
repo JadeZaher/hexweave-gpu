@@ -52,15 +52,22 @@ pub(super) fn reach(
     );
     let mut scratch = io::Scratch::new()?;
     let source = io::checkpoint_path(&config.out, checkpoint)?;
-    connected_checkpoint::check_tile_count(&source)?;
+    let topology = config.topology()?;
+    connected_checkpoint::check_tile_count(&source, topology)?;
     let snapshot = scratch.path.join("checkpoints").join(checkpoint);
-    let hash = io::snapshot(&source, &snapshot, geometry)?;
+    let hash = io::snapshot(&source, &snapshot, geometry, topology)?;
     let identity = config.identity()?;
     tuning::install(config.knobs());
     let workers = options.workers;
-    let loaded =
-        connected_checkpoint::load(&snapshot, &scratch.path, geometry, &identity, workers)?;
-    let state = State::restore(&loaded.payloads, geometry, config.seed)?;
+    let loaded = connected_checkpoint::load(
+        &snapshot,
+        &scratch.path,
+        geometry,
+        topology,
+        &identity,
+        workers,
+    )?;
+    let state = State::restore(&loaded.payloads, geometry, topology, config.seed)?;
     ensure!(
         state.anchors == loaded.anchors
             && state.options.with_paging(&options) == options
@@ -78,7 +85,7 @@ pub(super) fn reach(
         connected_eval::context_reach(&state, &mut store, &corpus, spans, *window, TIMEOUT)?;
     ensure!(
         before == fingerprint(&state, &mut store)?
-            && hash == io::checkpoint_hash(&snapshot, geometry)?,
+            && hash == io::checkpoint_hash(&snapshot, geometry, topology)?,
         "context reach mutated loaded state or snapshot"
     );
     scratch.remove()?;

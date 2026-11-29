@@ -2,6 +2,7 @@ use super::attention;
 use super::geometry::Geometry;
 use super::tile::Tile;
 use super::tile_gradients::{TileGradients, K, O, Q, V};
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 #[path = "attention_reference.rs"]
@@ -30,10 +31,10 @@ fn case(geometry: Geometry, length: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
 #[test]
 fn independent_legacy_reference_checks_every_attention_parameter_and_input_adjoint() -> Result<()> {
     let geometry = Geometry::fixture();
-    let tile = Tile::new(geometry, 3, 119)?;
+    let tile = Tile::new(geometry, Topology::built(), 3, 119)?;
     let (input, memory, upstream) = case(geometry, 3);
     let cache = attention::forward(&tile, &input, &memory)?;
-    let mut gradient = TileGradients::zeros(geometry, 3)?;
+    let mut gradient = TileGradients::zeros(geometry, Topology::built(), 3)?;
     let mut prefix = vec![0.0; memory.len()];
     let returned = attention::backward(
         &tile,
@@ -86,12 +87,12 @@ fn independent_legacy_reference_checks_every_attention_parameter_and_input_adjoi
 #[test]
 fn factored_optional_sinks_add_once_and_handle_zero_score_gradients() -> Result<()> {
     let geometry = Geometry::fixture();
-    let tile = Tile::new(geometry, 3, 71)?;
+    let tile = Tile::new(geometry, Topology::built(), 3, 71)?;
     let (input, normal, upstream) = case(geometry, 4);
     for memory in [normal, vec![0.0; 4 * geometry.width]] {
         let cache = attention::forward(&tile, &input, &memory)?;
-        let mut both = TileGradients::zeros(geometry, 3)?;
-        let mut parameters = TileGradients::zeros(geometry, 3)?;
+        let mut both = TileGradients::zeros(geometry, Topology::built(), 3)?;
+        let mut parameters = TileGradients::zeros(geometry, Topology::built(), 3)?;
         let mut prefix = vec![0.0; memory.len()];
         let mut gather = prefix.clone();
         let a = attention::backward(
@@ -134,7 +135,7 @@ fn factored_optional_sinks_add_once_and_handle_zero_score_gradients() -> Result<
 #[test]
 fn context_cap_forward_has_all_heads_and_bounded_factored_cache() -> Result<()> {
     for geometry in [Geometry::fixture(), Geometry::candidate()] {
-        let tile = Tile::new(geometry, 3, 43)?;
+        let tile = Tile::new(geometry, Topology::built(), 3, 43)?;
         let (input, memory, _) = case(geometry, geometry.context);
         let cache = attention::forward(&tile, &input, &memory)?;
         let model = reference::Reference::new(&tile)?;

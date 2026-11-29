@@ -12,7 +12,6 @@ use super::connected_store::Store;
 use super::connected_tile_wave::{self as tile_wave, WaveOrder};
 use super::core_config::Config;
 use super::execution::TrainingSource;
-use super::geometry::TILES;
 use super::tuning;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -88,7 +87,10 @@ pub(super) fn validate_state(state: &State) -> Result<()> {
     ensure!(
         (state.options.anchor_batch > 1 || waves.is_unused())
             && waves.completed <= state.anchors
-            && waves.tiles_stepped <= waves.completed.saturating_mul(TILES as u64),
+            && waves.tiles_stepped
+                <= waves
+                    .completed
+                    .saturating_mul(state.topology.tiles() as u64),
         "connected wave accounting mismatch"
     );
     Ok(())
@@ -121,7 +123,14 @@ pub(super) fn unit<S: TrainingSource>(
     rate: f64,
     threaded: bool,
 ) -> Result<f32> {
-    unit_in(state, store, source, (options, options.wave_order), rate, threaded)
+    unit_in(
+        state,
+        store,
+        source,
+        (options, options.wave_order),
+        rate,
+        threaded,
+    )
 }
 
 /// `unit` walking the wave in `order` (tests drive both orders under one options value).
@@ -140,7 +149,9 @@ pub(super) fn unit_in<S: TrainingSource>(
     state.validate()?;
     // Run boundaries are wave ends, and waves are whole tail groups (validate_run).
     ensure!(
-        state.anchors.is_multiple_of(u64::from(options.tail_queries)),
+        state
+            .anchors
+            .is_multiple_of(u64::from(options.tail_queries)),
         "connected tail group resumed mid-group"
     );
     ensure!(
@@ -177,7 +188,7 @@ pub(super) fn unit_in<S: TrainingSource>(
 struct Pending {
     routes: Accumulator,
     locals: Accumulator,
-    route_gains: [f32; TILES],
+    route_gains: Vec<f32>,
 }
 
 /// `length` anchors under frozen tiles, then the boundary; returns the wave's mean loss.
@@ -190,10 +201,14 @@ fn wave<S: TrainingSource>(
     length: u64,
 ) -> Result<f32> {
     // Tiles commit only at the boundary, so one revision snapshot serves every anchor.
-    let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+    let revisions = store.revisions();
     let start = Mark::of(state);
-    let mut pending = Pending::default();
-    let (mut visited, mut loss) = ([0u64; TILES], 0.0f64);
+    let tiles = state.topology.tiles();
+    let mut pending = Pending {
+        route_gains: vec![0.0; tiles],
+        ..Pending::default()
+    };
+    let (mut visited, mut loss) = (vec![0u64; tiles], 0.0f64);
     let tail = u64::from(options.tail_queries);
     let mut index = 0;
     while index < length {
@@ -261,7 +276,7 @@ fn anchor<S: TrainingSource>(
     source: &S,
     options: Options,
     rate: f64,
-    revisions: &[u64; TILES],
+    revisions: &[u64],
     pending: &mut Pending,
     built: Option<super::shared::Prefix>,
     deferred: &mut Vec<Credit>,
@@ -288,7 +303,7 @@ fn anchor<S: TrainingSource>(
     let tally = Tally::of(&trace, &credit)?;
     // The advantage uses this anchor's baseline; only the route step waits.
     let advantage = credit.loss - state.baseline;
-    for tile in (0..TILES).filter(|&tile| routed(&options, &trace, tile)) {
+    for tile in (0..state.topology.tiles()).filter(|&tile| routed(&options, &trace, tile)) {
         let gradient =
             connected_anchor::route_gradient(store, state.geometry, &trace, tile, advantage)?;
         pending.routes.add(tile, gradient)?;
@@ -299,7 +314,11 @@ fn anchor<S: TrainingSource>(
         connected_step::step_shared(state, &credit, rate, &options)?;
     }
     connected_step::observe(state, &trace, &credit, &observed_target, revisions, options)?;
-    for (frame, gradient) in trace.frames.iter().zip(std::mem::take(&mut credit.gradients)) {
+    for (frame, gradient) in trace
+        .frames
+        .iter()
+        .zip(std::mem::take(&mut credit.gradients))
+    {
         state.counters.local_visits[frame.tile] += 1;
         pending.locals.add_exact(frame.tile, gradient)?;
     }

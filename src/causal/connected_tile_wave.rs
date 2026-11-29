@@ -14,7 +14,6 @@ use super::connected_store::Store;
 use super::connected_update::UpdateMetrics;
 use super::connected_walk as walk;
 use super::execution::TrainingSource;
-use super::geometry::TILES;
 use super::norm;
 use super::shared::{Shared, Task};
 use anyhow::{ensure, Result};
@@ -25,12 +24,12 @@ mod admit;
 #[cfg(test)]
 pub(super) use admit::estimate_bytes;
 use admit::rate_scale;
+#[cfg(test)]
+pub(super) use admit::reset_peak_activation;
 pub(super) use admit::{
     fleet_bytes, max_batch, observe_activation, observe_fleet, observe_frozen, peak_activation,
     validate, validate_run, WaveOrder, MAX_WAVE_ACTIVATION_BYTES,
 };
-#[cfg(test)]
-pub(super) use admit::reset_peak_activation;
 
 #[path = "connected_tile_wave_forward.rs"]
 mod passes;
@@ -62,7 +61,7 @@ pub(super) fn wave<S: TrainingSource>(
         "connected tile-order wave misdispatched"
     );
     // Tiles commit only in pass 4, after every forward, so one snapshot serves every read.
-    let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+    let revisions = store.revisions();
     let start = Mark::of(state);
     let clock = Instant::now();
     let windows = build(state, source, &options, length)?;
@@ -78,7 +77,7 @@ pub(super) fn wave<S: TrainingSource>(
         .transpose()?;
     let rows = batch.as_ref().zip(held.as_ref());
     let (walker, mut window) = walker(state, &options);
-    let route = (&revisions, walker, window.as_mut());
+    let route = (revisions.as_slice(), walker, window.as_mut());
     let (mut traces, reads, route) = forward(state, store, &options, route, (&windows, rows))?;
     walk::log_routes(state.anchors..state.anchors + length, &route.tiles);
     if let (Some(charges), Some(window)) = (state.walk.as_mut(), window) {
@@ -115,7 +114,7 @@ pub(super) fn wave<S: TrainingSource>(
         let outputs: Vec<Vec<&[f32]>> = traces
             .iter()
             .map(|t| {
-                t.frames[..TILES - 1]
+                t.frames[..state.topology.tiles() - 1]
                     .iter()
                     .map(|f| &f.output[..])
                     .collect()
@@ -156,7 +155,7 @@ pub(super) fn wave<S: TrainingSource>(
 /// The wave's route builder: the sweep path, or a walk deciding from the previous wave's
 /// inputs, with the block window taken out of the state to gather this wave's.
 fn walker(state: &mut State, options: &Options) -> (walk::Walker, Option<walk::Window>) {
-    let steering = walk::Steering::of(options, state.walk.as_ref());
+    let steering = walk::Steering::of(options, state.walk.as_ref(), state.topology);
     let random = walk::random(state, state.anchors);
     let block = state.anchors / u64::from(options.anchor_batch);
     match (steering, state.walk.as_mut()) {
@@ -166,7 +165,7 @@ fn walker(state: &mut State, options: &Options) -> (walk::Walker, Option<walk::W
             let walker = walk::Walker::deciding(steering, random, &window, state.geometry);
             (walker, Some(window))
         }
-        _ => (walk::Walker::new(None, None), None),
+        _ => (walk::Walker::new(state.topology, None, None), None),
     }
 }
 
@@ -211,11 +210,11 @@ fn positions<S: TrainingSource>(
     source: &S,
     options: &Options,
     rate: f64,
-    revisions: &[u64; TILES],
+    revisions: &[u64],
     (windows, traces, credits): (&[Window], &[Trace], &[Credit]),
     mut updates: Vec<(usize, UpdateMetrics)>,
-) -> Result<(f64, [u64; TILES])> {
-    let (mut loss, mut visited) = (0.0f64, [0u64; TILES]);
+) -> Result<(f64, Vec<u64>)> {
+    let (mut loss, mut visited) = (0.0f64, vec![0u64; state.topology.tiles()]);
     let last = traces.len() - 1;
     for (index, (trace, credit)) in traces.iter().zip(credits).enumerate() {
         let mark = Mark::of(state);

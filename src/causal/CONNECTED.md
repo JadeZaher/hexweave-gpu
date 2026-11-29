@@ -1845,39 +1845,76 @@ that stop observes system-wide available memory, independently of the trainer's
 
 ## Tile count
 
-`geometry::RADIUS` is 1 by default and 2 under the Cargo feature `tiles19`;
-`TILES = 1 + 3 * RADIUS * (RADIUS + 1)` (7 or 19). It stays a constant because
-about 66 fixed-size per-tile arrays live in state, reports and serialized records;
-a run-time tile count is the growth spec's Phase 2. One process-wide `Mesh`
-(`geometry::mesh()`) holds axial coordinates in increasing `q`, then `r`, so the
-order is point-symmetric and the centre `(0, 0)` is the middle id,
-`START_TILE = TILES / 2` (3 or 9). Radius 2 ids: `q = -2`: 0-2; `q = -1`: 3-6;
-`q = 0`: 7-11 (`r = -2..2`, centre 9); `q = 1`: 12-15; `q = 2`: 16-18. A tile's
-route actions are its neighbours in ascending id order plus halt: 7 for the
-centre and inner ring, 5 for an outer-edge tile, 4 for an outer corner (radius 1:
-7 at the centre, 4 elsewhere). Tile seeds stay `seed + 16 + 16 * id`; eleven
-matrices fit in each 16-wide block, so no tile's seeds collide at any id.
+The tile count is a run setting (HONEY-GROUPS.md §21.1 stage 2): `geometry.radius`
+in the run config (1, 2 or 3: 7, 19 or 37 tiles), or the older top-level alias
+`"tiles": N` (7, 19 or 37; both may be given only if they agree); neither means 7.
+One binary runs every count. The Cargo feature `tiles19` is an accepted no-op for
+runs; in tests it only picks the suite's default count (`geometry_suite.rs`:
+`TILES`, `START_TILE`, `mesh()` and `connected_sweep::path()` exist only under
+`cfg(test)`, so library code cannot read a compiled count).
+
+**Topology** (`geometry_topology.rs`). `Topology::of(radius)` builds the mesh, the
+sweep path, the start tile, the rotation table and the wedges once per radius and
+interns them (`&'static`, at most three); the run owns a reference. It is threaded
+through `Config::topology`, connected and core `State`, `Store` / `ResidentStore`
+(and `TileStore::topology`), `Tile` (whose `routes()` and `shapes()` read it) and
+the walk `Steering` / `Walker`. Loaders take the count from saved per-tile lengths
+(`tile_versions`, `gains`) and check every other per-tile field against it.
+`Mesh` holds axial coordinates in increasing `q`, then `r`, so the order is
+point-symmetric and the centre `(0, 0)` is the middle id, `start = tiles / 2`
+(3, 9 or 18). Radius 2 ids: `q = -2`: 0-2; `q = -1`: 3-6; `q = 0`: 7-11
+(`r = -2..2`, centre 9); `q = 1`: 12-15; `q = 2`: 16-18. A tile's route actions
+are its neighbours in ascending id order plus halt: 7 for the centre and inner
+rings, 5 for an outer-edge tile, 4 for an outer corner (so `Geometry::validate`
+checks the matrix bound at 7 routes, the most at any radius). Tile seeds stay
+`seed + 16 + 16 * id`; shared sections take the block of id `tiles + index`.
+
+**Per-tile collections** are `Vec`s whose length is checked against the topology
+at construction and on every load (`Topology::check_len`). A JSON array of a
+`Vec` serialises exactly like the fixed array it replaced, so 7- and 19-tile
+records load and re-save byte for byte. `restart.plasticity` is the inline
+`Plasticity` (at most 37 values, still `Copy` so `Options` stays `Copy`) and must
+hold one value per tile (`Options::validate_tiles`, which also bounds
+`resident_tiles` and `walk_visits` by the count and runs the walk inversion-floor
+check at that count). Process telemetry sums (deep gates, trace and walk
+intervals, the GPU wave queues, lane accumulators) grow to the highest tile seen.
+
+**Binary formats.** Tile bundles (HWCONN02/03/05) and core `tiles.bin` hold one
+tile per id with its own shapes and no count, so their bytes do not change. The
+core `latent.bin` names the tied E's owner as the tile count; in memory E's key is
+`tuning::EMBEDDING_OWNER` (`usize::MAX`, so it still sorts last) and
+`stored_owner` / `loaded_owner` map it at the payload edge, keeping 7- and 19-tile
+bytes identical.
 
 At width 128 (m 384) a tile has `279,680 + 384 * r` coefficients: 19 tiles hold
 5,353,472, plus 82,176 shared (E and the predictor), 5,435,648 in all (7 tiles:
-2,051,840). `causal plan` prints `tiles`, `radius` and `start_tile`, and its ledger
-uses the centre tile as the largest.
+2,051,840). `causal plan` prints the default 7-tile `tiles`, `radius` and
+`start_tile`, and its ledger uses the centre tile as the largest.
 
-Identity: a run identity gains `"tiles": TILES` only when the count is not seven,
-so every seven-tile identity and checkpoint is unchanged and a 19-tile run with an
-otherwise equal config has a different identity. A run config may state its build
-with a top-level `"tiles": 19` (absent means 7); train and the `complete` command
-refuse a config whose count differs from the binary's, naming the build to use.
-The field is checked, never identity, so existing configs keep their bytes and
-identities. Checkpoint loading compares the manifest's tile count first: another
-build's count (7 or 19) is refused as a foreign checkpoint that names the needed
-build, before any array is decoded, and is left in place, never quarantined.
-Completion runs the same check on the source manifest before copying anything.
-Any other length is plain corruption and takes the integrity path (quarantined,
-then fallback to an older checkpoint). Changing the feature changes the binary,
-so resumes run under the pinned build that started the run (`scripts/AGENTS.md`). `resident_tiles` admits `workers..=TILES`, and
-`restart.plasticity` takes exactly `TILES` values. The core v2 path also builds at
-19 tiles but has no 19-tile goldens; only the connected path is a Phase 1 target.
+**Identity.** A run identity gains `"tiles": N` only when the count is not seven,
+so every seven-tile identity and checkpoint is unchanged, `tiles: 19` and
+`geometry.radius: 2` name the same run, and the 19- and 7-tile identities of two
+recorded runs are pinned (`connected_geometry_contracts.rs`).
+
+**Refusal.** Checkpoint loading compares the manifest's tile count with the run
+config's topology first: another admitted count (7, 19 or 37) is refused as a
+foreign checkpoint whose message names `geometry.radius`, before any array is
+decoded, and is left in place, never quarantined. Completion and the probes run
+the same check on the source manifest before copying anything. Any other length
+is plain corruption and takes the integrity path (quarantined, then fallback to an
+older checkpoint). Core checkpoints refuse a restored state of another count.
+
+**Sweep path at radius 3.** The ring-ordered backtracking search never
+backtracks on a hex (each ring is a cycle entered next to the previous ring's
+last tile): 7, 19, 37 and 61 calls for radius 1 to 4. The radius 1 and 2 paths
+are pinned (`connected_sweep.rs`); radius 3 is checked as a Hamiltonian path over
+adjacent tiles, inner rings first. Radius 4 is not admitted in this stage.
+
+**Admission.** The wave activation estimate uses the run's tile count for the
+per-position frames, the trace overlay, the deep cache and the tile-sized sets
+(`tile_sets = max(tiles, 3)`), and its refusal names `geometry.radius` among the
+dials. The GPU path stays gated on the candidate shape; its per-tile wave queues
+are sized by the tiles visited.
 
 ## Geometry settings
 

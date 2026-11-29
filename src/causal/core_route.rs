@@ -1,7 +1,7 @@
 //! Frozen v2 route with training-only exploration; see AGENTS.md §Core v2.
 
-use super::execution::{checked_tile, destination, Frame, Trace, START_TILE};
-use super::geometry::{TILES, VISITS};
+use super::execution::{checked_tile, destination, Frame, Trace};
+use super::geometry::VISITS;
 use super::shared::Prefix;
 use super::state::State;
 use super::store_api::TileStore;
@@ -14,12 +14,15 @@ pub(super) fn forward<S: TileStore>(
     prefix: &Prefix,
     history: Vec<f32>,
     anchor: u64,
-    counts: &[u64; TILES],
+    counts: &[u64],
 ) -> Result<Trace> {
-    let mesh = super::geometry::mesh();
+    let mesh = state.topology.mesh();
     let knobs = tuning::current();
     // Begin at the center tile with the final visible byte's embedding/position row.
-    let (mut id, mut input) = (START_TILE, prefix.initial(state.geometry).to_vec());
+    let (mut id, mut input) = (
+        state.topology.start(),
+        prefix.initial(state.geometry).to_vec(),
+    );
     let mut frames = Vec::with_capacity(VISITS);
     // Visits are sequential: each selected tile transforms the previous tile's output.
     for depth in 0..VISITS {
@@ -55,6 +58,6 @@ pub(super) fn forward<S: TileStore>(
         frames,
         history,
         output: input,
-        tile_versions: state.tile_versions,
+        tile_versions: state.tile_versions.clone(),
     })
 }

@@ -2,7 +2,7 @@
 
 use super::super::connected_config::{CreditMode, Options};
 use super::super::connected_tile_wave::WaveOrder;
-use super::super::geometry::TILES;
+use super::super::geometry::{tiles_of, MAX_RADIUS};
 use super::{DEFAULT_HORIZON, DEFAULT_KAPPA};
 use anyhow::{ensure, Result};
 
@@ -43,8 +43,8 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
         return Ok(());
     }
     ensure!(
-        (2..=TILES as u32).contains(&options.walk_visits),
-        "connected route_training walk requires walk_visits in 2..={TILES}"
+        (2..=tiles_of(MAX_RADIUS) as u32).contains(&options.walk_visits),
+        "connected route_training walk requires walk_visits in 2..=<tile count>"
     );
     ensure!(
         (1..=65_536).contains(&options.route_horizon)
@@ -74,16 +74,6 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
         !options.route_inversion_soft || options.route_inversion,
         "connected route_inversion_soft requires route_inversion"
     );
-    // A tile on every walk has u = (TILES-1)/(V-1); if s stays >= 0 there, nothing flips.
-    let floor = super::min_factor(options.walk_visits, options.route_kappa);
-    ensure!(
-        !options.route_inversion || floor < 0.0 || options.route_inversion_soft,
-        "connected route_inversion cannot flip a preference at walk_visits {} and route_kappa \
-         {} (minimum reachable s(u) = {floor:.3} >= 0); raise kappa, lower walk_visits or set \
-         route_inversion_soft",
-        options.walk_visits,
-        options.route_kappa
-    );
     // Tail groups (tail_queries > 1) only share pass-1 window builds, so they are admitted.
     ensure!(
         options.deep_rows == 0,
@@ -94,6 +84,28 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
         options.memory_kind.is_records(),
         "connected route_training walk refuses memory_kind trace for now: trace reads and \
          writes are indexed by sweep-path depth"
+    );
+    Ok(())
+}
+
+/// Walk admission at the run's tile count: walk length and the inversion floor.
+pub(in crate::causal) fn validate_tiles(options: &Options, tiles: usize) -> Result<()> {
+    if !options.walks() {
+        return Ok(());
+    }
+    ensure!(
+        (2..=tiles as u32).contains(&options.walk_visits),
+        "connected route_training walk requires walk_visits in 2..={tiles} (the run's tile count)"
+    );
+    // A tile on every walk has u = (tiles-1)/(V-1); if s stays >= 0 there, nothing flips.
+    let floor = super::min_factor(options.walk_visits, options.route_kappa, tiles);
+    ensure!(
+        !options.route_inversion || floor < 0.0 || options.route_inversion_soft,
+        "connected route_inversion cannot flip a preference at walk_visits {} and route_kappa \
+         {} (minimum reachable s(u) = {floor:.3} >= 0); raise kappa, lower walk_visits or set \
+         route_inversion_soft",
+        options.walk_visits,
+        options.route_kappa
     );
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Persisted trit reversals and optimizer corruption rejection.
 
 use super::*;
+use crate::causal::geometry::Topology;
 
 fn set_first(store: &mut Store, value: i8) -> Result<()> {
     let mut lease = store.checkout(3)?;
@@ -20,7 +21,13 @@ fn set_first(store: &mut Store, value: i8) -> Result<()> {
 fn trit_reversal_remembers_the_pre_checkpoint_direction() -> Result<()> {
     let out = fresh("reversal")?;
     let geometry = Geometry::fixture();
-    let mut store = Store::new(&out.join("connected-tiles"), geometry, 7, 4)?;
+    let mut store = Store::new(
+        &out.join("connected-tiles"),
+        geometry,
+        Topology::built(),
+        7,
+        4,
+    )?;
     let lease = store.checkout(3)?;
     let original = lease.tile().matrices[0].value(0)?;
     store.return_read(lease)?;
@@ -30,7 +37,7 @@ fn trit_reversal_remembers_the_pre_checkpoint_direction() -> Result<()> {
     assert_eq!(store.stats().trit_reversals, 0);
     checkpoint::save(&out, &mut store, "identity", 1, &common(1))?;
     drop(store);
-    let mut store = checkpoint::resume(&out, geometry, "identity", 4)?
+    let mut store = checkpoint::resume(&out, geometry, Topology::built(), "identity", 4)?
         .unwrap()
         .store;
     assert_eq!(store.stats().trit_transitions, 0);
@@ -49,7 +56,13 @@ fn negative_second_moment_is_rejected_by_both_payload_boundaries() -> Result<()>
         } else {
             "negative-read"
         })?;
-        let mut store = Store::new(&out.join("connected-tiles"), geometry, 7, 4)?;
+        let mut store = Store::new(
+            &out.join("connected-tiles"),
+            geometry,
+            Topology::built(),
+            7,
+            4,
+        )?;
         store.set_eager(true)?;
         attach_route_latent(&mut store, 0.1)?;
         if writing {
@@ -59,8 +72,9 @@ fn negative_second_moment_is_rejected_by_both_payload_boundaries() -> Result<()>
         } else {
             let slot = &mut store.slots[3];
             let mut bytes = std::fs::read(&slot.path)?;
-            let packed = super::super::connected_store_codec::packed_length(geometry, 3)?;
-            let length = geometry.routes(3)? * geometry.width;
+            let packed =
+                super::super::connected_store_codec::packed_length(geometry, Topology::built(), 3)?;
+            let length = Topology::built().routes(3)? * geometry.width;
             let offset = 16 + packed + 8 + 32 + length * 4 + 4;
             bytes[offset..offset + 4].copy_from_slice(&(-1.0_f32).to_le_bytes());
             std::fs::write(&slot.path, &bytes)?;

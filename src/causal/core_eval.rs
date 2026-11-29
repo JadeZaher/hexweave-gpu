@@ -111,7 +111,7 @@ pub(super) fn score_spans(
                 &prefix,
                 history,
                 &mut None,
-                state.tile_versions,
+                state.tile_versions.clone(),
             )?;
             let loss = replay.observe(state, store, &prefix, &trace, span[t])?;
             if t >= warmup_end {

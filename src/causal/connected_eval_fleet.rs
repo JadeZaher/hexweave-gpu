@@ -11,7 +11,6 @@ use super::super::super::connected_tile_wave as wave;
 use super::super::super::connected_trace::Overlay;
 use super::super::super::connected_walk::{self as walk, Walker, Window};
 use super::super::super::generation::recent_window;
-use super::super::super::geometry::TILES;
 use super::super::super::shared::{Prefix, Task};
 use anyhow::{ensure, Result};
 use std::ops::Range;
@@ -60,8 +59,8 @@ pub(super) struct Job {
 pub(super) struct Facts {
     window: usize,
     state_bytes: usize,
-    revisions: [u64; TILES],
-    versions: [u64; TILES],
+    revisions: Vec<u64>,
+    versions: Vec<u64>,
 }
 
 /// One unit (a batch of consecutive positions of one job) travelling through a pass.
@@ -101,6 +100,7 @@ pub(in crate::causal) fn score_fleet(
     super::super::super::tuning::set_connected(&state.options);
     let options = state.options;
     let geometry = state.geometry;
+    let topology = state.topology;
     let payloads = state.payloads()?;
     let overlay = (!options.memory_kind.is_records())
         .then(|| Overlay::copy(store, &options))
@@ -112,7 +112,7 @@ pub(in crate::causal) fn score_fleet(
     let facts = Facts {
         window,
         state_bytes,
-        revisions: std::array::from_fn(|id| store.slots[id].meta.revision),
+        revisions: store.revisions(),
         versions: store.versions()?,
     };
     let batch = options.anchor_batch as usize;
@@ -124,7 +124,7 @@ pub(in crate::causal) fn score_fleet(
         while let Some(request) = requests.get(next) {
             let size = batch.min(request.continuation.len() + 2 + options.deep_rows as usize);
             let shape = (positions + size, group.len() + 1, lane_state);
-            let bytes = wave::fleet_bytes(&options, geometry, window, shape);
+            let bytes = wave::fleet_bytes(&options, geometry, topology, window, shape);
             if !group.is_empty() && bytes > bound {
                 break;
             }
@@ -141,7 +141,7 @@ pub(in crate::causal) fn score_fleet(
                 let lane = Lane {
                     state: super::scratch_state(state, &payloads, store.view)?,
                     overlay: overlay.clone(),
-                    deep: super::super::super::connected_deep::fresh(&options),
+                    deep: super::super::super::connected_deep::fresh(&options, topology.tiles()),
                     walk: options.walks().then(Default::default),
                 };
                 job(lane, &requests[index], window, batch)
@@ -218,7 +218,7 @@ fn pass(jobs: &mut [Job], store: &mut Store, facts: &Facts, stats: &mut Stats) -
                 })
                 .sum(),
         ),
-        geometry,
+        (geometry, jobs[0].lane.state.topology),
         jobs[0].lane.overlay.is_some(),
     );
     stats.peak_bytes = stats.peak_bytes.max(held as u64);

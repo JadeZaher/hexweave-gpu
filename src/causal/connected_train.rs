@@ -7,7 +7,7 @@ use super::connected_store::Store;
 use super::core_config::{Config, Data};
 use super::core_corpus::Corpus;
 use super::execution::TrainingSource;
-use super::geometry::{Geometry, VOCAB};
+use super::geometry::{Geometry, Topology, VOCAB};
 use super::tuning;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -162,12 +162,17 @@ fn open(
     options: Options,
     identity: &str,
 ) -> Result<(State, Store)> {
-    let geometry = config.geometry();
+    let (geometry, topology) = (config.geometry(), config.topology()?);
     if config.resume {
-        let loaded =
-            connected_checkpoint::resume(&config.out, geometry, identity, options.workers)?
-                .context("connected resume requires a complete verifying checkpoint")?;
-        let mut state = State::restore(&loaded.payloads, geometry, config.seed)?;
+        let loaded = connected_checkpoint::resume(
+            &config.out,
+            geometry,
+            topology,
+            identity,
+            options.workers,
+        )?
+        .context("connected resume requires a complete verifying checkpoint")?;
+        let mut state = State::restore(&loaded.payloads, geometry, topology, config.seed)?;
         // Paging controls are not checkpointed state; the resuming config supplies them.
         state.options = state.options.with_paging(&options);
         ensure!(
@@ -184,10 +189,11 @@ fn open(
         connected_checkpoint::latest(&config.out)?.is_none(),
         "fresh connected run refuses checkpoints"
     );
-    let state = fresh_state(geometry, config.seed, corpus, &options)?;
+    let state = fresh_state(geometry, topology, config.seed, corpus, &options)?;
     let store = Store::new_precision(
         &config.out.join("connected-tiles"),
         geometry,
+        topology,
         config.seed,
         options.workers,
         options.precision,
@@ -198,11 +204,12 @@ fn open(
 /// A fresh run's validated anchor-zero state, its readout bias the corpus log-unigram prior.
 pub(super) fn fresh_state(
     geometry: Geometry,
+    topology: &'static Topology,
     seed: u64,
     corpus: &Corpus,
     options: &Options,
 ) -> Result<State> {
-    let mut state = State::new(geometry, seed, corpus.cursor(0)?, options)?;
+    let mut state = State::new(geometry, topology, seed, corpus.cursor(0)?, options)?;
     state.install_readout_prior(&readout_prior(corpus.byte_counts()))?;
     state.validate()?;
     Ok(state)

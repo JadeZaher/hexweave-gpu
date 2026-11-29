@@ -1,6 +1,6 @@
 //! Structured cross-lane evidence and contextual detached retrieval; see AGENTS.md.
 
-use super::geometry::{Geometry, TILES};
+use super::geometry::{tiles_of, Geometry, MAX_RADIUS};
 use super::norm;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,11 @@ impl Record {
     }
 
     pub fn validate(&self, geometry: Geometry) -> Result<()> {
-        ensure!(self.tile_id < TILES, "invalid connected evidence tile");
+        // The run's own bound is checked with the state (`connected_state_validate`).
+        ensure!(
+            self.tile_id < tiles_of(MAX_RADIUS),
+            "invalid connected evidence tile"
+        );
         ensure!(
             self.lane.is_none_or(|lane| lane < 8),
             "invalid memory source lane"

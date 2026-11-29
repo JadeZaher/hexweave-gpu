@@ -4,7 +4,6 @@
 use super::super::connected_anchor::Frame;
 use super::super::connected_config::Options;
 use super::super::connected_store::Store;
-use super::super::geometry::TILES;
 use super::super::store_api::TileStore;
 use super::{Read, Traces};
 use anyhow::{ensure, Result};
@@ -22,7 +21,7 @@ impl Overlay {
     /// Copies all tiles' traces (zero traces where a tile has none yet); the store is only read.
     pub fn copy(store: &mut Store, options: &Options) -> Result<Self> {
         let width = store.geometry.width;
-        let tiles = (0..TILES)
+        let tiles = (0..store.topology.tiles())
             .map(|id| {
                 store.read(id, |tile| {
                     Ok(tile

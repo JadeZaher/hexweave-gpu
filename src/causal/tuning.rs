@@ -206,4 +206,5 @@ pub(super) use super::tuning_update::{export, ripple_latents};
 pub(super) use super::tuning_update::{
     hash, import, steps, update, with_float, with_latents, Latent, Latents,
 };
+pub(super) use super::tuning_update::{loaded_owner, stored_owner, EMBEDDING_KEY};
 pub(super) use super::tuning_update::{put_tile, take_tile};

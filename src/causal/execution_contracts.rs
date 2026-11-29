@@ -4,6 +4,7 @@ use super::geometry::{Geometry, TILES};
 use super::state::{Boundary, State};
 use super::store_api::TileStore;
 use super::tile_gradients::TileGradients;
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 #[path = "execution_fixture.rs"]
@@ -14,7 +15,8 @@ use fixture::{Source, Store};
 #[test]
 fn local_targets_are_inaccessible_and_stop_does_not_begin_work() -> Result<()> {
     let source = Source::new();
-    let mut state = State::with_cursor(Geometry::fixture(), 29, source.cursor())?;
+    let mut state =
+        State::with_cursor(Geometry::fixture(), Topology::built(), 29, source.cursor())?;
     let mut store = Store::new(29)?;
     assert!(matches!(
         execution::step(&mut state, &mut store, &source, true)?,
@@ -48,7 +50,8 @@ fn local_targets_are_inaccessible_and_stop_does_not_begin_work() -> Result<()> {
 fn repeated_visits_aggregate_frozen_gradients_and_commit_tied_e_once() -> Result<()> {
     for count in 1..=4 {
         let source = Source::new();
-        let mut state = State::with_cursor(Geometry::fixture(), 31, source.cursor())?;
+        let mut state =
+            State::with_cursor(Geometry::fixture(), Topology::built(), 31, source.cursor())?;
         let mut store = Store::new(31)?;
         let prefix = state.shared.prefix(b"aba")?;
         let mut trace = repeated_trace(&mut store, &prefix, state.geometry)?;
@@ -58,14 +61,14 @@ fn repeated_visits_aggregate_frozen_gradients_and_commit_tied_e_once() -> Result
         trace.frames.truncate(count);
         trace.frames.last_mut().unwrap().action = None;
         let credit = credit::gather(&state, &mut store, &prefix, &trace, b'a')?;
-        assert_eq!(store.updates, [0; TILES]);
+        assert_eq!(store.updates, vec![0; TILES]);
         let mut expected = store.copy()?;
         for id in [0, 3]
             .into_iter()
             .filter(|id| trace.frames.iter().any(|frame| frame.tile_id == *id))
         {
             let tile = &mut expected.tiles[id];
-            let mut gradient = TileGradients::zeros(state.geometry, id)?;
+            let mut gradient = TileGradients::zeros(state.geometry, Topology::built(), id)?;
             for (frame, correction) in trace.frames.iter().zip(&credit.corrections) {
                 if frame.tile_id == id {
                     tile.backward(
@@ -129,7 +132,7 @@ fn repeated_visits_aggregate_frozen_gradients_and_commit_tied_e_once() -> Result
             .history
             .records
             .iter()
-            .all(|record| record.tile_versions == [0; TILES] && record.shared_version == 0));
+            .all(|record| record.tile_versions == vec![0; TILES] && record.shared_version == 0));
     }
     Ok(())
 }
@@ -175,13 +178,14 @@ fn repeated_trace(
 #[test]
 fn stale_frozen_frame_rejects_and_mid_op_failure_poison_requires_recovery() -> Result<()> {
     let source = Source::new();
-    let mut state = State::with_cursor(Geometry::fixture(), 43, source.cursor())?;
+    let mut state =
+        State::with_cursor(Geometry::fixture(), Topology::built(), 43, source.cursor())?;
     let mut store = Store::new(43)?;
     let prefix = state.shared.prefix(b"aba")?;
     let mut trace = repeated_trace(&mut store, &prefix, state.geometry)?;
     trace.frames[2].version = 1;
     assert!(credit::gather(&state, &mut store, &prefix, &trace, b'a').is_err());
-    assert_eq!(store.updates, [0; TILES]);
+    assert_eq!(store.updates, vec![0; TILES]);
     execution::step(&mut state, &mut store, &source, false)?;
     let saved = fixture::restore(&state)?;
     let cursor = state.cursor.clone();
@@ -198,7 +202,7 @@ fn stale_frozen_frame_rejects_and_mid_op_failure_poison_requires_recovery() -> R
 #[test]
 fn split_continuation_preserves_routes_history_predictor_and_exposure() -> Result<()> {
     let source = Source::new();
-    let mut full = State::with_cursor(Geometry::fixture(), 59, source.cursor())?;
+    let mut full = State::with_cursor(Geometry::fixture(), Topology::built(), 59, source.cursor())?;
     let mut first_store = Store::new(59)?;
     for _ in 0..5 {
         execution::step(&mut full, &mut first_store, &source, false)?;
@@ -221,11 +225,12 @@ fn split_continuation_preserves_routes_history_predictor_and_exposure() -> Resul
 #[test]
 fn replay_selects_newest_four_retained_records_without_pending_target() -> Result<()> {
     let source = Source::new();
-    let mut initial = State::with_cursor(Geometry::fixture(), 29, source.cursor())?;
+    let mut initial =
+        State::with_cursor(Geometry::fixture(), Topology::built(), 29, source.cursor())?;
     let mut original_store = Store::new(29)?;
     execution::step(&mut initial, &mut original_store, &source, false)?;
     let mut base = initial.history.records[0].clone();
-    base.tile_versions = initial.tile_versions;
+    base.tile_versions = initial.tile_versions.clone();
     base.shared_version = initial.shared.version;
     for retained in [0, 1, 4, 8] {
         let mut state = fixture::restore(&initial)?;
@@ -278,14 +283,14 @@ fn replay_selects_newest_four_retained_records_without_pending_target() -> Resul
         record.features[0] = index as f32;
         record.opportunity = 4;
         record.shared_version = 1;
-        record.tile_versions = [1; TILES];
+        record.tile_versions = vec![1; TILES];
         history.push(record, initial.geometry)?;
     }
     history.records[0].opportunity = 0;
     history.records[3].shared_version = 0;
     history.records[6].tile_versions[2] = 0;
     history.records[7].tile_versions[1] = 3;
-    assert_eq!(history.prune(9, &[2; TILES], 2), 4);
+    assert_eq!(history.prune(9, &vec![2; TILES], 2), 4);
     assert_eq!(
         history
             .replay()

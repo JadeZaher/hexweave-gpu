@@ -5,7 +5,7 @@ mod kernels;
 
 use super::connected_calibration::Calibration;
 use super::connected_signal::{cosine, length, Kind, Record};
-use super::geometry::{Geometry, TILES};
+use super::geometry::{Geometry, Topology};
 use super::{norm, tuning};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -35,11 +35,11 @@ pub(super) struct Predictor {
     pub weights: Vec<f32>,
     pub moments: Vec<f32>,
     pub fits: u64,
-    pub calibration: [Calibration; TILES],
+    pub calibration: Vec<Calibration>,
 }
 
 impl Predictor {
-    pub fn new(geometry: Geometry, seed: u64) -> Result<Self> {
+    pub fn new(geometry: Geometry, topology: &Topology, seed: u64) -> Result<Self> {
         geometry.validate()?;
         let count = geometry.width * feature_count(geometry);
         let weights = (0..count)
@@ -53,7 +53,7 @@ impl Predictor {
             weights,
             moments: vec![0.0; 2 * count],
             fits: 0,
-            calibration: [Calibration::default(); TILES],
+            calibration: vec![Calibration::default(); topology.tiles()],
         })
     }
 
@@ -102,9 +102,10 @@ impl Predictor {
         for values in [input, output, history, target] {
             norm::vector(values, d)?;
         }
-        ensure!(tile_id < TILES, "invalid predictor tile");
-        let mesh = super::geometry::mesh();
-        let point = mesh.coordinates()[tile_id];
+        // One calibration per tile, so its length names the run's topology.
+        let tiles = self.calibration.len();
+        ensure!(tile_id < tiles, "invalid predictor tile");
+        let point = Topology::with_tiles(tiles)?.mesh().coordinates()[tile_id];
         let x = norm::rms(input)?;
         let y = norm::rms(output)?;
         Ok(x.values
@@ -131,7 +132,7 @@ impl Predictor {
 
     /// Calibrated correction `nu * trust * p_hat` for `tile`, where `p_hat` is the network output.
     pub fn predict(&self, features: &[f32], tile: usize) -> Result<Vec<f32>> {
-        ensure!(tile < TILES, "invalid predictor tile");
+        ensure!(tile < self.calibration.len(), "invalid predictor tile");
         self.calibrated(&norm::unit_clip(&self.raw(features)?)?, tile)
     }
 

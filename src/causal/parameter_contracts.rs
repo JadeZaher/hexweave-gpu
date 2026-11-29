@@ -2,6 +2,7 @@ use super::geometry::Geometry;
 use super::tile::Tile;
 use super::tile_gradients::{TileGradients, A, CURVE, DOWN, G, K, O, P, Q, ROUTER, U, V};
 use super::tuning::Knobs;
+use crate::causal::geometry::Topology;
 use anyhow::Result;
 
 #[path = "continuous_fixture.rs"]
@@ -29,7 +30,7 @@ fn continuous_reference_checks_every_task_matrix_and_detached_policy_heads() -> 
     for knobs in [Knobs::PINNED, Knobs::ORACLE, float] {
         let _pinned_on_exit = super::tuning::scoped(knobs);
         if knobs.float_forward {
-            let tile = Tile::new(Geometry::fixture(), 3, 71)?;
+            let tile = Tile::new(Geometry::fixture(), Topology::built(), 3, 71)?;
             let keys: Vec<_> = (0..tile.matrices.len())
                 .map(|i| ((3, i), &tile.matrices[i]))
                 .collect();
@@ -47,7 +48,7 @@ fn continuous_reference_checks_every_task_matrix_and_detached_policy_heads() -> 
 
 fn check_reference() -> Result<()> {
     let geometry = Geometry::fixture();
-    let tile = Tile::new(geometry, 3, 71)?;
+    let tile = Tile::new(geometry, Topology::built(), 3, 71)?;
     let input: Vec<_> = (0..geometry.width)
         .map(|j| 0.19 + (j as f32 * 0.73).sin())
         .collect();
@@ -60,7 +61,7 @@ fn check_reference() -> Result<()> {
     let upstream: Vec<_> = (0..geometry.width)
         .map(|j| 0.03 * (j as f32 + 1.0).sin())
         .collect();
-    let mut task = TileGradients::zeros(geometry, 3)?;
+    let mut task = TileGradients::zeros(geometry, Topology::built(), 3)?;
     tile.backward(
         &input,
         &memory,
@@ -143,7 +144,7 @@ fn check_policy(
     frozen: &continuous::Output,
 ) -> Result<()> {
     let geometry = tile.geometry;
-    let mut combined = TileGradients::zeros(geometry, 3)?;
+    let mut combined = TileGradients::zeros(geometry, Topology::built(), 3)?;
     tile.backward(
         input,
         memory,

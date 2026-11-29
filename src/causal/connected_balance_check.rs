@@ -1,6 +1,6 @@
 //! Visit-balance state validation and per-tile reporting; see CONNECTED.md §Visit balance.
 
-use super::{bonus, multiplier, State, MAX_BONUS, TILES};
+use super::{bonus, multiplier, State, MAX_BONUS};
 use anyhow::{bail, ensure, Result};
 use serde_json::{json, Value};
 
@@ -20,7 +20,19 @@ pub(in super::super) fn validate(state: &State) -> Result<()> {
         estimate.samples == state.anchors,
         "connected balance sample count"
     );
-    for tile in 0..TILES {
+    let topology = state.topology;
+    for (field, length) in [
+        ("visits", estimate.visits.len()),
+        ("share", estimate.share.len()),
+        ("advantage_visited", estimate.advantage_visited.len()),
+        ("advantage_unvisited", estimate.advantage_unvisited.len()),
+        ("decisions", estimate.decisions.len()),
+        ("changed", estimate.changed.len()),
+        ("bonus_sum", estimate.bonus_sum.len()),
+    ] {
+        topology.check_len(length, &format!("connected balance {field}"))?;
+    }
+    for tile in 0..topology.tiles() {
         let (visits, unvisited) = (
             estimate.visits[tile],
             estimate.samples.checked_sub(estimate.visits[tile]),
@@ -53,22 +65,23 @@ pub(in super::super) fn report(state: &State) -> Result<Option<Value>> {
     let Some(estimate) = state.balance.as_ref() else {
         return Ok(None);
     };
-    let multipliers = (0..TILES)
+    let tiles = state.topology.tiles();
+    let multipliers = (0..tiles)
         .map(|tile| multiplier(&state.options, Some(estimate), tile))
         .collect::<Result<Vec<f64>>>()?;
-    let mut held = [0u64; TILES];
+    let mut held = vec![0u64; tiles];
     state
         .memory
         .records
         .iter()
         .for_each(|record| held[record.tile_id] += 1);
     // Worth is defined once both sides have a sample; positive means visits help.
-    let worth = (0..TILES).map(|tile| {
+    let worth = (0..tiles).map(|tile| {
         let unvisited = estimate.samples - estimate.visits[tile];
         (estimate.visits[tile] > 0 && unvisited > 0)
             .then(|| estimate.advantage_unvisited[tile] - estimate.advantage_visited[tile])
     });
-    let bonus_mean = (0..TILES).map(|tile| {
+    let bonus_mean = (0..tiles).map(|tile| {
         let decisions = estimate.decisions[tile];
         (decisions > 0).then(|| estimate.bonus_sum[tile] / decisions as f64)
     });

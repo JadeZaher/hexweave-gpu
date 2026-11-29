@@ -1,7 +1,7 @@
 //! Bounded tile ownership and write-back caching; see CONNECTED.md.
 
 use super::connected_store_codec as codec;
-use super::geometry::{Geometry, TILES};
+use super::geometry::{Geometry, Topology};
 use super::tile::Tile;
 use super::tuning::Latents;
 use anyhow::{ensure, Context, Result};
@@ -64,6 +64,8 @@ impl Lease {
 
 pub(super) struct Store {
     pub geometry: Geometry,
+    /// The run's mesh: one slot per tile.
+    pub topology: &'static Topology,
     /// Refuse bundles carrying trace memory (a `memory_kind: records` run).
     pub refuse_traces: bool,
     /// Refuse bundles carrying a deep-row gate (a run without `deep_rows`).
@@ -81,10 +83,10 @@ pub(super) struct Store {
     /// Whether every tile read verifies sha256 (`connected.verify_tiles`).
     pub verify: bool,
     /// Hash of the working blob this process last wrote per tile (reads of it may skip sha256).
-    pub(super) written: [Option<String>; TILES],
+    pub(super) written: Vec<Option<String>>,
     pending: Vec<paging::Pending>,
-    heat: [f64; TILES],
-    leased: [bool; TILES],
+    heat: Vec<f64>,
+    leased: Vec<bool>,
     cached: Vec<Lease>,
     eager: bool,
     poisoned: bool,
@@ -93,10 +95,17 @@ pub(super) struct Store {
 
 impl Store {
     #[cfg(test)]
-    pub fn new(root: &Path, geometry: Geometry, seed: u64, workers: usize) -> Result<Self> {
+    pub fn new(
+        root: &Path,
+        geometry: Geometry,
+        topology: &'static Topology,
+        seed: u64,
+        workers: usize,
+    ) -> Result<Self> {
         Self::new_precision(
             root,
             geometry,
+            topology,
             seed,
             workers,
             super::connected_precision::Precision::Ternary,
@@ -106,16 +115,17 @@ impl Store {
     pub fn new_precision(
         root: &Path,
         geometry: Geometry,
+        topology: &'static Topology,
         seed: u64,
         workers: usize,
         precision: super::connected_precision::Precision,
     ) -> Result<Self> {
         ensure!(!root.exists(), "connected tile store already exists");
-        let mut store = Self::empty(root, geometry, workers)?;
+        let mut store = Self::empty(root, geometry, topology, workers)?;
         store.precision = precision;
         store.view = precision.forward_view();
-        for id in 0..TILES {
-            let mut tile = Tile::new(geometry, id, seed)?;
+        for id in 0..topology.tiles() {
+            let mut tile = Tile::new(geometry, topology, id, seed)?;
             let values = if precision.is_ternary() {
                 Vec::new()
             } else {
@@ -124,7 +134,7 @@ impl Store {
             if !precision.is_ternary() {
                 super::connected_precision::attach_tile(&mut tile, &values, store.view)?;
             }
-            let last_direction = vec![0; geometry.tile_coefficients(id)?];
+            let last_direction = vec![0; geometry.tile_coefficients(topology, id)?];
             store.stats.peak_view_bytes = store
                 .stats
                 .peak_view_bytes
@@ -137,15 +147,22 @@ impl Store {
         Ok(store)
     }
 
-    fn empty(root: &Path, geometry: Geometry, workers: usize) -> Result<Self> {
+    fn empty(
+        root: &Path,
+        geometry: Geometry,
+        topology: &'static Topology,
+        workers: usize,
+    ) -> Result<Self> {
         geometry.validate()?;
         ensure!(
             (1..=4).contains(&workers),
             "connected workers must be 1..=4"
         );
         std::fs::create_dir_all(root)?;
+        let tiles = topology.tiles();
         Ok(Self {
             geometry,
+            topology,
             refuse_traces: false,
             refuse_deep: false,
             precision: super::connected_precision::Precision::Ternary,
@@ -157,10 +174,10 @@ impl Store {
             write_behind: 0,
             sync: true,
             verify: true,
-            written: Default::default(),
+            written: vec![None; tiles],
             pending: Vec::new(),
-            heat: [0.0; TILES],
-            leased: [false; TILES],
+            heat: vec![0.0; tiles],
+            leased: vec![false; tiles],
             cached: Vec::new(),
             eager: false,
             poisoned: false,
@@ -177,29 +194,36 @@ impl Store {
 
     pub fn quiescent(&self) -> Result<()> {
         ensure!(
-            !self.poisoned && self.stats.current_live == 0 && self.slots.len() == TILES,
+            !self.poisoned
+                && self.stats.current_live == 0
+                && self.slots.len() == self.topology.tiles(),
             "connected store has active leases or is poisoned"
         );
         Ok(())
     }
 
-    pub fn versions(&self) -> Result<[u64; TILES]> {
+    pub fn versions(&self) -> Result<Vec<u64>> {
         ensure!(
-            !self.poisoned && self.slots.len() == TILES,
+            !self.poisoned && self.slots.len() == self.topology.tiles(),
             "connected store unavailable"
         );
-        Ok(std::array::from_fn(|id| self.slots[id].meta.version))
+        Ok(self.slots.iter().map(|slot| slot.meta.version).collect())
     }
 
-    pub fn optimizer_steps(&self) -> Result<[u64; TILES]> {
+    /// Every slot's revision, in tile order.
+    pub fn revisions(&self) -> Vec<u64> {
+        self.slots.iter().map(|slot| slot.meta.revision).collect()
+    }
+
+    pub fn optimizer_steps(&self) -> Result<Vec<u64>> {
         self.versions()?;
-        Ok(std::array::from_fn(|id| self.slots[id].meta.steps))
+        Ok(self.slots.iter().map(|slot| slot.meta.steps).collect())
     }
 
     fn valid_lease(&self, lease: &Lease) -> Result<usize> {
         let id = lease.id;
         ensure!(
-            !self.poisoned && id < TILES && self.leased[id],
+            !self.poisoned && id < self.topology.tiles() && self.leased[id],
             "inactive connected lease"
         );
         ensure!(
@@ -219,7 +243,7 @@ impl Store {
 
     pub fn abort(&mut self, id: usize) {
         self.poisoned = true;
-        if id < TILES && self.leased[id] {
+        if id < self.topology.tiles() && self.leased[id] {
             self.release(id);
         }
     }

@@ -1,7 +1,7 @@
 //! Restart-state validation and per-tile reporting; see CONNECTED.md §Warm restarts.
 
 use super::super::connected_restart_config::{Law, MAX_PLASTICITY};
-use super::{Restart, State, TileRestart, TILES};
+use super::{Restart, State, TileRestart};
 use anyhow::{bail, ensure, Result};
 use serde_json::{json, Value};
 
@@ -12,7 +12,9 @@ pub(in super::super) fn validate(state: &State) -> Result<()> {
         (Some(config), Some(tiles)) => (config, tiles),
         _ => bail!("connected restart state/options mismatch"),
     };
-    ensure!(tiles.len() == TILES, "connected restart tile count");
+    state
+        .topology
+        .check_len(tiles.len(), "connected restart state")?;
     for (tile, entry) in tiles.iter().enumerate() {
         check(entry, config, state.anchors)?;
         // Under discrete restarts nothing moves the dial off its configured value yet.
@@ -105,7 +107,7 @@ pub(in super::super) fn report(state: &State) -> Result<Option<Value>> {
     let Some(tiles) = state.restarts.as_deref() else {
         return Ok(None);
     };
-    let factors = (0..TILES)
+    let factors = (0..state.topology.tiles())
         .map(|tile| super::super::connected_balance::rate_factor(&state.options, state, tile))
         .collect::<Result<Vec<f64>>>()?;
     let field = |read: fn(&TileRestart) -> Value| tiles.iter().map(read).collect::<Vec<_>>();

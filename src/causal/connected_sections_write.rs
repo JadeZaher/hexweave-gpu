@@ -8,7 +8,6 @@ use super::connected_store::Store;
 use super::connected_store_codec as codec;
 use super::connected_update::{self, Mode};
 use super::execution::TrainingSource;
-use super::geometry::START_TILE;
 use super::tile_gradients::TileGradients;
 use anyhow::{ensure, Context, Result};
 
@@ -64,8 +63,9 @@ fn write(state: &mut State, options: &Options) -> Result<()> {
     // Tile steps use the schedule at their anchor's index; the wave's last anchor here.
     let rate = options.local_rate * options.local_decay.factor(state.anchors.saturating_sub(1));
     let width = state.geometry.width;
-    let routes = state.geometry.routes(START_TILE)?;
-    let local = state.geometry.tile_coefficients(START_TILE)? - 3 * routes * width;
+    let (topology, start) = (state.topology, state.topology.start());
+    let routes = topology.routes(start)?;
+    let local = state.geometry.tile_coefficients(topology, start)? - 3 * routes * width;
     let sections = state
         .sections
         .as_mut()
@@ -208,7 +208,7 @@ pub(super) fn update(
     let history = vec![0.0; frozen.geometry.width];
     let (mut squares, mut max_rms) = (0.0, 0.0f64);
     for item in items {
-        let mut gradient = TileGradients::zeros(frozen.geometry, frozen.id)?;
+        let mut gradient = TileGradients::zeros(frozen.geometry, frozen.topology, frozen.id)?;
         let (base, memory, sink) = (&item.base, &item.memory, Some(&mut gradient));
         frozen.backward(base, memory, &history, &item.upstream, None, sink, None)?;
         let (tile, latents) = (&mut section.tile, &mut section.latents);

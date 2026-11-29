@@ -119,7 +119,7 @@ pub(super) fn score_with(
     };
     ensure!(
         before == fingerprint(&loaded.state, &mut loaded.store)?
-            && loaded.hash == io::checkpoint_hash(&loaded.snapshot, geometry)?,
+            && loaded.hash == io::checkpoint_hash(&loaded.snapshot, geometry, loaded.state.topology)?,
         "score probe mutated loaded state or snapshot"
     );
     let anchors = loaded.state.anchors;
@@ -150,13 +150,21 @@ pub(super) fn open(
     };
     let window = *window;
     let source = io::checkpoint_path(&config.out, checkpoint)?;
-    connected_checkpoint::check_tile_count(&source)?;
+    let topology = config.topology()?;
+    connected_checkpoint::check_tile_count(&source, topology)?;
     let snapshot = scratch.join("checkpoints").join(checkpoint);
-    let hash = io::snapshot(&source, &snapshot, geometry)?;
+    let hash = io::snapshot(&source, &snapshot, geometry, topology)?;
     tuning::install(config.knobs());
     let identity = config.identity()?;
-    let loaded = connected_checkpoint::load(&snapshot, scratch, geometry, &identity, options.workers)?;
-    let state = State::restore(&loaded.payloads, geometry, config.seed)?;
+    let loaded = connected_checkpoint::load(
+        &snapshot,
+        scratch,
+        geometry,
+        topology,
+        &identity,
+        options.workers,
+    )?;
+    let state = State::restore(&loaded.payloads, geometry, topology, config.seed)?;
     ensure!(
         state.anchors == loaded.anchors
             && state.options.with_paging(&options) == options

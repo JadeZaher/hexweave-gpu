@@ -1,6 +1,7 @@
 //! Cache parity, bounded eviction and failed-write contracts.
 
 use super::*;
+use crate::causal::geometry::{Topology, TILES};
 
 fn change(store: &mut Store, id: usize, step: u64) -> Result<()> {
     let mut lease = store.checkout(id)?;
@@ -13,7 +14,7 @@ fn change(store: &mut Store, id: usize, step: u64) -> Result<()> {
     tile.matrices[0] =
         crate::ternary::TernaryMatrix::from_values(matrix.rows(), matrix.cols(), &values)?;
     tile.version += 1;
-    let count = tile.geometry.routes(id)? * tile.geometry.width;
+    let count = tile.topology.routes(id)? * tile.geometry.width;
     *latents = vec![(
         (id, MATRIX_COUNT),
         Latent {
@@ -29,8 +30,8 @@ fn change(store: &mut Store, id: usize, step: u64) -> Result<()> {
 fn cached_updates_match_eager_payloads_with_less_io() -> Result<()> {
     let out = fresh("cache-parity")?;
     let geometry = Geometry::fixture();
-    let mut cached = Store::new(&out.join("cached"), geometry, 7, 4)?;
-    let mut eager = Store::new(&out.join("eager"), geometry, 7, 4)?;
+    let mut cached = Store::new(&out.join("cached"), geometry, Topology::built(), 7, 4)?;
+    let mut eager = Store::new(&out.join("eager"), geometry, Topology::built(), 7, 4)?;
     eager.set_eager(true)?;
     for (index, id) in [3, 3, 3, 0, 1, 2, 4, 3, 6, 5, 3].into_iter().enumerate() {
         change(&mut cached, id, index as u64 + 1)?;
@@ -79,7 +80,7 @@ fn dirty_eviction_and_checkpoint_flush_fail_closed() -> Result<()> {
             "eviction-error"
         })?;
         let root = out.join("connected-tiles");
-        let mut store = Store::new(&root, Geometry::fixture(), 7, 1)?;
+        let mut store = Store::new(&root, Geometry::fixture(), Topology::built(), 7, 1)?;
         let old = store.slots[3].clone();
         change(&mut store, 3, 1)?;
         assert!(store.slots[3].meta.hash.is_empty());
@@ -110,11 +111,18 @@ fn immutable_read_rejects_and_cleans_hidden_optimizer_mutation() -> Result<()> {
     let _guard = tuning::scoped(Knobs::core(0.003, 7));
     for outcome in 0..3 {
         let out = fresh("read-optimizer-mutation")?;
-        let mut store = Store::new(&out.join("connected-tiles"), Geometry::fixture(), 7, 1)?;
+        let mut store = Store::new(
+            &out.join("connected-tiles"),
+            Geometry::fixture(),
+            Topology::built(),
+            7,
+            1,
+        )?;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             store.read(3, |_tile| -> Result<()> {
                 tuning::put_tile(
                     3,
+                    TILES,
                     vec![(
                         (3, 0),
                         Latent {

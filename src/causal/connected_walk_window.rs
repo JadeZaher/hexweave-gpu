@@ -3,7 +3,7 @@
 //! decide the next block's route; see CONNECTED.md §Walk routes.
 
 use super::super::connected_state::State;
-use super::super::geometry::{Geometry, START_TILE};
+use super::super::geometry::{Geometry, MAX_ROUTES};
 use super::super::tile::{Cache, Forward};
 use super::route::{Mean, Walker};
 use super::Steering;
@@ -11,8 +11,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 /// Route slots of the centre tile, the most any tile has; heads are stored padded to it.
-fn slots(geometry: Geometry) -> Result<usize> {
-    geometry.routes(START_TILE)
+fn slots(_geometry: Geometry) -> Result<usize> {
+    Ok(MAX_ROUTES)
 }
 
 /// Per-depth router inputs (output | heads padded | latent | history), summed in f64.
@@ -139,7 +139,7 @@ pub(in crate::causal) fn block_walker(
     keys: &[u64],
 ) -> Result<Walker> {
     let Some(window) = window else {
-        return Ok(Walker::new(None, None));
+        return Ok(Walker::new(state.topology, None, None));
     };
     let length = u64::from(state.options.anchor_batch);
     let block = keys.first().map_or(0, |key| key / length);
@@ -149,9 +149,9 @@ pub(in crate::causal) fn block_walker(
     );
     window.begin(block);
     if let Some(route) = &window.route {
-        return Ok(Walker::fixed(route.clone()));
+        return Ok(Walker::fixed(state.topology, route.clone()));
     }
-    let steering = Steering::of(&state.options, state.walk.as_ref())
+    let steering = Steering::of(&state.options, state.walk.as_ref(), state.topology)
         .ok_or_else(|| anyhow::anyhow!("walk evaluation without charges"))?;
     Ok(Walker::deciding(steering, None, window, state.geometry))
 }

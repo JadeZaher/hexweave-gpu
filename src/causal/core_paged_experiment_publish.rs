@@ -84,7 +84,7 @@ fn streamed_publication_matches_original_codec_and_hash() -> Result<()> {
     validate(&values)?;
     let mut expected = (tile.len() as u64).to_le_bytes().to_vec();
     expected.extend_from_slice(tile);
-    expected.extend_from_slice(&encode_latents(&values)?);
+    expected.extend_from_slice(&encode_latents(&values, crate::causal::geometry::TILES)?);
     let mut out = BufWriter::with_capacity(
         7,
         HashWriter {

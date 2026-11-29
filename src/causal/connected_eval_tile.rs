@@ -6,7 +6,6 @@ use super::super::super::connected_deep::{Batch, Gate};
 use super::super::super::connected_phase_clock as clock;
 use super::super::super::connected_signal::{Kind, Record};
 use super::super::super::connected_walk::{self as walk, Window};
-use super::super::super::geometry::TILES;
 use super::super::super::norm;
 use super::super::super::store_api::TileStore;
 use super::super::super::tile::{Reverse, Tile, Visit};
@@ -29,7 +28,7 @@ impl Replay<'_> {
     #[cfg(test)]
     pub fn published(&self) -> Result<String> {
         let traces = self.overlay.as_ref().map(|overlay| {
-            (0..TILES)
+            (0..self.state.topology.tiles())
                 .map(|tile| format!("{:?}", overlay.traces(tile)))
                 .collect::<String>()
         });
@@ -77,8 +76,11 @@ impl Replay<'_> {
             .map(|task| task.input_correction.clone())
             .collect();
         let batch_visits = self.state.options.batch_visits;
-        let mut corrections: Vec<Vec<Vec<f32>>> =
-            items.iter().map(|_| Vec::with_capacity(TILES)).collect();
+        let route_capacity = self.state.topology.tiles();
+        let mut corrections: Vec<Vec<Vec<f32>>> = items
+            .iter()
+            .map(|_| Vec::with_capacity(route_capacity))
+            .collect();
         // Every position of the batch took the same route.
         let route: Vec<usize> = traces[0].frames.iter().map(|frame| frame.tile).collect();
         for (depth, &tile_id) in route.iter().enumerate().rev() {
@@ -146,7 +148,7 @@ impl Replay<'_> {
             .map(|cache| Batch::new(cache, keys.to_vec(), vec![false; keys.len()]))
             .transpose()?;
         let rows = batch.as_ref().zip(self.deep.as_ref());
-        let revisions = std::array::from_fn(|id| self.store.slots[id].meta.revision);
+        let revisions = self.store.revisions();
         let shared_revision = state.shared_latent.as_ref().map_or(0, |value| value.step);
         let versions = self.store.versions()?;
         let (geometry, batch_visits) = (state.geometry, state.options.batch_visits);
@@ -159,7 +161,8 @@ impl Replay<'_> {
         // updated) from the previous block's inputs, which this batch's inputs then extend.
         let mut window = self.walk.take();
         let mut walker = walk::block_walker(state, window.as_mut(), keys)?;
-        for depth in 0..TILES {
+        let tiles = state.topology.tiles();
+        for depth in 0..tiles {
             let tile_id = walker.current();
             let previous: Vec<&[f32]> = match (depth, rows) {
                 (1.., Some(_)) => frames.iter().map(|f| &f[depth - 1].output[..]).collect(),
@@ -242,7 +245,7 @@ impl Replay<'_> {
         if let (Some(batch), Some(cache)) = (&batch, self.deep.as_mut()) {
             let outputs: Vec<Vec<&[f32]>> = frames
                 .iter()
-                .map(|f| f[..TILES - 1].iter().map(|f| &f.output[..]).collect())
+                .map(|f| f[..tiles - 1].iter().map(|f| &f.output[..]).collect())
                 .collect();
             batch.push(cache, &outputs);
         }
@@ -258,7 +261,7 @@ impl Replay<'_> {
             .map(|(frames, output)| Trace {
                 frames,
                 output,
-                versions,
+                versions: versions.clone(),
                 read: None,
             })
             .collect();
@@ -268,7 +271,7 @@ impl Replay<'_> {
                 self.overlay.is_some(),
                 self.deep.as_ref().map_or(0, |cache| cache.bytes()),
             ),
-            self.state.geometry,
+            (self.state.geometry, self.state.topology.tiles()),
         );
         Ok(traces)
     }

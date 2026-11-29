@@ -11,6 +11,7 @@ use super::super::core_corpus::Corpus;
 use super::super::geometry::{Geometry, TILES};
 use super::super::tuning::{self, Knobs};
 use super::*;
+use crate::causal::geometry::Topology;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -35,10 +36,17 @@ fn arm(root: &Path, window: usize) -> Result<(Corpus, State, Store)> {
     let mut corpus = corpus(&root.join("corpus"), &text)?;
     corpus.window = window;
     let options = options(8)?;
-    let state = State::new(Geometry::fixture(), 7, corpus.cursor(0)?, &options)?;
+    let state = State::new(
+        Geometry::fixture(),
+        Topology::built(),
+        7,
+        corpus.cursor(0)?,
+        &options,
+    )?;
     let mut store = Store::new_precision(
         &root.join("tiles"),
         Geometry::fixture(),
+        Topology::built(),
         7,
         options.workers,
         options.precision,
@@ -97,7 +105,14 @@ fn tail_waves_resume_exactly_at_a_wave_boundary() -> Result<()> {
     let (corpus, mut straight, mut straight_store) = arm(&out.join("straight"), 8)?;
     let options = straight.options;
     for _ in 0..2 {
-        step(&mut straight, &mut straight_store, &corpus, options, 0.003, false)?;
+        step(
+            &mut straight,
+            &mut straight_store,
+            &corpus,
+            options,
+            0.003,
+            false,
+        )?;
     }
     assert_eq!(straight.anchors, 16);
     let run = out.join("run");
@@ -105,8 +120,9 @@ fn tail_waves_resume_exactly_at_a_wave_boundary() -> Result<()> {
     step(&mut first, &mut first_store, &corpus, options, 0.003, false)?;
     checkpoint::save(&run, &mut first_store, "identity", 8, &first.payloads()?)?;
     drop((first, first_store));
-    let loaded = checkpoint::resume(&run, Geometry::fixture(), "identity", 2)?.unwrap();
-    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), 7)?;
+    let loaded =
+        checkpoint::resume(&run, Geometry::fixture(), Topology::built(), "identity", 2)?.unwrap();
+    let mut resumed = State::restore(&loaded.payloads, Geometry::fixture(), Topology::built(), 7)?;
     let mut store = loaded.store;
     store.set_paging(2, 0)?;
     step(&mut resumed, &mut store, &corpus, options, 0.003, false)?;

@@ -4,12 +4,11 @@
 use super::super::connected_config::Options;
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
-use super::super::connected_sweep::path;
 use super::super::connected_tile_wave::{build, forward};
 use super::super::core_config::{Config, Data};
 use super::super::core_corpus::Corpus;
 use super::super::execution::TrainingSource;
-use super::super::geometry::{Geometry, TILES};
+use super::super::geometry::Geometry;
 use super::super::store_api::TileStore;
 use super::super::{connected_checkpoint, tuning};
 use super::{fingerprint, io};
@@ -24,8 +23,10 @@ use math::Map;
 /// Positions per tile-major batch.
 const BATCH: usize = 32;
 
-/// Interior path steps a skip may replace (not the first or last).
-const INTERIOR: std::ops::Range<usize> = 1..TILES - 1;
+/// Interior path steps a skip may replace (not the first or last) on a `tiles`-tile path.
+fn interior(tiles: usize) -> std::ops::Range<usize> {
+    1..tiles - 1
+}
 
 /// The probe on the checkpoint named in a run config.
 pub(in super::super) fn rotation_path(
@@ -67,19 +68,21 @@ pub(super) fn rotation(
     };
     let mut scratch = io::Scratch::new()?;
     let source = io::checkpoint_path(&config.out, checkpoint)?;
-    connected_checkpoint::check_tile_count(&source)?;
+    let topology = config.topology()?;
+    connected_checkpoint::check_tile_count(&source, topology)?;
     let snapshot = scratch.path.join("checkpoints").join(checkpoint);
-    let hash = io::snapshot(&source, &snapshot, geometry)?;
+    let hash = io::snapshot(&source, &snapshot, geometry, topology)?;
     tuning::install(config.knobs());
     let identity = config.identity()?;
     let loaded = connected_checkpoint::load(
         &snapshot,
         &scratch.path,
         geometry,
+        topology,
         &identity,
         options.workers,
     )?;
-    let state = State::restore(&loaded.payloads, geometry, config.seed)?;
+    let state = State::restore(&loaded.payloads, geometry, topology, config.seed)?;
     ensure!(
         state.anchors == loaded.anchors && state.options.with_paging(&options) == options,
         "rotation probe state/options mismatch"
@@ -94,7 +97,7 @@ pub(super) fn rotation(
     let mut report = measure(&state, &mut store, &corpus, positions)?;
     ensure!(
         before == fingerprint(&state, &mut store)?
-            && hash == io::checkpoint_hash(&snapshot, geometry)?,
+            && hash == io::checkpoint_hash(&snapshot, geometry, topology)?,
         "rotation probe mutated loaded state or snapshot"
     );
     scratch.remove()?;
@@ -111,7 +114,7 @@ struct Samples {
     outputs: Vec<Vec<Vec<f32>>>,
     loss: f64,
     skipped: Vec<[f64; 2]>,
-    /// Readout loss sums of the state after j path tiles, j = 0..=TILES (0: route entry).
+    /// Readout loss sums of the state after j path tiles, j = 0..=tiles (0: route entry).
     depth: Vec<f64>,
     count: usize,
 }
@@ -120,30 +123,36 @@ struct Samples {
 fn measure(state: &State, store: &mut Store, corpus: &Corpus, positions: usize) -> Result<Value> {
     tuning::set_connected(&state.options);
     // A scratch copy: memory reads update its counters, never the loaded state.
-    let mut probe = State::restore(&state.payloads()?, state.geometry, state.seed)?;
+    let mut probe = State::restore(
+        &state.payloads()?,
+        state.geometry,
+        state.topology,
+        state.seed,
+    )?;
     probe.attach_view(store.view)?;
     let width = state.geometry.width;
     let half = positions / 2;
     let fit = collect(&mut probe, store, corpus, half, None)?;
-    let skips: Vec<Map> = INTERIOR
+    let (tiles, path) = (state.topology.tiles(), state.topology.path());
+    let skips: Vec<Map> = interior(tiles)
         .map(|j| Map::rotation(&fit.inputs[j], &fit.outputs[j], width))
         .collect();
     let held = collect(&mut probe, store, corpus, half, Some(&skips))?;
-    let pairs: Vec<Value> = (0..TILES - 1)
+    let pairs: Vec<Value> = (0..tiles - 1)
         .map(|k| {
             let (x, y) = (&fit.outputs[k], &fit.outputs[k + 1]);
             let (test_x, test_y) = (&held.outputs[k], &held.outputs[k + 1]);
-            json!({"step": k, "tile": path()[k].tile, "next_tile": path()[k + 1].tile,
+            json!({"step": k, "tile": path[k].tile, "next_tile": path[k + 1].tile,
                 "identity": Map::identity(x, y, width).explained(test_x, test_y),
                 "rotation_scale": Map::rotation(x, y, width).explained(test_x, test_y),
                 "linear": Map::linear(x, y, width).explained(test_x, test_y)})
         })
         .collect();
     let count = held.count as f64;
-    let skips: Vec<Value> = INTERIOR
+    let skips: Vec<Value> = interior(tiles)
         .zip(&held.skipped)
         .map(|(j, [identity, rotation])| {
-            json!({"step": j, "tile": path()[j].tile, "identity_skip_loss": identity / count,
+            json!({"step": j, "tile": path[j].tile, "identity_skip_loss": identity / count,
                 "rotation_skip_loss": rotation / count})
         })
         .collect();
@@ -178,24 +187,29 @@ fn collect(
     skips: Option<&[Map]>,
 ) -> Result<Samples> {
     let options: Options = probe.options;
-    anyhow::ensure!(!options.walks(), "rotation probe follows the sweep path; walk runs refused");
+    anyhow::ensure!(
+        !options.walks(),
+        "rotation probe follows the sweep path; walk runs refused"
+    );
+    let tiles = probe.topology.tiles();
     let mut samples = Samples {
-        inputs: vec![Vec::new(); TILES],
-        outputs: vec![Vec::new(); TILES],
-        skipped: vec![[0.0; 2]; INTERIOR.len()],
-        depth: vec![0.0; TILES + 1],
+        inputs: vec![Vec::new(); tiles],
+        outputs: vec![Vec::new(); tiles],
+        skipped: vec![[0.0; 2]; interior(tiles).len()],
+        depth: vec![0.0; tiles + 1],
         ..Samples::default()
     };
     while samples.count < count {
         let size = BATCH.min(count - samples.count);
         let windows = build(probe, corpus, &options, size as u64)?;
-        let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+        let revisions = store.revisions();
         // The probe measures the sweep path; walk runs are refused below.
-        let sweep = (&revisions, super::super::connected_walk::Walker::new(None, None), None);
+        let walker = super::super::connected_walk::Walker::new(probe.topology, None, None);
+        let sweep = (revisions.as_slice(), walker, None);
         let (traces, _, _) = forward(probe, store, &options, sweep, (&windows, None))?;
         for (trace, window) in traces.iter().zip(&windows) {
             samples.loss += f64::from(probe.shared.task(&trace.output, window.target)?.loss);
-            // Depth curve: the readout of the state after j tiles (frame j's input; j = TILES
+            // Depth curve: the readout of the state after j tiles (frame j's input; j = tiles
             // is the final output, the same vector `loss` reads).
             let states = trace.frames.iter().map(|f| &f.input).chain([&trace.output]);
             for (sum, state) in samples.depth.iter_mut().zip(states) {
@@ -238,15 +252,16 @@ fn continue_skips(
     sums: &mut [[f64; 2]],
 ) -> Result<()> {
     // states[j - 1][variant][position]
-    let mut states: Vec<[Vec<Vec<f32>>; 2]> = vec![[Vec::new(), Vec::new()]; INTERIOR.len()];
-    for step in 2..TILES {
+    let (tiles, path) = (probe.topology.tiles(), probe.topology.path());
+    let mut states: Vec<[Vec<Vec<f32>>; 2]> = vec![[Vec::new(), Vec::new()]; interior(tiles).len()];
+    for step in 2..tiles {
         let j = step - 1;
         let inputs = traces.iter().map(|trace| trace.frames[j].input.clone());
         states[j - 1][0] = inputs.clone().collect();
         states[j - 1][1] = inputs.map(|input| skips[j - 1].apply(&input)).collect();
-        let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+        let revisions = store.revisions();
         let options = probe.options;
-        store.read(path()[step].tile, |tile| {
+        store.read(path[step].tile, |tile| {
             for variants in &mut states[..j] {
                 for variant in variants.iter_mut() {
                     for (index, state) in variant.iter_mut().enumerate() {

@@ -5,7 +5,7 @@ use super::Lease;
 use anyhow::{ensure, Result};
 
 pub(super) fn trits(tile: &Tile) -> Result<Vec<i8>> {
-    let mut values = Vec::with_capacity(tile.geometry.tile_coefficients(tile.id)?);
+    let mut values = Vec::with_capacity(tile.geometry.tile_coefficients(tile.topology, tile.id)?);
     for matrix in &tile.matrices {
         for index in 0..matrix.len() {
             values.push(matrix.value(index)?);
@@ -18,7 +18,10 @@ pub(super) fn record(lease: &mut Lease) -> Result<(u64, u64)> {
     let Some(before_trits) = lease.before_trits.as_ref() else {
         return Ok((0, 0));
     };
-    let count = lease.tile.geometry.tile_coefficients(lease.tile.id)?;
+    let count = lease
+        .tile
+        .geometry
+        .tile_coefficients(lease.tile.topology, lease.tile.id)?;
     ensure!(
         before_trits.len() == count && lease.last_direction.len() == count,
         "trit direction tracking shape mismatch"

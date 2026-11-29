@@ -7,7 +7,7 @@ use super::connected_sections;
 use super::connected_signal::Memory;
 use super::connected_wave::Waves;
 use super::cursor::Cursor;
-use super::geometry::{Geometry, TILES, VOCAB};
+use super::geometry::{Geometry, Topology, VOCAB};
 use super::shared::Shared;
 use super::state_codec::{decode_shared, encode_shared};
 use super::tuning::Latent;
@@ -29,8 +29,8 @@ pub(super) struct Counters {
     pub observed_records: u64,
     pub predicted_records: u64,
     pub local_updates: u64,
-    pub local_visits: [u64; TILES],
-    pub anchor_visits: [u64; TILES],
+    pub local_visits: Vec<u64>,
+    pub anchor_visits: Vec<u64>,
     pub route_updates: u64,
     pub local_groups: u64,
     pub collision_deferrals: u64,
@@ -56,7 +56,7 @@ pub(super) struct Counters {
     pub knot_overflow_sum: f64,
     /// Running per-tile maximum of `UpdateMetrics::max_rms`.
     #[serde(default)]
-    pub master_rms_max: [f64; TILES],
+    pub master_rms_max: Vec<f64>,
     /// Sum over anchors of their relative E-plus-local-tile change (CONNECTED.md §Warm restarts).
     #[serde(default)]
     pub change_sum: f64,
@@ -65,9 +65,23 @@ pub(super) struct Counters {
     pub waves: Waves,
 }
 
+impl Counters {
+    /// Zeroed counters with one slot per tile in every per-tile field.
+    pub fn sized(tiles: usize) -> Self {
+        Self {
+            local_visits: vec![0; tiles],
+            anchor_visits: vec![0; tiles],
+            master_rms_max: vec![0.0; tiles],
+            ..Self::default()
+        }
+    }
+}
+
 pub(super) struct State {
     pub options: Options,
     pub geometry: Geometry,
+    /// The run's mesh, sweep path and start tile; every per-tile collection has its length.
+    pub topology: &'static Topology,
     pub seed: u64,
     pub cursor: Cursor,
     pub anchors: u64,
@@ -166,12 +180,21 @@ impl AdamRecord {
 }
 
 impl State {
-    pub fn new(geometry: Geometry, seed: u64, cursor: Cursor, options: &Options) -> Result<Self> {
+    pub fn new(
+        geometry: Geometry,
+        topology: &'static Topology,
+        seed: u64,
+        cursor: Cursor,
+        options: &Options,
+    ) -> Result<Self> {
+        options.validate_tiles(topology)?;
+        let tiles = topology.tiles();
         let mut shared = Shared::new(geometry, seed)?;
         shared.bias = Some(vec![0.0; VOCAB]);
         let mut state = Self {
             options: *options,
             geometry,
+            topology,
             seed,
             cursor,
             anchors: 0,
@@ -179,22 +202,22 @@ impl State {
             shared,
             shared_latent: None,
             bias_latent: None,
-            predictor: Predictor::new(geometry, seed)?,
+            predictor: Predictor::new(geometry, topology, seed)?,
             memory: super::connected_balance::memory(geometry, options)?,
-            gains: (0..TILES).map(|_| Gain::new()).collect(),
+            gains: (0..tiles).map(|_| Gain::new()).collect(),
             baseline: (VOCAB as f32).ln(),
-            counters: Counters::default(),
+            counters: Counters::sized(tiles),
             ready: true,
             replay: Default::default(),
             reach: Default::default(),
-            restarts: super::connected_restart::fresh(options),
-            balance: super::connected_balance::fresh(options),
-            sections: super::connected_sections::fresh(geometry, seed, options)?,
+            restarts: super::connected_restart::fresh(options, topology),
+            balance: super::connected_balance::fresh(options, tiles),
+            sections: super::connected_sections::fresh(geometry, topology, seed, options)?,
             context: super::connected_context::fresh(geometry, options),
             gate: super::connected_context_gate::fresh(options),
             prefix_conv: super::connected_prefix_conv::fresh(geometry, options),
-            deep: super::connected_deep::fresh(options),
-            walk: super::connected_walk::fresh(options),
+            deep: super::connected_deep::fresh(options, tiles),
+            walk: super::connected_walk::fresh(options, topology),
         };
         if options.precision.uses_float_forward() {
             state.shared_latent = Some(super::connected_adam::fresh(
@@ -257,6 +280,7 @@ impl State {
     pub fn restore(
         payloads: &BTreeMap<String, Vec<u8>>,
         geometry: Geometry,
+        topology: &'static Topology,
         seed: u64,
     ) -> Result<Self> {
         let raw = payloads
@@ -275,9 +299,17 @@ impl State {
         let mut shared = decode_shared(packed, geometry, record.shared_version)?;
         shared.bias = Some(record.bias);
         let sections =
-            connected_sections::load(payloads, record.shared, geometry, &record.options)?;
+            connected_sections::load(payloads, record.shared, geometry, topology, &record.options)?;
+        topology.check_len(record.gains.len(), "connected state")?;
+        record.options.validate_tiles(topology)?;
+        let mut counters = record.counters;
+        // Absent from records older than the field: one zero per tile, as the array default was.
+        if counters.master_rms_max.is_empty() {
+            counters.master_rms_max = vec![0.0; topology.tiles()];
+        }
         let mut state = Self {
             geometry,
+            topology,
             options: record.options,
             seed,
             cursor: record.cursor,
@@ -290,7 +322,7 @@ impl State {
             memory: record.memory,
             gains: record.gains,
             baseline: record.baseline,
-            counters: record.counters,
+            counters,
             ready: true,
             replay: Default::default(),
             reach: Default::default(),

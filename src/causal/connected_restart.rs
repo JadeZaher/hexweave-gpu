@@ -8,7 +8,7 @@ use super::connected_store::Store;
 use super::connected_tile_signal::TileSignal;
 use super::connected_update::UpdateMetrics;
 use super::execution::TrainingSource;
-use super::geometry::TILES;
+use super::geometry::Topology;
 use super::tile_gradients::TileGradients;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -107,7 +107,7 @@ impl TileRestart {
 /// Per-anchor snapshot taken before the anchor: cumulative change and per-tile visits.
 pub(super) struct Mark {
     change: f64,
-    visits: [u64; TILES],
+    visits: Vec<u64>,
 }
 
 impl Mark {
@@ -115,18 +115,21 @@ impl Mark {
         let counters = &state.counters;
         Self {
             change: counters.change_sum,
-            visits: std::array::from_fn(|tile| {
-                counters.local_visits[tile] + counters.anchor_visits[tile]
-            }),
+            visits: (0..state.topology.tiles())
+                .map(|tile| counters.local_visits[tile] + counters.anchor_visits[tile])
+                .collect(),
         }
     }
 }
 
 /// Fresh per-tile state when `options.restart` is configured.
-pub(super) fn fresh(options: &Options) -> Option<Vec<TileRestart>> {
+pub(super) fn fresh(options: &Options, topology: &Topology) -> Option<Vec<TileRestart>> {
     let restart = options.restart?;
     let bar = restart.threshold.unwrap_or(0.0);
-    let dial = restart.plasticity.unwrap_or([1.0; TILES]);
+    let dial = restart.plasticity.map_or_else(
+        || vec![1.0; topology.tiles()],
+        |dial| dial.as_slice().to_vec(),
+    );
     Some(dial.iter().map(|&p| TileRestart::new(bar, p)).collect())
 }
 
@@ -198,15 +201,15 @@ pub(super) fn observe_gradient(state: &mut State, tile: usize, mean: &TileGradie
 }
 
 /// Tiles whose live anchor or local visits advanced since `mark`.
-pub(super) fn visited(state: &State, mark: &Mark) -> [bool; TILES] {
+pub(super) fn visited(state: &State, mark: &Mark) -> Vec<bool> {
     let counters = &state.counters;
-    std::array::from_fn(|tile| {
-        counters.local_visits[tile] + counters.anchor_visits[tile] != mark.visits[tile]
-    })
+    (0..state.topology.tiles())
+        .map(|tile| counters.local_visits[tile] + counters.anchor_visits[tile] != mark.visits[tile])
+        .collect()
 }
 
 /// Folds one anchor's `loss` into each flagged tile's cycle and loss EMA.
-pub(super) fn observe_loss(state: &mut State, flagged: &[bool; TILES], loss: f32) -> Result<()> {
+pub(super) fn observe_loss(state: &mut State, flagged: &[bool], loss: f32) -> Result<()> {
     let Some(tiles) = state.restarts.as_mut() else {
         return Ok(());
     };
@@ -236,10 +239,12 @@ pub(super) fn finish<S: TrainingSource>(
         .as_mut()
         .context("missing connected restart state")?;
     // A tile counts when visited or locally stepped (replay-only steps included).
-    let touched: [bool; TILES] =
-        std::array::from_fn(|tile| std::mem::take(&mut tiles[tile].stepped) || seen[tile]);
+    let touched: Vec<bool> = (0..tiles.len())
+        .map(|tile| std::mem::take(&mut tiles[tile].stepped) || seen[tile])
+        .collect();
     observe_loss(state, &touched, loss)?;
-    settle(state, store, source, mark, touched.map(u64::from), 1)
+    let touched = touched.into_iter().map(u64::from).collect();
+    settle(state, store, source, mark, touched, 1)
 }
 
 /// Drift or Lambert dial for each tile touched on `touched[tile]` of the `span` anchors since
@@ -249,7 +254,7 @@ pub(super) fn settle<S: TrainingSource>(
     store: &mut Store,
     source: &S,
     mark: &Mark,
-    touched: [u64; TILES],
+    touched: Vec<u64>,
     span: u64,
 ) -> Result<()> {
     let Some(config) = state.options.restart else {

@@ -1,10 +1,8 @@
 //! Six-fold mesh rotation `rot` about the centre tile and the six wedge groups it permutes;
 //! see CONNECTED.md §Walk routes and docs/HONEY-GROUPS.md §2.1, §15.7.
 
-use super::{mesh, TILES};
 use crate::topology::{Axial, Mesh};
 use anyhow::{ensure, Context, Result};
-use std::sync::OnceLock;
 
 /// Wedge groups around the centre (one per 60° sector).
 pub(in crate::causal) const WEDGES: usize = 6;
@@ -52,35 +50,6 @@ pub(in crate::causal) fn wedges(mesh: &Mesh) -> Vec<Option<usize>> {
         .collect()
 }
 
-/// The compiled mesh's `rot` table and wedges, built and checked once per process.
-fn tables() -> &'static ([usize; TILES], [Option<usize>; TILES]) {
-    static TABLES: OnceLock<([usize; TILES], [Option<usize>; TILES])> = OnceLock::new();
-    TABLES.get_or_init(|| {
-        let rotation = rotation(mesh()).expect("hex mesh rotation");
-        check(mesh(), &rotation).expect("rotation is a mesh automorphism");
-        let wedges = wedges(mesh());
-        (
-            std::array::from_fn(|t| rotation[t]),
-            std::array::from_fn(|t| wedges[t]),
-        )
-    })
-}
-
-/// `rot^k(tile)` on the compiled mesh, k taken mod 6.
-pub(in crate::causal) fn turn(tile: usize, k: usize) -> usize {
-    (0..k % WEDGES).fold(tile, |t, _| tables().0[t])
-}
-
-/// `rot^-k(tile)` on the compiled mesh.
-pub(in crate::causal) fn unturn(tile: usize, k: usize) -> usize {
-    turn(tile, WEDGES - k % WEDGES)
-}
-
-/// The wedge of a compiled-mesh tile; None for the centre.
-pub(in crate::causal) fn wedge(tile: usize) -> Option<usize> {
-    tables().1[tile]
-}
-
 /// Checks `rotation` is an automorphism of `mesh`: a permutation of order 6 fixing only the
 /// centre that maps neighbours to neighbours.
 pub(in crate::causal) fn check(mesh: &Mesh, rotation: &[usize]) -> Result<()> {
@@ -115,8 +84,8 @@ mod tests {
 
     #[test]
     fn rotation_is_a_mesh_automorphism_cycling_the_wedges() -> anyhow::Result<()> {
-        // (radius, tiles per wedge): both built meshes, whatever this binary compiles.
-        for (radius, per_wedge) in [(1, 1), (2, 3)] {
+        // (radius, tiles per wedge): every admitted radius.
+        for (radius, per_wedge) in [(1, 1), (2, 3), (3, 6)] {
             let mesh = Mesh::new(radius)?;
             let rot = rotation(&mesh)?;
             check(&mesh, &rot)?;
@@ -138,7 +107,7 @@ mod tests {
                     .abs()
                     .max(point.r.abs())
                     .max((point.q + point.r).abs());
-                if ring == 2 {
+                if ring >= 2 {
                     let joined = mesh
                         .neighbors(tile)?
                         .iter()

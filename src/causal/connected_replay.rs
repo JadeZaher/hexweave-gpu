@@ -138,7 +138,7 @@ pub(super) fn replay_salted<S: TrainingSource>(
         position < state.anchors,
         "connected replay of an untrained anchor"
     );
-    let revisions = std::array::from_fn(|id| store.slots[id].meta.revision);
+    let revisions = store.revisions();
     let cursor = source.replay_cursor(position)?;
     let conv = super::connected_prefix_conv::weights(&state.prefix_conv);
     let prefix = state

@@ -1,11 +1,11 @@
 //! Frozen anchor routes and observed credit for connected training; see AGENTS.md.
 
-use super::execution::{destination, START_TILE};
-use super::geometry::{Geometry, TILES};
+use super::connected_walk::Walker;
+use super::execution::destination;
+use super::geometry::Geometry;
 use super::shared::{Prefix, Shared};
 use super::store_api::TileStore;
 use super::tile_gradients::TileGradients;
-use super::connected_walk::Walker;
 use super::{norm, routing};
 use anyhow::{ensure, Result};
 
@@ -30,7 +30,7 @@ pub(super) struct Frame {
 pub(super) struct Trace {
     pub frames: Vec<Frame>,
     pub output: Vec<f32>,
-    pub versions: [u64; TILES],
+    pub versions: Vec<u64>,
     /// The shared-section read at route entry; None without `connected.shared`.
     pub read: Option<super::connected_sections_read::Read>,
 }
@@ -98,17 +98,22 @@ pub(super) fn forward_from<S: TileStore>(
 ) -> Result<Trace> {
     // A sweep ignores `visits` and walks every tile (CONNECTED.md §Sweep routes); walk runs
     // route through the replay's block window instead (CONNECTED.md §Walk routes).
-    let mut walker = draw.sweep.then(|| Walker::new(None, None));
+    let topology = store.topology();
+    let mut walker = draw.sweep.then(|| Walker::new(topology, None, None));
     ensure!(
         walker.is_some() || (1..=4).contains(&visits),
         "invalid connected visit bound"
     );
-    let visits = if walker.is_some() { TILES } else { visits };
-    let mesh = super::geometry::mesh();
+    let visits = if walker.is_some() {
+        topology.tiles()
+    } else {
+        visits
+    };
+    let mesh = topology.mesh();
     let versions = store.versions()?;
     let (input, read) = entry;
     ensure!(input.len() == geometry.width, "connected route entry width");
-    let (mut tile_id, mut input) = (START_TILE, input);
+    let (mut tile_id, mut input) = (topology.start(), input);
     let mut frames = Vec::with_capacity(visits);
     for depth in 0..visits {
         let history = memory(tile_id, &input)?;
@@ -181,7 +186,7 @@ pub(super) fn gather<S: TileStore>(
     for frame in trace.frames.iter().rev() {
         corrections.push(norm::unit_clip(&upstream)?);
         adjoint_norms.push(super::connected_signal::length(&upstream));
-        let mut gradient = TileGradients::zeros(shared.geometry, frame.tile)?;
+        let mut gradient = TileGradients::zeros(shared.geometry, store.topology(), frame.tile)?;
         upstream = store.read(frame.tile, |tile| {
             ensure!(
                 tile.version == frame.version,
@@ -235,7 +240,7 @@ pub(super) fn route_gradient<S: TileStore>(
     tile_id: usize,
     advantage: f32,
 ) -> Result<TileGradients> {
-    let mut gradient = TileGradients::zeros(geometry, tile_id)?;
+    let mut gradient = TileGradients::zeros(geometry, store.topology(), tile_id)?;
     store.read(tile_id, |tile| {
         for frame in trace.frames.iter().filter(|frame| frame.tile == tile_id) {
             if let Some(action) = frame.action {
