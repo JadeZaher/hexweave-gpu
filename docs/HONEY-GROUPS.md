@@ -1474,3 +1474,44 @@ summation order kept, Adam expression unchanged, test pins the old loop). Two po
   verification ON (about 5% slower: decode and hash back to about 20 s and 15 s per 170 s);
   the switch stays off until checkpoints re-check every tile read without verification since
   its last write.
+
+## 22. Mixture of weights (owner direction 2026-11-29)
+Owner's statement, made about the dial and geometry work: "this may be a good candidate for
+mixture of weights as well."
+
+**Reading.** So far tiles are combined by passing a state through them one after another
+(mixture in activation space: sweep, walks). A mixture of weights combines them in weight space:
+the tile that runs is `W = sum_i a_i W_i` over a few loaded tiles, with coefficients a_i chosen
+per wave (by the router, by the charges, or fixed), and one forward pass through W.
+
+**Why it fits the dial.**
+- The number of tiles mixed is the number of tiles loaded, so the residency dial becomes a model
+  dial too: at dial k a step uses up to k tiles' weights at once, at dial 1 it is today's single
+  tile. Memory is still set by the dial, never by the model.
+- Credit is exact and local: the gradient for W_i is a_i times the gradient for W, computed once.
+- It is cheaper than a walk of k tiles (one pass, not k), which matters now that speed is part of
+  the language goal.
+- It gives a way to change shape or count without starting over: a new or wider tile can be
+  initialised as a mixture (or a rotation, section 15) of existing ones.
+
+**Why it might work here, from R0.** Weight mixing fails when the things mixed live in different
+coordinate frames. The rotation probe (16.6) found consecutive tiles' outputs 98% explained by
+identity and 99.4% by a rotation, on a shared residual stream: these tiles are close to a common
+frame, which is the favourable case; where they are not, the closed-form rotation of 15.2 is the
+alignment step.
+
+**Cheapest test first (W0, no training).** On existing checkpoints, for each pair of consecutive
+path tiles (A, B): readout loss when the pair is replaced by (i) one pass through the mean of
+their weights, (ii) two passes through the mean, compared with the normal two passes, with
+skipping one, and with a random-pair control (two tiles far apart on the path). If mean weights
+cost little, tiles are linearly connected in weight space and mixing is viable as built; if they
+cost a lot, mixing needs the rotation alignment first. This extends the rotation probe.
+
+**Arms if W0 is favourable** (bench line, tile order): X1 per wave, each path step runs a
+2-tile mixture of the step's tile and its wedge neighbour, coefficients fixed at 1/2;
+X2 coefficients from the router (soft walk); X3 coefficients from the Lambert charges (traffic
+spread in weight space where inversion spreads it in route space). Reference: sweep on the same
+binary. Signals: rubric, anchors per second, loaded tiles at peak.
+Pre-registered failure hypothesis: mixing averages away what distinguishes tiles, so the model
+behaves as fewer, blurrier tiles; tuning arms: sparse coefficients (top-1 plus a small share),
+mixing only FFN weights and keeping attention per tile, rotation-aligned mixing.
