@@ -113,9 +113,9 @@ fn gradients(
 }
 
 fn add(sum: &mut TileGradients, gradient: TileGradients) {
-    for (output, values) in sum.values.iter_mut().zip(gradient.values) {
+    for (output, values) in sum.values.iter_mut().zip(&gradient.values) {
         for (value, add) in output.iter_mut().zip(values) {
-            *value += add;
+            *value += *add;
         }
     }
 }
@@ -150,9 +150,9 @@ pub(super) fn reference(
     let mut iter = gradients.into_iter();
     let mut sum = iter.next().ok_or_else(|| anyhow::anyhow!("empty batch"))?;
     for gradient in iter {
-        for (output, values) in sum.values.iter_mut().zip(gradient.values) {
+        for (output, values) in sum.values.iter_mut().zip(&gradient.values) {
             for (value, add) in output.iter_mut().zip(values) {
-                *value += add;
+                *value += *add;
             }
         }
     }

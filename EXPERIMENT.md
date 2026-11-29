@@ -1,68 +1,44 @@
-# Experiment: gpu-forward (HONEY §19, stages H0 and H1)
+# Experiment: geometry-dial
 
-Branch `exp/gpu-forward` from b387258. Design: docs/HONEY-GROUPS.md §19 (main checkout).
+Fill every heading before code is written (docs/HONEY-GROUPS.md 18.4).
 
 ## Question
-Where does the time of a tile-order wave go inside the tile forward and backward, and does
-batching a wave's N positions on the host (position-lane SIMD products, direct gradient
-accumulation) raise anchors per second while staying bitwise identical?
+Can the tile shape (width, ffn, heads, context) be a run-config setting, with tile count still
+compiled in (stage 1 of 21.1), so a non-candidate shape trains, evaluates and generates on the
+host inside the same dials (resident tiles, held activations) as the candidate?
 
-## Reference arm
-Per-visit path at b387258: one `Tile::cache` / `backward_rows` per position, scalar
-`rows_product`, a fresh full-tile `TileGradients` per backward visit added into the
-accumulator (`connected.batch_visits: false`).
+## Reference arm (same bench line: 98,304 anchors)
+Existing 7- and 19-tile configs bitwise identical: same serialized config, run identity,
+fingerprint and checkpoint bytes with no `geometry` block. No bench line is run; stage 1 is a
+refactor and the identity is proven by the existing golden/identity tests plus a legacy-formula
+identity test.
 
-## New idea (speed)
-H0: a finer clock (`tile_seconds`) beside `phase_seconds`.
-H1: one batched forward and backward per loaded tile over its N positions. Matrix-vector
-products run one AVX2 lane per position, each lane repeating the scalar summation order
-(mul then add, no FMA, no reassociation); transposes reuse each weight row across positions;
-weight gradients accumulate straight into the per-tile sum in cursor order.
+## Ledger rows this responds to (F-ids from 16.5), or "new idea"
+New idea (dial principle, spec 21).
+
+## What this changes that those rows said could change the outcome
+Arms: n/a for stage 1 (no training arm). It removes the "fixture or candidate" gate and the
+silent MXFP4 no-rotation fallback; it changes no numerics at the candidate or fixture shapes.
 
 ## Arms
-- A: `batch_visits: false` (reference), two runs.
-- B: `batch_visits: true`, two runs.
-Same config copy of honey-t1-tile-n32-fp32-s7-2h (anchors 4096, eval off/minimal,
-wall 600 s), outputs under this worktree's work/.
+n/a for stage 1.
 
-## Signals
-anchors per second; `tile_seconds` (attn_fwd, pulse_fwd, ffn_fwd, norm_route, ffn_bwd,
-pulse_bwd, attn_bwd, grad_object, task, credit, flush, apply); `phase_seconds`.
-Bitwise identity tests (B vs A on the same state).
+## Signals to read first
+Existing golden/identity tests unchanged; new shape tests (width 32/64, tile order, resume
+bitwise, peak resident <= workers, held bytes <= estimate); admission table messages.
 
 ## Pre-registered failure hypothesis
-The products are not the bottleneck: attention over ~120 log-span rows (rope dots, softmax,
-weighted sums, prefix adjoints) and per-position bookkeeping dominate, so B is within
-run-to-run noise of A. Or contention with the live training runs swamps the difference.
+Some code path outside the files scoped assumes width 16/128 (rope tables, MXFP4 rotation,
+GPU kernels) and either panics or silently changes numerics at another width; or the held-bytes
+estimate undercounts at a non-candidate shape.
 
-## Tuning arms (not run in H1)
-Product row-block size (4 rows per pass), transpose column block (64), lanes of 8 vs 16
-(two ymm per row), H2 scoped threads over positions.
+## Tuning arms if it fails
+Make the offending site parametric or refuse the shape explicitly; widen the estimate to the
+measured held bytes; narrow the admissible-shape predicate.
 
-## Results (2026-11-29, binary work/bins/gpu-forward-15541e54624f.exe, commit 2e263cd)
-Config: copy of honey-t1-tile-n32-fp32-s7-2h with anchors 4096, eval at 4096 only
-(budget 10 s, retention 0), wall 600 s; run directly (`hexweave.exe train --config`) from
-this worktree, outputs in work/core-runs/h1-measure-*. Under contention: the live
-honey-t1 training (main checkout) ran throughout. Order a1, b1, a2, b2.
+## Result (written when the experiment ends, before merge or parking)
+Stage 1 built and tested (tiles19 and default: 206 lib tests each, 0 failed). Hypothesis half-confirmed: rope tables (16/128 only), the silent MXFP4 fallback and the wave admission estimate (undercounted by ~6% under records memory, measured at width 32) all assumed a shape; each is now parametric or refuses. No bench line run; no numerics change at fixture or candidate shapes.
 
-| run | batch_visits | anchors/training s | training s |
-|---|---|---|---|
-| a1 | false | 18.49 | 221.6 |
-| a2 | false | 18.60 | 220.2 |
-| b1 | true | 24.74 | 165.6 |
-| b2 | true | 24.67 | 166.0 |
+Re-admission (review item 4): `estimate_bytes` with the corrected frame term and the new scratch term, over every tile-order config in work/core-runs (ignored test `live_config_estimates`, `HEXWEAVE_LIVE_CONFIGS=<dir>`): N=32 4,095-window configs 25,631,488 bytes; deep_rows 32 46,160,640; memory_kind trace 35,312,824; N=128 (honey-t2) 92,328,448 bytes (88.05 MiB), the largest. Bound 256 MiB: none exceeds it, so no live or recent config is newly refused.
 
-tile_seconds (a1 / b1): grad_object 32.8 / 0.7, ffn_fwd 8.2 / 3.2, attn_fwd 6.4 / 4.6,
-pulse_fwd 2.8 / 0.7, attn_bwd 11.0 / 7.5, ffn_bwd 4.2 / 2.8, pulse_bwd 4.5 / 1.7,
-apply 18.6 / 17.4, flush 8.0 / 7.9, credit 5.8 / 5.6. Phase gather 101 -> 60, route 33 -> 23.
-Identity: all four runs end with the same train loss and byte-identical checkpoint tiles.
-Failure hypothesis rejected for this config: +33% anchors/s, far beyond the 0.6% run spread.
-Next costs: apply (Adam step) and shared bookkeeping (phase `shared` ~51 s) are now the largest.
-
-## Stage B/C (2026-11-29, all batched, sync_tiles false, 3 other hexweave.exe processes live)
-| arm | anchors/s | observe s | decode s | hash s |
-|---|---|---|---|---|
-| 2426a0e7d9a2 (before) | 26.39 / 25.80 | 45.1 / 46.8 | 19.9 / 20.2 | 15.0 |
-| predictor kernels | 30.08 / 29.40 | 24.6 / 25.3 | 19.9 / 20.2 | 15.0 |
-| + verify_tiles false | 32.26 / 31.31 | 24.8 / 25.3 | 9.5 / 10.0 | 5.0 |
-All runs: identical final train loss.
+Re-admission after the live counter (batched baseline merged): the estimate now allows `TILES` tile-sized sets, because single-position frozen scoring and generation hold one gradient per path frame (`connected_anchor::gather`), a model-sized allocation the dial test exposed. Same 11 tile-order configs: N=32 43,703,040; deep_rows 32 64,232,192; trace memory 53,384,376; N=128 (honey-t2) 110,400,000 bytes (105.3 MiB), the largest. None exceeds 256 MiB.

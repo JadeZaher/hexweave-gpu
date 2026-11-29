@@ -82,6 +82,7 @@ pub(super) fn run(config: &Config) -> Result<Value> {
         "memory_records": state.memory.records.len(), "predictor_fits": state.predictor.fits,
     });
     log::add_waves(&mut report, &state, &Default::default());
+    log::add_shape(&mut report, &state);
     report["memory_reach"] = state.reach.report(&Default::default(), options.memory_lag);
     if options.replay.is_some() {
         report["replay"] = state.replay.report();
@@ -161,7 +162,7 @@ fn open(
     options: Options,
     identity: &str,
 ) -> Result<(State, Store)> {
-    let geometry = Geometry::candidate();
+    let geometry = config.geometry();
     if config.resume {
         let loaded =
             connected_checkpoint::resume(&config.out, geometry, identity, options.workers)?

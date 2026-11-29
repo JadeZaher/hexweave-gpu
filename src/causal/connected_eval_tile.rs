@@ -215,7 +215,7 @@ impl Replay<'_> {
                 .collect();
             batch.push(cache, &outputs);
         }
-        Ok(frames
+        let traces: Vec<Trace> = frames
             .into_iter()
             .zip(inputs)
             .map(|(frames, output)| Trace {
@@ -224,7 +224,16 @@ impl Replay<'_> {
                 versions,
                 read: None,
             })
-            .collect())
+            .collect();
+        super::super::super::connected_tile_wave::observe_frozen(
+            (&traces, prefixes),
+            (
+                self.overlay.is_some(),
+                self.deep.as_ref().map_or(0, |cache| cache.bytes()),
+            ),
+            self.state.geometry,
+        );
+        Ok(traces)
     }
 
     /// Publishes one position's observed records, as `observe` does for a single position.

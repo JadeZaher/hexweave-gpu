@@ -107,6 +107,7 @@ mod execution_legacy;
 mod ffn;
 mod generation;
 mod geometry;
+mod live_bytes;
 mod gpu_attention;
 mod gpu_cuda;
 mod gpu_live;
@@ -154,6 +155,8 @@ mod connected_contracts;
 mod connected_curve_contracts;
 #[cfg(test)]
 mod connected_forward_contracts;
+#[cfg(test)]
+mod connected_geometry_contracts;
 #[cfg(test)]
 mod connected_golden_contracts;
 #[cfg(test)]

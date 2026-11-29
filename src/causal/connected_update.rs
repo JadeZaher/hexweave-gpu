@@ -72,6 +72,9 @@ pub(super) fn apply(
         ..UpdateMetrics::default()
     };
     let proposals = proposals(tile, latents, gradients, rate, mode, &mut metrics)?;
+    // The proposed deltas and (below) the rebuilt weight view are the step's tile-sized allocations.
+    let deltas: usize = proposals.iter().map(|p| p.delta.len()).sum();
+    let _deltas = super::live_bytes::hold(deltas * std::mem::size_of::<f32>());
     metrics.base_norm = metrics.base_norm.sqrt();
     let factor = bound_scale(gain, metrics.base_norm, max_norm);
     // AdamW decays at the realized multiplier, the gain after the norm cap (CONNECTED.md §v5).
@@ -104,6 +107,8 @@ pub(super) fn apply(
             .context("tile version overflow")?;
     }
     if tile.weights.is_some() {
+        let view: usize = tile.matrices.iter().map(|matrix| matrix.len()).sum();
+        let _view = super::live_bytes::hold(view * std::mem::size_of::<f32>());
         super::connected_precision::attach_tile(
             tile,
             latents,

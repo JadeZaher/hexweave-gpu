@@ -35,7 +35,7 @@ pub(in super::super) fn rotation_path(
 ) -> Result<Value> {
     let config: Config = serde_json::from_slice(&std::fs::read(config)?)?;
     config.validate()?;
-    rotation(&config, checkpoint, positions, Geometry::candidate())
+    rotation(&config, checkpoint, positions, config.geometry())
 }
 
 /// `rotation_path` on a parsed config and explicit geometry; refuses any state change.

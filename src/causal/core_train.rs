@@ -14,7 +14,6 @@ use super::core_redeal::CitationRedeal;
 use super::data::Dataset;
 use super::data_contracts::Split;
 use super::execution::TrainingSource;
-use super::geometry::Geometry;
 use super::resident::ResidentStore;
 use super::state::State;
 use super::telemetry::{self, Phase};
@@ -33,7 +32,7 @@ pub(super) fn run(path: &Path) -> Result<Value> {
     }
     std::fs::create_dir_all(&config.out)?;
     tuning::install(config.knobs());
-    let geometry = Geometry::candidate();
+    let geometry = config.geometry();
     match &config.data {
         Data::Science {
             root,

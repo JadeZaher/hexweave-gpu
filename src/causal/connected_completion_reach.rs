@@ -19,7 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(7200);
 pub(in super::super) fn reach_path(config: &Path, checkpoint: &str, spans: usize) -> Result<Value> {
     let config: Config = serde_json::from_slice(&std::fs::read(config)?)?;
     config.validate()?;
-    reach(&config, checkpoint, spans, Geometry::candidate())
+    reach(&config, checkpoint, spans, config.geometry())
 }
 
 /// `reach_path` on a parsed config and explicit geometry.

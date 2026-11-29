@@ -16,15 +16,18 @@ pub(super) const P: usize = 10;
 
 pub(super) struct TileGradients {
     pub values: [Vec<f32>; MATRIX_COUNT],
+    /// Bytes counted live at creation, released on drop even if a caller empties `values`.
+    counted: usize,
 }
 
 impl TileGradients {
     pub fn zeros(geometry: Geometry, id: usize) -> Result<Self> {
         geometry.validate()?;
         let shapes = geometry.shapes(id)?;
-        Ok(Self {
-            values: std::array::from_fn(|i| vec![0.0; shapes[i].0 * shapes[i].1]),
-        })
+        let values = std::array::from_fn(|i| vec![0.0; shapes[i].0 * shapes[i].1]);
+        let counted = values.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<f32>();
+        super::live_bytes::grow(counted);
+        Ok(Self { values, counted })
     }
 
     pub fn validate(&self, geometry: Geometry, id: usize) -> Result<()> {
@@ -32,6 +35,12 @@ impl TileGradients {
             norm::vector(values, r * c)?;
         }
         Ok(())
+    }
+}
+
+impl Drop for TileGradients {
+    fn drop(&mut self) {
+        super::live_bytes::shrink(self.counted);
     }
 }
 
