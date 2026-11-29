@@ -1352,3 +1352,14 @@ article preamble against after a story preamble); per-register bits per byte.
 Failure hypothesis for I1: language on stories improves but only because the task is easier;
 check by scoring I0 and I1 on the same story pairs and story prompt with the same story preamble.
 I1 needs no code and is queued second. I2-I4 need a corpus tool and a window option.
+
+### 19.1 Speed work stays inside the memory bound (owner decision 2026-11-29)
+The bounded-memory rule is a hard requirement, not a cost to be traded. The suggestion to run
+experiments with all tiles resident is withdrawn and will not be measured. Measured breakdown of a
+170 s tile-order run with batching (two to three other trainings live): tile store 59 s (decode,
+sha256, encode; 142 MB read and 72 MB written per wave), record observation 45 s, tile forward
+and backward 29 s, file syncing 17-20 s, tile update 17 s, GPU flush 7 s. Gains so far, all
+bitwise identical: 18.5 -> 24 anchors per second (batched visits) -> 26 (no fsync of working
+files). Next, all under the same rule: a cheaper working-file format (fast checksum, bulk
+encode and decode, untouched regions not rewritten; checkpoints unchanged and still sha256),
+cheaper record observation, and the baseline merged into the speed branch.

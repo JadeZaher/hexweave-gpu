@@ -20,7 +20,9 @@ fixed memory bound. Publication is secondary.
 5. MXFP4: 4-bit weights are part of the design; every result has an FP32 twin until
    parity is shown on more than one seed.
 6. Memory bound: four CPU threads, 1 GiB device reserve, 12 GiB owned-tree RSS
-   ceiling (`AGENTS.md`).
+   ceiling (`AGENTS.md`). The bound is part of the goal: performance gains are made inside it
+   (bounded tile residency, one tile's weights on the device, bounded held activations);
+   relaxing it to go faster is out of scope (owner, 2026-11-29).
 
 ## Milestones (best held-out bits per byte, same corpus)
 | Milestone | Target | State |

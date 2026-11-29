@@ -20,6 +20,11 @@ through the hex geometry into local-first training. Better language is the targe
 alone is not.
 
 ## How the owner wants this run
+- **The memory bound is a goal, not a trade-off (owner, 2026-11-29).** Every performance gain is
+  made inside it: at most `resident_tiles == workers` tiles decoded at once, one tile's weights on
+  the device, the held-activation bound. Never propose, measure or build a relaxation of it;
+  doing so is misaligned with the project's objective. Speed ideas that need more are listed as
+  "outside the bound" and dropped.
 - **Autonomous loop.** Propose -> independent critique -> build -> independent code review ->
   one test sweep -> arms to the bench line -> record -> next. No check-ins between items.
 - **Go to the owner for:** changes to goal, memory rule, data, installs, pushes, dropping an idea.
@@ -90,7 +95,10 @@ Stop a run gracefully: create `work/core-runs/<run>/STOP`. A queue arm may be
 1. Read this file, then `docs/HONEY-GROUPS.md` sections 16.5, 17, 18, and the track plan.
 2. `git worktree list`; `tasklist | grep -i hexweave`; `tail work/pilot-queue/queue.log`;
    `python -B scripts/honey_exp.py board --since 2026112`.
-3. Background agents do not survive a session. For each open worktree read its `EXPERIMENT.md`,
+3. Before putting an author in a worktree, check it is idle: `git -C <worktree> status --short`
+   and file modification times. A stale "nothing new" notification does not mean an agent
+   ignored a follow-up message; two authors in one worktree overwrite each other.
+   Background agents do not survive a session. For each open worktree read its `EXPERIMENT.md`,
    `git -C <worktree> log --oneline -5` and `git -C <worktree> status --short`, then brief a new
    author from the spec section named in the track plan. Uncommitted work in a worktree is the
    previous author's in-flight edit: review before building on it.
