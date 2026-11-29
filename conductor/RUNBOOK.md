@@ -25,6 +25,8 @@ alone is not.
   the device, the held-activation bound. Never propose, measure or build a relaxation of it;
   doing so is misaligned with the project's objective. Speed ideas that need more are listed as
   "outside the bound" and dropped.
+- **The dial is what is fixed, not the model.** Tile shape and tile count may change, provided a
+  memory dial always exists and holds for any shape and count (spec section 21).
 - **Autonomous loop.** Propose -> independent critique -> build -> independent code review ->
   one test sweep -> arms to the bench line -> record -> next. No check-ins between items.
 - **Go to the owner for:** changes to goal, memory rule, data, installs, pushes, dropping an idea.

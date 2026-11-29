@@ -1363,3 +1363,43 @@ bitwise identical: 18.5 -> 24 anchors per second (batched visits) -> 26 (no fsyn
 files). Next, all under the same rule: a cheaper working-file format (fast checksum, bulk
 encode and decode, untouched regions not rewritten; checkpoints unchanged and still sha256),
 cheaper record observation, and the baseline merged into the speed branch.
+
+## 21. The dial principle: shape and tile count may change, the dial may not disappear (owner, 2026-11-29)
+Owner's statement: "the shape and tile number should be able to change so long as we can always
+have a dial."
+
+**Reading.** The memory rule is not "four tiles of width 128". It is: memory in use is set by a
+dial and never by the size of the model. A model may get wider tiles, more tiles or a different
+mesh, and it must still train, evaluate and generate at the dial's lowest setting.
+
+**The dials that exist today**
+| Dial | Where | What it bounds | Holds for any shape or count? |
+|---|---|---|---|
+| `resident_tiles` | `connected_config.rs` (`resident`) | tiles decoded in host memory | yes in principle; under tile order it is pinned to `workers` |
+| held activations | `connected_tile_wave_admit.rs` (estimate, 256 MiB bound) | windows and frames kept for a wave | scales with N, window and path length, and with width |
+| device slots | `gpu_queue.rs:19` (4-slot cache) | tile weights on the GPU | fixed at 4, not a setting |
+| `write_behind_tiles` | config | encoded tiles pending write | refused under tile order |
+| `memory_capacity`, trace count and width | config, section 14 | memory per tile | traces scale with width squared |
+
+**What is not a dial today (the gap)**
+- Tile count is compile-time (`TILES` from `RADIUS`, cargo feature `tiles19`; arrays `[T; TILES]`
+  throughout). Shape is the constant `Geometry::candidate()` (128 / 384 / 4), referenced in 21
+  files, and the GPU path engages only for exactly that shape.
+- So a different shape or count is a different binary, and nothing tests that the dials still
+  hold for it.
+
+**Requirement for every future change**
+1. Any shape and tile count the code admits must run at the lowest dial setting; admission
+   computes the bounds from the actual shape and count, never from the candidate constants.
+2. Each dial is a run setting with a logged peak beside it (`peak_resident`,
+   `wave_activation_bytes`, device bytes), so a run proves it stayed inside.
+3. A test for each admitted shape and count: peak resident tiles and held bytes within the dial
+   during training, evaluation and generation.
+4. No feature may need the whole model in memory at once; per-tile state (traces, deep-row
+   gates, caches) is stored and paged with its tile.
+
+**Slice 7, restated.** "wide256" becomes "shape and tile count as run settings": geometry read
+from the run configuration (width, FFN, heads, mesh radius), the GPU path keyed on the run's
+shape, the device cache size a setting with one slot as its minimum, and the dial tests above.
+Scoping first (what the compile-time tile count touches), then design, critique, build in a
+worktree `geometry-dial`.

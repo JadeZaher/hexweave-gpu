@@ -23,6 +23,9 @@ fixed memory bound. Publication is secondary.
    ceiling (`AGENTS.md`). The bound is part of the goal: performance gains are made inside it
    (bounded tile residency, one tile's weights on the device, bounded held activations);
    relaxing it to go faster is out of scope (owner, 2026-11-29).
+   What is fixed is the dial, not the model: tile shape (width, FFN, heads) and tile count may
+   change freely as long as a memory dial always exists and is honoured, so that memory in use
+   is set by the dial and never by the size of the model (owner, 2026-11-29).
 
 ## Milestones (best held-out bits per byte, same corpus)
 | Milestone | Target | State |
