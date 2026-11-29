@@ -255,10 +255,11 @@ pub fn score_pairs(
     config: &std::path::Path,
     checkpoint: &str,
     input: &std::path::Path,
+    preamble: Option<&std::path::Path>,
 ) -> anyhow::Result<serde_json::Value> {
     std::thread::scope(|scope| {
         scope
-            .spawn(|| connected_completion::score_path(config, checkpoint, input))
+            .spawn(|| connected_completion::score_path(config, checkpoint, input, preamble))
             .join()
             .map_err(|_| anyhow::anyhow!("score probe thread panicked"))?
     })

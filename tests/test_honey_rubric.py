@@ -5,11 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts import honey_judge, honey_pairs_check, honey_rubric
+from scripts import honey_judge, honey_pairs_check, honey_preamble, honey_rubric
 
 
 def pair(name, family, context="x" * 40, good=" the cat sat", bad=" sat the cat"):
-    return {"id": name, "family": family, "context": context, "good": good, "bad": bad}
+    return {"id": name, "family": family, "register": "story", "context": context, "good": good, "bad": bad}
 
 
 class PlacedReasoningTest(unittest.TestCase):
@@ -30,6 +30,36 @@ class PlacedReasoningTest(unittest.TestCase):
         counts = honey_rubric.tally(rows)
         self.assertEqual(counts["overall"], {"n": 3, "correct": 2})
         self.assertEqual(counts["families"]["one"], {"n": 2, "correct": 1})
+
+
+class PreambleTest(unittest.TestCase):
+    def test_preambles_are_whole_documents_of_one_register_ending_in_the_separator(self):
+        """Cut end pieces, oversized and mixed-register documents are left out; each side reaches the minimum."""
+        story = b"Once upon a time there was a cat. " * 3
+        wiki = b" = Title = \n The city is on the river . "
+        corpus = (b"cut-start" + b"\x03" + (story + b"\x03" + wiki + b"\x03") * 12
+                  + b"x" * 500 + b"\x03" + b"cut-end")
+        built = honey_preamble.build(corpus, minimum=300, largest=400)
+        self.assertEqual(set(built), {"story", "wiki"})
+        self.assertTrue(built["story"].startswith(story + b"\x03"))
+        self.assertTrue(built["wiki"].startswith(wiki + b"\x03"))
+        for register, text in built.items():
+            self.assertGreaterEqual(len(text), 300)
+            self.assertTrue(text.endswith(b"\x03"))
+            pieces = text.split(b"\x03")[:-1]
+            self.assertTrue(all(honey_preamble.classify(piece) == register for piece in pieces), register)
+            self.assertNotIn(b"cut-", text)
+            self.assertNotIn(b"x" * 500, text)
+        with self.assertRaises(ValueError):
+            honey_preamble.build(b"a\x03" + story + b"\x03b", minimum=300)
+
+    def test_cross_register_tally_sums_reports_across_registers(self):
+        """Merged accuracy counts every item of both registers once."""
+        reports = [{"families": {"a": {"n": 3, "correct": 2}}},
+                   {"families": {"a": {"n": 2, "correct": 1}, "b": {"n": 1, "correct": 1}}}]
+        merged = honey_rubric.merge_tallies(reports)
+        self.assertEqual(merged["overall"], {"n": 6, "correct": 4})
+        self.assertEqual(merged["families"]["a"], {"n": 5, "correct": 3})
 
 
 class JudgeRoundTripTest(unittest.TestCase):

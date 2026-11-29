@@ -2,7 +2,7 @@
 
 Usage (from the repository root):
   python -B scripts/honey_pairs_check.py [pairs.jsonl] [--ratio-limit 5] [--verbose]
-Rules: 240 items, 40 in each of six families, unique ids, context 40-160 bytes, good and bad within
+Rules: 240 items, a story or wiki register on each, 40 in each of six families, unique ids, context 40-160 bytes, good and bad within
 2 bytes of each other, every continuation word in the training vocabulary, word_order pairs
 reorder the same words, and the words that differ between good and bad have mean training
 frequencies within `--ratio-limit` of each other. Reads only the public training text.
@@ -11,7 +11,8 @@ import argparse, collections, json, math, pathlib, re, sys
 
 FAMILIES = ("word_order", "agreement", "reference", "cause_effect", "contrast", "completion")
 PER_FAMILY = 40
-FIELDS = {"id", "family", "context", "good", "bad"}
+FIELDS = {"id", "family", "register", "context", "good", "bad"}
+REGISTERS = ("story", "wiki")
 CONTEXT_BYTES = (40, 160)
 LENGTH_SLACK = 2
 
@@ -57,6 +58,8 @@ def check(items, vocabulary, counts, ratio_limit=5.0, per_family=PER_FAMILY, fam
         if set(item) != FIELDS:
             problems.append(f"{name}: fields must be exactly {sorted(FIELDS)}")
             continue
+        if item["register"] not in REGISTERS:
+            problems.append(f"{name}: register must be one of {REGISTERS}")
         context, good, bad = (item[field].encode() for field in ("context", "good", "bad"))
         if not CONTEXT_BYTES[0] <= len(context) <= CONTEXT_BYTES[1]:
             problems.append(f"{name}: context is {len(context)} bytes, not {CONTEXT_BYTES[0]}-{CONTEXT_BYTES[1]}")

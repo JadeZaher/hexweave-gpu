@@ -93,7 +93,9 @@ fn complete_geometry_options(
             && prompt
                 .len()
                 .checked_add(1)
-                .is_some_and(|len| len <= geometry.context)
+                .is_some_and(|len| {
+                    len <= geometry.context.max(super::connected_landmark::MAX_LANDMARK_BYTES)
+                })
             && (1..=1023).contains(&limit),
         "invalid connected completion prompt or byte limit"
     );

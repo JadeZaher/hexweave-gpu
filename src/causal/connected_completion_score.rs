@@ -19,10 +19,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Item {
     id: String,
     family: String,
+    /// Story or encyclopedia style; read by the rubric, not by scoring.
+    #[serde(default)]
+    #[allow(dead_code)]
+    register: String,
     context: String,
     good: String,
     bad: String,
@@ -38,8 +41,14 @@ pub(super) struct Loaded {
     pub heldout: Vec<u8>,
 }
 
-/// The score probe on the checkpoint named in a run config and the JSONL pairs in `input`.
-pub(in super::super) fn score_path(config: &Path, checkpoint: &str, input: &Path) -> Result<Value> {
+/// The score probe on the checkpoint named in a run config and the JSONL pairs in `input`;
+/// `preamble` replaces the fixed padding passage (CONNECTED.md §Score probe).
+pub(in super::super) fn score_path(
+    config: &Path,
+    checkpoint: &str,
+    input: &Path,
+    preamble: Option<&Path>,
+) -> Result<Value> {
     let config: Config = serde_json::from_slice(&std::fs::read(config)?)?;
     config.validate()?;
     let text = std::fs::read_to_string(input).context("cannot read the pairs file")?;
@@ -49,7 +58,8 @@ pub(in super::super) fn score_path(config: &Path, checkpoint: &str, input: &Path
         .map(serde_json::from_str)
         .collect::<Result<Vec<Item>, _>>()
         .context("invalid pairs line")?;
-    score(&config, checkpoint, &items, Geometry::candidate())
+    let preamble = preamble.map(std::fs::read).transpose()?;
+    score(&config, checkpoint, &items, Geometry::candidate(), preamble.as_deref())
 }
 
 /// Scores every item's two continuations from the same context; refuses any state change.
@@ -58,6 +68,7 @@ pub(super) fn score(
     checkpoint: &str,
     items: &[Item],
     geometry: Geometry,
+    preamble: Option<&[u8]>,
 ) -> Result<Value> {
     ensure!(!items.is_empty(), "score probe needs at least one item");
     let mut scratch = io::Scratch::new()?;
@@ -65,7 +76,7 @@ pub(super) fn score(
     let before = fingerprint(&loaded.state, &mut loaded.store)?;
     let mut rows = Vec::with_capacity(items.len());
     for item in items {
-        rows.push(score_item(&mut loaded, item)?);
+        rows.push(score_item(&mut loaded, item, preamble)?);
     }
     ensure!(
         before == fingerprint(&loaded.state, &mut loaded.store)?
@@ -127,7 +138,7 @@ pub(super) fn open(
 }
 
 /// Both continuations of one item, each scored from its own fresh replay of the same context.
-fn score_item(loaded: &mut Loaded, item: &Item) -> Result<Value> {
+fn score_item(loaded: &mut Loaded, item: &Item, preamble: Option<&[u8]>) -> Result<Value> {
     ensure!(
         !item.context.is_empty() && !item.good.is_empty() && !item.bad.is_empty(),
         "score item {} has an empty part",
@@ -138,8 +149,7 @@ fn score_item(loaded: &mut Loaded, item: &Item) -> Result<Value> {
         "score item {} context fills the window",
         item.id
     );
-    // The same window `complete` builds: held-out text filling it, then the context as prompt.
-    let opening = story_opening(&loaded.heldout, loaded.window, 0, 1, item.context.as_bytes())?;
+    let opening = opening(&loaded.heldout, loaded.window, preamble, item.context.as_bytes())?;
     let (state, window) = (&loaded.state, loaded.window);
     let mut bits = [0.0; 2];
     for (slot, text) in [&item.good, &item.bad].into_iter().enumerate() {
@@ -150,6 +160,22 @@ fn score_item(loaded: &mut Loaded, item: &Item) -> Result<Value> {
         "bits_good": bits[0], "bits_bad": bits[1],
         "bytes_good": item.good.len(), "bytes_bad": item.bad.len(),
         "correct": bits[0] < bits[1]}))
+}
+
+/// The window before the continuation: as `complete` builds it (fixed held-out passage, then the
+/// context as prompt), or with a `preamble` the newest `window` bytes of preamble + context and
+/// no fixed passage at all.
+pub(super) fn opening(
+    heldout: &[u8],
+    window: usize,
+    preamble: Option<&[u8]>,
+    context: &[u8],
+) -> Result<Vec<u8>> {
+    let Some(preamble) = preamble else {
+        return story_opening(heldout, window, 0, 1, context);
+    };
+    let text = [preamble, context].concat();
+    Ok(text[text.len().saturating_sub(window)..].to_vec())
 }
 
 /// Nats of each `continuation` byte forced after `opening`, observing as generation and

@@ -6,6 +6,9 @@ Usage (from the repository root):
   python -B scripts/honey_rubric.py table                     every scored run, one row each
   python -B scripts/honey_rubric.py judge-export <out.jsonl> <run> [<run> ...]
   python -B scripts/honey_rubric.py judge-import <ratings.jsonl> <key.json>
+Sampling and scoring put a preamble of real documents of the prompt's register before the prompt
+(--padding in-register, the default); --padding fixed-passage keeps the binary's fixed encyclopedia
+passage, and rows say which was used. --cross-register also runs each register after the other's preamble.
 Reads only the public training text. See docs/HONEY-GROUPS.md section 18 and docs/rubric-judge.md.
 Runs, corpora and binaries are found in the main checkout when this is a worktree (HEXWEAVE_DATA_ROOT
 overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides).
@@ -13,7 +16,7 @@ overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides).
 import argparse, collections, hashlib, json, math, os, pathlib, random, re, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import honey_judge  # noqa: E402
+import honey_judge, honey_preamble  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -233,14 +236,87 @@ def score_binary(option):
     return built[-1] if built else DATA / "work/target/release/hexweave.exe"
 
 
-def sentence_scores(run, checkpoint, binary, floor_tally):
-    """Runs `hexweave score` on the pair set (cwd the data root so config paths resolve) and places it."""
-    done = subprocess.run(
-        [str(binary), "score", "--config", f"work/core-runs/{run}.json", "--checkpoint", checkpoint,
-         "--input", str(PAIRS)], cwd=DATA, capture_output=True, text=True, encoding="utf-8", errors="replace")
+def run_score(run, checkpoint, binary, items, preamble=None):
+    """One `hexweave score` call on `items` (cwd the data root so config paths resolve); its report."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    pairs = OUT / f"pairs-{os.getpid()}.jsonl"
+    pairs.write_text("".join(json.dumps(item) + "\n" for item in items), encoding="utf-8")
+    command = [str(binary), "score", "--config", f"work/core-runs/{run}.json", "--checkpoint", checkpoint,
+               "--input", str(pairs)] + (["--preamble-file", str(preamble)] if preamble else [])
+    try:
+        done = subprocess.run(command, cwd=DATA, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    finally:
+        pairs.unlink(missing_ok=True)
     if done.returncode != 0:
         raise SystemExit(f"score failed: {done.stderr[-400:]}")
-    return {**sentence_row(json.loads(done.stdout), floor_tally), "binary": binary.name}
+    return json.loads(done.stdout)
+
+
+def merge_tallies(reports):
+    """Sums the per-family and overall {n, correct} of several `score` reports."""
+    rows = [{"family": name, "correct": index < counts["correct"]}
+            for report in reports for name, counts in report["families"].items() for index in range(counts["n"])]
+    return tally(rows)
+
+
+def sentence_scores(run, checkpoint, binary, floor_tally, padding, preambles=None, cross=False):
+    """Runs `hexweave score` on the pair set and places it; in-register uses each register's own
+    preamble, and `cross` repeats it with the other register's preamble."""
+    items = load_pairs()
+    if padding == "fixed-passage":
+        return {**sentence_row(run_score(run, checkpoint, binary, items), floor_tally), "binary": binary.name}
+    by_register = {register: [item for item in items if item["register"] == register]
+                   for register in honey_preamble.REGISTERS}
+    inside = {register: run_score(run, checkpoint, binary, by_register[register], preambles[register]["path"])
+              for register in by_register}
+    row = {**sentence_row(merge_tallies(inside.values()), floor_tally), "binary": binary.name}
+    if cross:
+        across = {register: run_score(run, checkpoint, binary, by_register[register],
+                                      preambles[honey_preamble.opposite(register)]["path"])
+                  for register in by_register}
+        crossed = merge_tallies(across.values())
+        row["cross"] = {"overall": {**crossed["overall"], "accuracy": accuracy(crossed["overall"])},
+                        "accuracy_difference": row["overall"]["accuracy"] - accuracy(crossed["overall"]),
+                        "by_register": {register: {"in": accuracy(tally_of(inside[register])),
+                                                   "cross": accuracy(tally_of(across[register]))}
+                                        for register in by_register}}
+    return row
+
+
+def tally_of(report):
+    """The overall {n, correct} of a `score` report."""
+    return report["overall"]
+
+
+def supports_prompt_file(binary):
+    """Whether `binary complete` accepts --prompt-file (a pinned binary may predate it)."""
+    done = subprocess.run([str(binary), "help"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return "--prompt-file" in done.stdout
+
+
+def sample_text(binary, run, checkpoint, prompt, seed, prompt_file=None):
+    """One nucleus sample (top-p 0.9, temperature 0.8) of 200 bytes after `prompt` or a prompt file."""
+    source = ["--prompt-file", str(prompt_file)] if prompt_file else ["--prompt", prompt]
+    done = subprocess.run(
+        [str(binary), "complete", "--config", f"work/core-runs/{run}.json", "--checkpoint", checkpoint,
+         *source, "--max-new-bytes", str(SAMPLE_BYTES), "--top-p", "0.9", "--temperature", "0.8",
+         "--seed", str(seed)], cwd=DATA, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if done.returncode != 0:
+        raise SystemExit(f"complete failed: {done.stderr[-400:]}")
+    reply = json.loads(done.stdout)
+    return reply.get("completion") or reply.get("text") or reply.get("generated") or ""
+
+
+def prompt_file(register, preamble):
+    """Preamble bytes of `preamble` followed by the register's prompt text, written for --prompt-file."""
+    path = OUT / f"prompt-{register}-{preamble['sha256']}.bin"
+    path.write_bytes(preamble["bytes"] + PROMPTS[register].encode())
+    return path
+
+
+def row_path(run, checkpoint, padding):
+    """Rubric row file; in-register rows carry a -reg suffix so they never overwrite fixed-passage rows."""
+    return OUT / f"{run}-{checkpoint}{'' if padding == 'fixed-passage' else '-reg'}.json"
 
 
 def language(raw, bounds):
@@ -257,7 +333,7 @@ def log_facts(run, anchors):
     """Held-out bits per byte at `anchors`, training seconds to reach it, and speed, from the run log."""
     facts: dict = {"bits_per_byte": None, "full_eval": None, "training_seconds": None,
                    "anchors_per_second": None}
-    for line in (ROOT / "work/core-runs" / run / "log.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in (DATA / "work/core-runs" / run / "log.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             entry = json.loads(line)
         except ValueError:
@@ -274,35 +350,39 @@ def log_facts(run, anchors):
     return facts
 
 
-def score(run, checkpoint, binary=None):
-    """Samples the run's checkpoint with its own pinned binary and writes the rubric row."""
+def score(run, checkpoint, binary=None, padding="in-register", cross=False):
+    """Samples the checkpoint (the run's pinned binary when it accepts --prompt-file) and writes the row."""
     fitted = fit()
     bounds = reference(fitted)
-    directory = ROOT / "work/core-runs" / run
+    pinned = DATA / "work/core-runs" / run / "bin/hexweave.exe"
+    tool = score_binary(binary)
+    in_register = padding == "in-register"
+    preambles = honey_preamble.load(TRAIN, CEILING_FROM, OUT) if in_register else None
+    sampler = pinned if not in_register or supports_prompt_file(pinned) else tool
     anchors = int(checkpoint[1:])
     samples, started = [], time.time()
     for register, prompt in PROMPTS.items():
-        for seed in SEEDS:
-            done = subprocess.run(
-                [str(directory / "bin/hexweave.exe"), "complete", "--config", f"work/core-runs/{run}.json",
-                 "--checkpoint", checkpoint, "--prompt", prompt, "--max-new-bytes", str(SAMPLE_BYTES),
-                 "--top-p", "0.9", "--temperature", "0.8", "--seed", str(seed)],
-                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            if done.returncode != 0:
-                raise SystemExit(f"complete failed: {done.stderr[-400:]}")
-            reply = json.loads(done.stdout)
-            samples.append((register, reply.get("completion") or reply.get("text") or reply.get("generated") or ""))
+        file = prompt_file(register, preambles[register]) if in_register else None
+        samples += [(register, sample_text(sampler, run, checkpoint, prompt, seed, file)) for seed in SEEDS]
     raw = measure(samples, fitted)
-    sentence = sentence_scores(run, checkpoint, score_binary(binary), bounds["sentence_floor"])
-    row = {"run": run, "checkpoint": checkpoint, "anchors": anchors, "raw": raw,
+    sentence = sentence_scores(run, checkpoint, tool, bounds["sentence_floor"], padding, preambles, cross)
+    row = {"run": run, "checkpoint": checkpoint, "anchors": anchors, "padding": padding, "raw": raw,
            "placed": language(raw, bounds), **log_facts(run, anchors),
-           "sampling_seconds": round(time.time() - started),
+           "sampling_seconds": round(time.time() - started), "sampling_binary": sampler.name,
            "examples": {register: text for register, text in samples[::len(SEEDS)]},
            "samples": [{"register": register, "seed": SEEDS[index % len(SEEDS)], "text": text}
                        for index, (register, text) in enumerate(samples)],
            "sentence": sentence}
+    if in_register:
+        row["preamble_sha256"] = {register: preambles[register]["sha256"] for register in preambles}
+    if cross:
+        # A story prompt after an encyclopedia preamble: how much of the preceding document leaks in.
+        file = prompt_file("story", preambles["wiki"])
+        crossed = [("story", sample_text(sampler, run, checkpoint, PROMPTS["story"], seed, file)) for seed in SEEDS]
+        row["register_cross"] = {"in": raw["register"], "cross": measure(crossed, fitted)["register"],
+                                 "samples": [text for _, text in crossed]}
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / f"{run}-{checkpoint}.json").write_text(json.dumps(row, indent=1), encoding="utf-8")
+    row_path(run, checkpoint, padding).write_text(json.dumps(row, indent=1), encoding="utf-8")
     return row
 
 
@@ -311,7 +391,7 @@ def table():
     rows = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(OUT.glob("*-a0*.json"))]
     width = max((len(row["run"]) for row in rows), default=10)
     print(f"{'run':<{width}}  anchors  bits/byte  language  real  long  pairs  norep  regis  reason  sent-acc"
-          "  train-min  anc/s")
+          "  train-min  anc/s  pad")
     for row in rows:
         placed, bits = row["placed"], row.get("bits_per_byte")
         overall = (row.get("sentence") or {}).get("overall")
@@ -322,19 +402,21 @@ def table():
               f"{(f'{bits:.3f}' if bits else '-'):>9}  {placed['language']:>8.1f}  "
               f"{placed['real_words']:>4.0f}  {placed['long_real_words']:>4.0f}  {placed['word_pairs']:>5.0f}  "
               f"{placed['no_repeats']:>5.0f}  {placed['register']:>5.0f}  {reason}  {sentence}  {minutes:>9.0f}  "
-              f"{row.get('anchors_per_second') or 0:>5.1f}")
+              f"{row.get('anchors_per_second') or 0:>5.1f}  "
+              f"{'reg' if row.get('padding') == 'in-register' else 'fixed'}")
     print("language and its parts: 0 = byte-bigram samples, 100 = real training text")
     print("reason: 0 = byte-bigram accuracy on the minimal pairs (chance if lower), 100 = all correct; "
-          "sent-acc: raw % correct")
+          "sent-acc: raw % correct; pad: reg = in-register preambles, fixed = fixed passage "
+          "(never compare across)")
 
 
-def judge_export(path, runs, checkpoint):
+def judge_export(path, runs, checkpoint, padding="in-register"):
     """Blind, shuffled judge file of the runs' stored samples plus the floor and ceiling samples."""
     bounds = reference(fit())
     groups = {}
     for run in runs:
-        row = json.loads((OUT / f"{run}-{checkpoint}.json").read_text(encoding="utf-8"))
-        groups[f"{run}@{checkpoint}"] = [
+        row = json.loads(row_path(run, checkpoint, padding).read_text(encoding="utf-8"))
+        groups[f"{run}@{checkpoint}:{padding}"] = [
             {"register": sample["register"], "prompt": PROMPTS[sample["register"]], "text": sample["text"]}
             for sample in row["samples"]]
     groups["floor"] = [{"register": register, "prompt": PROMPTS[register], "text": text}
@@ -349,8 +431,9 @@ def judge_import(ratings, key):
     means = honey_judge.import_ratings(pathlib.Path(ratings), pathlib.Path(key))
     for source, value in means.items():
         if "@" in source:
-            run, checkpoint = source.split("@")
-            path = OUT / f"{run}-{checkpoint}.json"
+            run, rest = source.split("@")
+            checkpoint, padding = rest.split(":")
+            path = row_path(run, checkpoint, padding)
             row = json.loads(path.read_text(encoding="utf-8"))
             row["judged"] = value
             path.write_text(json.dumps(row, indent=1), encoding="utf-8")
@@ -365,12 +448,16 @@ def main():
     scoring = commands.add_parser("score")
     scoring.add_argument("run")
     scoring.add_argument("--checkpoint", default=f"a{BENCH_ANCHORS:012d}")
+    scoring.add_argument("--padding", choices=("in-register", "fixed-passage"), default="in-register")
+    scoring.add_argument("--cross-register", action="store_true",
+                         help="also run each register after the other's preamble (in-register only)")
     scoring.add_argument("--score-binary", help="binary with `score` (default: newest work/bins/sentence-score-*.exe)")
     commands.add_parser("table")
     exporting = commands.add_parser("judge-export")
     exporting.add_argument("out")
     exporting.add_argument("runs", nargs="+")
     exporting.add_argument("--checkpoint", default=f"a{BENCH_ANCHORS:012d}")
+    exporting.add_argument("--padding", choices=("in-register", "fixed-passage"), default="in-register")
     importing = commands.add_parser("judge-import")
     importing.add_argument("ratings")
     importing.add_argument("key")
@@ -378,11 +465,13 @@ def main():
     if arguments.command == "reference":
         print(json.dumps(reference(fit()), indent=1))
     elif arguments.command == "score":
-        row = score(arguments.run, arguments.checkpoint, arguments.score_binary)
-        print(json.dumps({key: row[key] for key in ("run", "anchors", "bits_per_byte", "placed", "sentence")},
+        row = score(arguments.run, arguments.checkpoint, arguments.score_binary, arguments.padding,
+                    arguments.cross_register and arguments.padding == "in-register")
+        print(json.dumps({key: row[key] for key in ("run", "anchors", "padding", "bits_per_byte", "placed", "sentence", "register_cross")
+                          if key in row},
                          indent=1))
     elif arguments.command == "judge-export":
-        print(json.dumps(judge_export(arguments.out, arguments.runs, arguments.checkpoint), indent=1))
+        print(json.dumps(judge_export(arguments.out, arguments.runs, arguments.checkpoint, arguments.padding), indent=1))
     elif arguments.command == "judge-import":
         print(json.dumps(judge_import(arguments.ratings, arguments.key), indent=1))
     else:
