@@ -1614,3 +1614,30 @@ rates are no better. Most of I1's advantage at the bench line therefore comes fr
 times as much story text for the same anchors, and a smaller part from not sharing the model with
 article text. Both point the same way for the candidate search: anchors spent on one register
 buy language faster. Five samples per cell; treat single measures as within noise.
+
+### 22.2 W0 result: tiles are close to interchangeable in weight space (2026-11-29)
+`exp/weight-mix` at `3912aba`, `probe-rotation --mixes`, 512 report positions, mixed-corpus
+checkpoints (sweep at 106,496; T1 at 114,688, its 98,304 checkpoint having been pruned).
+Mean readout loss in nats, change against the unreplaced path:
+| Replacement | Sweep (1.9577) | T1 (1.8358) |
+|---|---|---|
+| skip one tile | +0.009 | +0.006 |
+| pair replaced by ONE pass through the mean of the two tiles | +0.024 | +0.019 |
+| pair replaced by two passes through the mean | +0.020 | +0.013 |
+| both steps keep their place, each using the mean tile | +0.020 | +0.013 |
+| both steps use tile A / tile B | +0.019 / +0.016 | +0.015 / +0.015 |
+| far pair (9 steps apart), both use their mean | +0.018 | +0.009 |
+- Using the average of two tiles costs the same as using either tile twice, about 0.02 nats, and
+  a pair nine steps apart averages as well as neighbours. Tiles are linearly connected in weight
+  space and nearly interchangeable.
+- The first path steps are the least interchangeable (T1 steps 1-3: +0.035 to +0.079; sweep
+  steps 1, 13, 17: +0.036 to +0.040); the late steps on T1 improve slightly when averaged
+  (steps 14-16: -0.005 to -0.012).
+- Reading for the capacity setting: at this stage tiles carry heavily shared function, so
+  per-tile precision can probably be lowered a long way, and late tiles first. Reading for the
+  thesis: the fixed sweep has not made tiles different from one another; each is one more step
+  of the same refinement. That is the condition the routing arms (distinct work per tile) and
+  deep rows (information no other tile supplies) are meant to change, and this probe is how to
+  see whether they do. Rerun it on stories-only checkpoints of the sweep reference and of each
+  routing and depth arm.
+- Not shown: anything about training with mixed weights. Checkpoints are from the mixed corpus.
