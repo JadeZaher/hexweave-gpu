@@ -1552,3 +1552,33 @@ per-tile form). Procedure then: rank tiles by cost of quantizing; quantize greed
 cheapest; stop at the score tolerance; report bits per weight overall and per tile.
 Bounded memory is unaffected: a tile's precision changes its size on disk and when loaded, and
 the residency dial still counts tiles.
+
+### 20.4 Result: seed band and the stories-only arm at the bench line (2026-11-29)
+Rubric rows at 98,304 anchors (old fixed padding; word-level measures only):
+| Run | Bits per byte | Language | Real | Long real | Pairs | No repeats | Register |
+|---|---|---|---|---|---|---|---|
+| s1 sweep, mixed corpus | 3.515 | 29.0 | 32 | 26 | 27 | 55 | 6 |
+| T1 tile order, mixed, seed 7 | 3.572 | 18.8 | 29 | 20 | 23 | 22 | 0 |
+| T1n tile order, mixed, seed 8 | 3.593 | 20.6 | 18 | 14 | 19 | 53 | 0 |
+| I1 tile order, stories only | 2.516 (story text) | 71.8 | 62 | 48 | 49 | 100 | 100 |
+- **Seed band.** Bits per byte: 0.043 / 0.001 / 0.021 at 32k / 65k / 98k. Language score: 18.8
+  against 20.6 overall, but single measures move by 10 to 30 points between seeds (real words 29
+  against 18; repeats 22 against 53) with ten samples each. Until samples per run are raised,
+  only differences of about 10 points in the overall score, or consistent across all measures,
+  are callable.
+- **Stories only** is outside that band on every measure. Raw: 74% of words real (mixed runs
+  49-57%), 48% of long words real (17-28%), 34% of word pairs seen (15-20%), no repeat runs.
+  On the story prompt alone, to remove the register measure and the article prompt: placed
+  mean of the four word measures 61.8 for I1 against 24.0, 29.8 and 34.8 for the three mixed runs.
+- **What this does and does not show.** The mixed corpus is costing most of the measurable
+  language at this anchor count. Two things are confounded in I1: it saw about three times as
+  much story text (98 KB against about 30 KB), and its task is a single register. I1's bits per
+  byte is on story text and is not comparable with the mixed runs. The vocabulary and pair
+  references were fitted on the mixed corpus, which contains stories, so they are fair to both.
+- **Ledger F8 (mixed corpus at the bench line).** Measured: above. Hypothesis: three quarters of
+  the bytes are articles whose markup is the cheapest thing to predict, stories arrive in
+  half-kilobyte pieces behind unrelated articles, and each register gets too little exposure in
+  98 KB. What could change it: one register at a time; context that stops at document
+  boundaries; more anchors. Tuning arms: I2 (window stops at END), I3 (long single-register
+  runs), I4 (reuse against fresh data), and an equal-exposure control (stories only, stopped at
+  the anchor count where it has seen 30 KB: its 32,768 checkpoint) scored with the rubric.
