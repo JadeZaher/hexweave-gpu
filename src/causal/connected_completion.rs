@@ -24,6 +24,11 @@ mod io;
 #[path = "connected_completion_reach.rs"]
 mod reach;
 pub(super) use reach::reach_path;
+#[path = "connected_completion_attention.rs"]
+mod attention;
+pub(super) use attention::{attention_path, table as attention_table};
+#[path = "connected_completion_probe.rs"]
+mod probe;
 #[path = "connected_completion_rotation.rs"]
 mod rotation;
 pub(super) use rotation::rotation_path;

@@ -257,6 +257,25 @@ pub fn probe_rotation(
     })
 }
 
+/// Read-only attention reach probe of a connected checkpoint (CONNECTED.md §Attention reach probe).
+pub fn probe_attention(
+    config: &std::path::Path,
+    checkpoint: &str,
+    positions: usize,
+) -> anyhow::Result<serde_json::Value> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| connected_completion::attention_path(config, checkpoint, positions))
+            .join()
+            .map_err(|_| anyhow::anyhow!("attention probe thread panicked"))?
+    })
+}
+
+/// A compact text table of a `probe_attention` report.
+pub fn attention_table(report: &serde_json::Value) -> String {
+    connected_completion::attention_table(report)
+}
+
 /// Read-only teacher-forced scores of paired continuations (CONNECTED.md §Score probe).
 pub fn score_pairs(
     config: &std::path::Path,

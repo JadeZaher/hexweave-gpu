@@ -77,7 +77,7 @@ order only; identity when set) feeds each tile's `history` from its own delta-ru
 stored as `HWCONN03` bundles; see [trace memory](CONNECTED.md#trace-memory). `connected.deep_rows: R`
 (tile order only; identity when set) lets path tile k also attend tile k-1's outputs at the R
 previous positions, mass-gated from 0, with same-wave credit and a checkpointed rolling cache; see
-[deep rows](CONNECTED.md#deep-rows). `hexweave probe-rotation` is a read-only checkpoint probe; see [rotation probe](CONNECTED.md#rotation-probe).
+[deep rows](CONNECTED.md#deep-rows). `hexweave probe-rotation` is a read-only checkpoint probe; see [rotation probe](CONNECTED.md#rotation-probe). `hexweave probe-attention` is a read-only attention-mass and logit-gradient probe by byte distance; see [attention reach probe](CONNECTED.md#attention-reach-probe).
 `connected.route_training: "walk"` (tile order only; identity when set) replaces the sweep path by
 one learned no-revisit walk of `walk_visits` tiles per wave, with optional Lambert inversion
 (`route_inversion`) and rotation step (`route_turn`); see [walk routes](CONNECTED.md#walk-routes).

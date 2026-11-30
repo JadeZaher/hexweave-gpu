@@ -1390,6 +1390,31 @@ The first half fits, the second half reports.
   normalized exactly as the final one. The probe refuses `deep_rows` checkpoints (its skip
   continuations do not rebuild deep rows).
 
+### Attention reach probe
+`hexweave probe-attention --config <run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 256] [--out file.json]`
+(`connected_completion_attention.rs`, `connected_attention_bins.rs`; the snapshot loader is shared
+with the rotation probe in `connected_completion_probe.rs`) asks whether attention reads far
+window rows at all and whether the training signal reaches them. It samples `positions`
+training-stream positions in batches of 32 consecutive ones, each batch at a hashed offset at
+least a window into the stream (full windows, curriculum off), runs the sweep path tile-major
+forward, then walks it backward tile-major from the readout adjoint with no parameter or prefix
+sink (`Tile::attention_reach`), so the resident-tile bound holds and nothing is written; any
+change to the state fingerprint or snapshot is refused.
+
+- Bins: rows by byte distance of the row's span end from the newest window byte (0 for the
+  newest): 0-3, 4-7, 8-15, 16-31, 32-63, 64-127, 128-511, 512+, plus an always-empty `deep` bin
+  (the probe refuses `deep_rows` checkpoints; history feeds pulse and FFN, not the softmax, so it
+  has no bin). Per tile (path step) and head: `rows` (mean per position), `mass` (softmax weight,
+  sums to 1 over the bins), `uniform_share` (the bin's share of rows), `grad_norm`, `grad_share`.
+- Gradient: the true training gradient. `Tile::attention_reach` runs the existing backward
+  (post-visit norm, FFN, pulse, attention-residual adjoint) and `attention_reverse::logit_adjoints`
+  returns `p_i (g_i - sum p g)`, the adjoint of the pre-softmax logits, from the exact adjoint
+  `Task::input_correction` handed down the path, as `anchor_exact` credit does. `grad_norm` is
+  the L2 norm of those adjoints over the bin's rows (mean over positions), `grad_share` the
+  bin's share of the squared norm.
+- Report: per-tile `summary` and mesh `summary` give mass and gradient share beyond 16 and
+  beyond 32 bytes; the CLI prints a compact table.
+
 ### Score probe
 `hexweave score --config <run.json> --checkpoint <aNNNNNNNNNNNN> --input <pairs.jsonl>`
 (`connected_completion_score.rs`) prints `score-v1` JSON: for each input line
