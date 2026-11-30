@@ -3,11 +3,12 @@
 //! refuses a plain checkpoint.
 
 use super::super::attention::forward_rows;
+use super::super::attention_reverse::DeepSink;
 use super::super::connected_landmark::log_spans;
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
 use super::super::geometry::{Geometry, Topology, TILES};
-use super::super::tile::Tile;
+use super::super::tile::{Reverse, Tile, Visit};
 use super::super::tuning::{self, Knobs};
 use super::contracts::{options, text_corpus, train};
 use super::*;
@@ -138,6 +139,30 @@ fn far_gate_type_and_same_wave_source_gradients_match_finite_differences() -> Re
         (&mut sink.0[..], &mut sink.1),
         None,
     )?;
+    // The default batched visit forward and reverse (`batch_visits`) give the same row
+    // adjoints and gate gradient bit for bit, so the finite differences below cover both.
+    let rows = batch.rows(&cache, &refs, (reader, 1), &gate);
+    let visit = Visit {
+        input: &input,
+        memory: &memory,
+        deep: rows,
+        history: &history,
+    };
+    let forwards = tile.forward_batch(vec![visit])?;
+    let mut batched = (vec![0.0; sink.0.len()], 0.0);
+    let deep = DeepSink {
+        rows: &mut batched.0,
+        gate: &mut batched.1,
+    };
+    let job = Reverse {
+        cache: &forwards[0].1,
+        memory: &memory,
+        upstream: &upstream,
+        prefix: None,
+        deep: Some(deep),
+    };
+    tile.backward_batch(vec![job], None)?;
+    assert_eq!((&batched.0, batched.1), (&sink.0, sink.1));
     let mut credit = Credit::new(width);
     credit.add(&batch, (reader, &gate), &sink.0, sink.1, true);
     let gradient = credit.gradient.clone();
@@ -205,22 +230,53 @@ fn far_gate_type_and_same_wave_source_gradients_match_finite_differences() -> Re
 }
 
 #[test]
-fn a_far_row_scores_at_the_rope_distance_of_its_span() -> Result<()> {
-    let _guard = far_knobs(false);
+fn far_rows_score_at_their_own_span_distances_not_a_wrong_mapping() -> Result<()> {
     let width = Geometry::fixture().width;
     let tile = Tile::new(Geometry::fixture(), Topology::built(), 2, 7)?;
-    let shallow = 36;
+    let shallow = 40;
     let memory: Vec<f32> = (1..=shallow as u64)
         .flat_map(|seed| vector(seed, width))
         .collect();
-    // The row copies window row 1, which lies 34 bytes back, as far deep row 0 does: at
-    // gate 1 they take exactly the same probability.
-    let row = memory[width..2 * width].to_vec();
-    let mixed = forward_rows(&tile, &vector(9, width), &memory, (row, 1.0))?.probabilities;
-    for head in 0..Geometry::fixture().heads {
-        let p = &mixed[head * (shallow + 1)..(head + 1) * (shallow + 1)];
-        assert_eq!(p[shallow], p[1], "head {head}");
+    let input = vector(9, width);
+    // Window row i lies 39 - i bytes back: row 5 at 34 and row 3 at 36, the first two far offsets.
+    let window_row = |i: usize| memory[i * width..(i + 1) * width].to_vec();
+    let probabilities = |rows: [usize; 2]| -> Result<Vec<f32>> {
+        let deep = [window_row(rows[0]), window_row(rows[1])].concat();
+        Ok(forward_rows(&tile, &input, &memory, (deep, 1.0))?.probabilities)
+    };
+    let heads = Geometry::fixture().heads;
+    let at = |p: &[f32], head: usize, row: usize| p[head * (shallow + 2) + row];
+    {
+        // Far: deep rows 0 and 1 copy window rows 5 and 3, so each takes that row's probability.
+        let _far = far_knobs(false);
+        let (right, wrong) = (probabilities([5, 3])?, probabilities([3, 5])?);
+        for head in 0..heads {
+            assert_eq!(
+                at(&right, head, shallow),
+                at(&right, head, 5),
+                "head {head}"
+            );
+            assert_eq!(
+                at(&right, head, shallow + 1),
+                at(&right, head, 3),
+                "head {head}"
+            );
+            // Swapped sources sit at the wrong distances, so they no longer match.
+            assert_ne!(
+                at(&wrong, head, shallow),
+                at(&wrong, head, 3),
+                "head {head}"
+            );
+        }
     }
+    // Near mapping (distances 1 and 2) puts the same rows elsewhere: no match with row 5 / 3.
+    let _near = tuning::scoped(Knobs {
+        connected: true,
+        rope: true,
+        ..Knobs::core(0.003, 7)
+    });
+    let near = probabilities([5, 3])?;
+    assert!((0..heads).all(|head| at(&near, head, shallow) != at(&near, head, 5)));
     Ok(())
 }
 

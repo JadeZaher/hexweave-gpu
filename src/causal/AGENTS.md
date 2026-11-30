@@ -156,6 +156,19 @@ so rows and spans cannot drift), `Cache::sources`, `attention::deep_distance`.
   sources are detached; a same-wave source (only when `anchor_batch` > 33) receives the pass-4
   adjoint like a near one (contract test: finite differences of gate, type and three far
   sources, credit on).
+- **Credit reaches no far writer at the usual wave size.** A same-wave source needs offset
+  <= the reader's index in the wave, and offsets start at 34, so at `anchor_batch` 32 every far
+  source comes from an earlier wave and is detached: "credit on" trains no far-row writer below
+  `anchor_batch` 35. Same-wave share of (position, row) pairs, from the offset table: B = 64:
+  10.7% (R = 32), 7.1% (R = 48); B = 128: 36.4%, 24.3%; B = 256: 65.9%, 45.5%.
+- **Stale sources.** Training reads far rows from outputs of weights 2 to 6 waves old (a source
+  is 34..183 positions back, a wave is 32 positions, and tiles step at wave ends), while
+  evaluation and the probe read current weights (the replay's own cache is filled with the
+  frozen checkpoint's outputs). The mismatch is small per row but systematic.
+- **Telemetry.** The interval log's `deep_rows` record adds `rows_present_mean` (far or near
+  rows actually present per deep-tile visit, zeros counted) next to the per-tile `gate`.
+  Evaluation records carry `heldout_targets` / `heldout_requested_targets` /
+  `heldout_budget_exhausted`; compare arms only where both are equal.
 - **Identity.** `deep_far` is in the options identity and in the cache (`far`, omitted when false,
   so a near cache serializes as before); `Cache::validate` refuses a far cache under plain options
   and the reverse. Gates and tiles keep `HWCONN05` (a gate is the same object).

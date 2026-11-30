@@ -14,6 +14,9 @@ struct Interval {
     rows: u64,
     mass: f64,
     visits: u64,
+    /// Deep rows present and positions counted over every deep-tile visit (zero rows included).
+    present: u64,
+    positions: u64,
     loss: [f64; BUCKETS],
     count: [u64; BUCKETS],
     gates: Vec<Option<f32>>,
@@ -25,6 +28,8 @@ const EMPTY: Interval = Interval {
     rows: 0,
     mass: 0.0,
     visits: 0,
+    present: 0,
+    positions: 0,
     loss: [0.0; BUCKETS],
     count: [0; BUCKETS],
     gates: Vec::new(),
@@ -53,6 +58,14 @@ pub(in crate::causal) fn observe_rows(deep: &[f32], window: &[f32], width: usize
         }
         interval.mass += mass;
         interval.visits += 1;
+    }
+}
+
+/// Counts one deep-tile visit that has `rows` deep rows (0 when the window or story is too short).
+pub(in crate::causal) fn observe_presence(rows: usize) {
+    if let Ok(mut interval) = INTERVAL.lock() {
+        interval.present += rows as u64;
+        interval.positions += 1;
     }
 }
 
@@ -104,6 +117,7 @@ pub(in crate::causal) fn report(
         "deep_to_shallow_rms": (interval.shallow_rms > 0.0)
             .then(|| interval.deep_rms / interval.shallow_rms),
         "deep_mass": mean(interval.mass, interval.visits),
+        "rows_present_mean": mean(interval.present as f64, interval.positions),
         "loss_by_wave_quarter": losses,
     });
     let gates = std::mem::take(&mut interval.gates);

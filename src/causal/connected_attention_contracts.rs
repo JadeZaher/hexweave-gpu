@@ -156,3 +156,46 @@ fn probe_walk_equals_the_trainers_sweep_backward_and_leaves_the_checkpoint_uncha
     assert!(selective.windows(2).all(|pair| pair[0] <= pair[1]));
     Ok(())
 }
+
+#[test]
+fn open_gate_far_rows_fill_the_deep_bin_and_the_far_bins_sum_to_it() -> Result<()> {
+    let _guard = tuning::scoped(tuning::Knobs {
+        connected: true,
+        connected_fp32: true,
+        rope: true,
+        deep_far: true,
+        ..tuning::Knobs::core(0.003, 7)
+    });
+    // A 64-byte window holds far offsets 34..=63, so R = 4 far rows exist after 34 bytes.
+    let geometry = Geometry { context: 64, ..Geometry::fixture() };
+    let out = fresh("attention-probe-far")?;
+    let text: Vec<u8> = b"the cat sat on the mat. a dog ran by; ".iter().cycle().take(512).copied().collect();
+    let mut trained = corpus(&out.join("corpus"), &text)?;
+    trained.window = 64;
+    let options: Options = serde_json::from_value(json!({"precision":"fp32","lanes":2,
+        "workers":2,"credit_mode":"anchor_exact","route_training":"sweep","wave_order":"tile",
+        "anchor_batch":8,"memory_lag":8,"history":false,"prefix_conv":true,"rope":true,
+        "log_spans":true,"deep_rows":4,"deep_far":true}))?;
+    let state = State::new(geometry, Topology::built(), 7, trained.cursor(0)?, &options)?;
+    let mut store = Store::new_precision(&out.join("tiles"), geometry, Topology::built(), 7, 2, options.precision)?;
+    store.set_paging(2, 0)?;
+    // Open every tile's mass gate (training starts them at 0, which keeps the deep bin empty).
+    for id in 0..TILES {
+        let mut lease = store.checkout(id)?;
+        let mut gate = crate::causal::connected_deep::Gate::new(geometry.width);
+        gate.gate = 0.5;
+        lease.parts_mut()?.0.deep = Some(Box::new(gate));
+        store.commit(lease)?;
+    }
+    let report = measure(&state, &mut store, &trained, 16)?;
+    let mass = |bins: &Value, bin: usize| bins[bin]["mass"].as_f64().unwrap();
+    let (mesh, far) = (&report["mesh"]["bins"], &report["far_deep_mesh"]);
+    let deep = mass(mesh, 8);
+    assert!(deep > 1e-4, "open gates put mass on far rows: {deep}");
+    let by_distance: f64 = (0..8).map(|bin| mass(far, bin)).sum();
+    assert!((by_distance - deep).abs() < 1e-9 * deep.max(1.0), "{by_distance} vs {deep}");
+    assert_eq!(mass(far, 8), 0.0);
+    // Far rows at offsets 34..=40 fall in the 32-63 bin only.
+    assert_eq!(mass(far, 4), by_distance);
+    Ok(())
+}

@@ -184,7 +184,8 @@ fn measure(
     let mut result = json!({
         "schema": 2, "kind": if retention_only { "first_exposure_retention" } else { "full" },
         "dev_nll_per_byte": dev["nll_per_byte"], "dev_bits_per_byte": dev["bits_per_byte"],
-        "heldout_targets": dev["scored_targets"], "heldout": dev, "retention": retention,
+        "heldout_targets": dev["scored_targets"], "heldout_requested_targets": dev["requested_targets"],
+        "heldout_budget_exhausted": dev["partial"], "heldout": dev, "retention": retention,
         "retention_requested_offsets": &probe::RETENTION_OFFSETS[..options.retention_spans],
         "retention_eligible_spans": retained.len(), "retention_reference": "fixed-already-observed-first-pass-spans",
         "samples": samples, "requested_samples": requested_samples,

@@ -13,7 +13,7 @@ pub(super) use admit::{is_zero, validate};
 
 #[path = "connected_deep_telemetry.rs"]
 mod telemetry;
-pub(super) use telemetry::{observe_loss, observe_rows, observe_tile, report};
+pub(super) use telemetry::{observe_loss, observe_presence, observe_rows, observe_tile, report};
 
 #[path = "connected_deep_far.rs"]
 mod far;

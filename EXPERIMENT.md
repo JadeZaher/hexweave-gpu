@@ -12,6 +12,7 @@ F9 (deep rows R = 32 on stories: no change, the row repeats what the tile alread
 F9 named "rows that carry new information": a far row is a contextualised key (the previous tile's output at that position, which has attended its own window) at 34 to 183 bytes, where a window row is only a pooled raw byte embedding.
 ## Arms
 far32: `deep_rows: 32, deep_far: true` (reach 183 positions). far16: R = 16 (reach 74). far48: R = 48 (reach 471). Detached (`deep_rows_credit: false`) first.
+Window curriculum: far rows need offset < window bytes (`connected_deep.rs` `sources`). The window is `128 + 3967 * draw^e` bytes (`connected_landmark.rs:116-137`, draw uniform per anchor, e = 2.5 - 2 * progress, progress = clamp((4 - baseline) / 2) with baseline the loss starting at ln 256 = 5.55), so it is keyed to the loss baseline, not to an anchor count. At e = 2.5 (baseline >= 4): 82% of windows exceed 183 bytes (R = 32 rows all present) and 62% exceed 471 (R = 48); at e = 0.5 (baseline <= 2): 99.98% and 99.2%. The first 4,095 anchors have windows of t + 1 bytes as well. Watch `rows_present_mean` in the deep_rows log record.
 ## Signals to read first
 Gate per tile (opens above 0?), `deep_mass`, `probe-attention` far-deep distance bins (mass and gradient share), mirrored pair families (28-31 of 60 now), held-out bits per byte at 32,768 anchors against s6 (2.922).
 ## Pre-registered failure hypothesis

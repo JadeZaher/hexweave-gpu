@@ -141,6 +141,9 @@ pub(in crate::causal) fn forward(
                 })
                 .collect::<Result<Vec<_>>>()?;
             let deep: Vec<bool> = prepared.iter().map(|(_, _, rows)| rows.is_some()).collect();
+            if let Some((batch, _)) = rows.filter(|_| depth > 0) {
+                (0..prepared.len()).for_each(|i| deep::observe_presence(batch.sources[i].len()));
+            }
             let (mut histories, mut reads, mut deeps) = (Vec::new(), Vec::new(), Vec::new());
             for (history, read, rows) in prepared {
                 histories.push(history);
