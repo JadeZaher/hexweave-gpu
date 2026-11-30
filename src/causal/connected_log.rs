@@ -100,6 +100,11 @@ impl Log {
         {
             line["context"] = context;
         }
+        super::super::core_mined::add_log(
+            &mut line,
+            (current, &self.previous),
+            (interval_anchors, state.anchors),
+        );
         add_scale(&mut line, state, &self.previous, interval_anchors);
         add_waves(&mut line, state, &self.previous);
         add_shape(&mut line, state);

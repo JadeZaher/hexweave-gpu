@@ -18,6 +18,8 @@ pub(in crate::causal) struct Window {
     pub prefix: Prefix,
     pub target: u8,
     pub scale: f64,
+    /// Task-gradient multiplier of this position (`core_mined`); 1.0 without mined anchors.
+    pub weight: f32,
     /// Whether this position starts the stream (`[START]` window): deep rows stop here.
     pub start: bool,
 }
@@ -69,6 +71,7 @@ pub(in crate::causal) fn build<S: TrainingSource>(
                 prefix,
                 target,
                 scale,
+                weight: source.anchor_weight(&cursor),
                 start: cursor.completion_offset == 0,
             });
             source.advance_anchor(&mut cursor)?;

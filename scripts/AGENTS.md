@@ -151,3 +151,10 @@ shape loops. It is not a production job owner. Keep measurements in ignored
 
 Archived owner, study, pulse and text sections:
 `../archive/scripts/AGENTS-history.md`.
+
+## Far-context scripts
+
+`honey_far_headroom.py` (count-only headroom probe) is split into `honey_far_text.py` (hashing, context keys, story
+index), `honey_far_pairs.py` (mined cross-story pairs and the decidability test) and `honey_far_copy.py` (count and
+copy baselines). `honey_mined_anchors.py` turns the same mined contexts into the anchor index the trainer samples
+(src/causal/AGENTS.md §Mined anchors). They read `train.txt` only.

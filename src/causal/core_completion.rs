@@ -74,6 +74,7 @@ pub(super) fn complete_options(
             root,
             manifest_sha256,
             window,
+            ..
         } => (root, manifest_sha256, *window),
         _ => anyhow::bail!("completion requires a corpus checkpoint"),
     };

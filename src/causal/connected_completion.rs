@@ -162,6 +162,7 @@ fn infer_snapshot(
             root,
             manifest_sha256,
             window,
+            ..
         } => (root, manifest_sha256, *window),
         _ => anyhow::bail!("connected completion requires a corpus checkpoint"),
     };

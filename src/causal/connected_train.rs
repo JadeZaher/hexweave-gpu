@@ -6,6 +6,7 @@ use super::connected_state::State;
 use super::connected_store::Store;
 use super::core_config::{Config, Data};
 use super::core_corpus::Corpus;
+use super::core_mined::Weights;
 use super::execution::TrainingSource;
 use super::geometry::{Geometry, Topology, VOCAB};
 use super::tuning;
@@ -29,13 +30,18 @@ pub(super) fn run(config: &Config) -> Result<Value> {
         root,
         manifest_sha256,
         window,
+        mined_anchors,
     } = &config.data
     else {
         anyhow::bail!("connected training requires a corpus");
     };
     let started = Instant::now();
     super::connected_wait_clock::start();
-    let corpus = Corpus::open(root, manifest_sha256, *window)?;
+    let mut corpus = Corpus::open(root, manifest_sha256, *window)?;
+    if let Some(spec) = mined_anchors {
+        let mined = Weights::load(spec, corpus.train_sha256(), corpus.length())?;
+        corpus = corpus.with_mined(mined);
+    }
     std::fs::create_dir_all(&config.out)?;
     let identity = config.identity()?;
     let (mut state, mut store) = open(config, &corpus, options, &identity)?;

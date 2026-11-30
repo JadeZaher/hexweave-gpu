@@ -73,6 +73,7 @@ pub(super) fn run(path: &Path) -> Result<Value> {
             root,
             manifest_sha256,
             window,
+            ..
         } => {
             let corpus = Corpus::open(root, manifest_sha256, *window)?;
             let short = corpus.is_short();

@@ -38,7 +38,10 @@ impl State {
             "connected memory record of a tile outside the run"
         );
         ensure!(
-            self.baseline.is_finite() && self.counters.loss_sum.is_finite(),
+            self.baseline.is_finite()
+                && self.counters.loss_sum.is_finite()
+                && self.counters.mined_anchors <= self.anchors
+                && self.counters.mined_loss_sum.is_finite(),
             "nonfinite connected accounting"
         );
         self.predictor.validate(self.geometry)?;

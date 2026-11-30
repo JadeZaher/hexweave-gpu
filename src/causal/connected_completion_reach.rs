@@ -37,6 +37,7 @@ pub(super) fn reach(
         root,
         manifest_sha256: manifest,
         window,
+        ..
     } = &config.data
     else {
         anyhow::bail!("context reach requires a corpus checkpoint");

@@ -60,7 +60,14 @@ fn complete<S: TrainingSource>(
     let full = source.pending_prefix(&state.cursor)?.len();
     let (s, tile_opts) = super::connected_landmark::scaled(options, bytes.len(), full);
     let target = source.anchor_target(&state.cursor)?;
-    let mut credit = connected_anchor::gather(&state.shared, store, &prefix, &trace, target.byte)?;
+    let weight = source.anchor_weight(&state.cursor);
+    let mut credit = connected_anchor::gather_weighted(
+        &state.shared,
+        store,
+        &prefix,
+        &trace,
+        (target.byte, weight),
+    )?;
     super::connected_sections_read::observe(state, store, &prefix, &trace, &mut credit)?;
     let mut replayed = Accumulator::default();
     super::connected_replay::run(state, store, source, &mut replayed)?;
@@ -199,10 +206,15 @@ pub(super) fn advance<S: TrainingSource>(
     source: &S,
     tally: &Tally,
 ) -> Result<()> {
+    let mined = source.is_mined(&state.cursor);
     source.advance_anchor(&mut state.cursor)?;
     state.anchors += 1;
     let counters = &mut state.counters;
     counters.loss_sum += f64::from(tally.loss);
+    if mined {
+        counters.mined_anchors += 1;
+        counters.mined_loss_sum += f64::from(tally.loss);
+    }
     counters.readout_rms_sum += f64::from(tally.output_rms);
     counters.visit_rms_sum += tally.visit.0;
     counters.visit_rms_max = counters.visit_rms_max.max(tally.visit.1);

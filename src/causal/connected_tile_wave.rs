@@ -91,7 +91,11 @@ pub(super) fn wave<S: TrainingSource>(
     let tasks = traces
         .iter()
         .zip(&windows)
-        .map(|(trace, window)| state.shared.task(&trace.output, window.target))
+        .map(|(trace, window)| {
+            state
+                .shared
+                .task_weighted(&trace.output, window.target, window.weight)
+        })
         .collect::<Result<Vec<_>>>()?;
     phase_clock::tile_lap(phase_clock::TASK, started);
     let clock = lap(phase_clock::GATHER, clock);

@@ -436,6 +436,44 @@ evaluation is intentionally zero-history (`tuning_measure`/`assay_measure` run
 their own zero-history forward loops and never call `generation::generate`),
 so it stays identical to the validated harness evaluation it is pinned against.
 
+## Mined anchors
+
+The core corpus stream is dense: anchor `n` is train byte `n mod length` (`Corpus::cursor`, `advance_anchor`), and
+tile-order waves, the memory lag and the deep-row cache rely on consecutive positions. Mined anchors therefore
+re-weight, never re-sample. With `data.mined_anchors: {"path": ".../mined-anchors-n16.bin", "weight": w,
+"normalise": true}` (connected corpus runs, `credit_mode anchor_exact` only) a position in the index multiplies its
+task gradient by `w`; every other position by 1.
+
+- **Why.** One next-byte target per anchor is satisfied by the last ~16 bytes almost everywhere. The index holds
+  targets whose 16-byte context also occurs in another story with a different next byte and whose true word occurred
+  earlier in the same story, so a gradient there cannot be satisfied from the last 16 bytes
+  (`scripts/honey_mined_anchors.py`).
+- **Offset convention.** An offset is the index in `train.txt` of the predicted byte, the cursor's `completion_offset`.
+- **Where the weight acts.** `Shared::task_weighted` scales the logit gradient (softmax minus one-hot), so the tied-E,
+  bias and routed-state gradients, and through backward the exact tile gradients, scale linearly; nothing else does.
+  Reported loss, route advantage and the baseline stay unweighted, so bits per byte compare across runs. Callers:
+  `connected_step::complete`, `connected_wave::anchor` (also the tail-query path) and the tile-order wave
+  (`Window::weight`). Replay and evaluation use weight 1. Other credit modes unit-clip the corrections, which would
+  erase the weight, so admission refuses them.
+- **Emphasis after averaging and clipping.** A wave's tile gradient is the mean over its anchors, so a mined anchor
+  contributes `w / B` against `1 / B`; with 1.4% of positions mined and `w = 4` mined anchors carry about 5.4% of the
+  gradient mass instead of 1.4%. Tile steps go through Adam (`adam::propose`) and then the `max_update_norm` cap on
+  the proposed step: Adam divides out the common scale, so a uniform multiplier changes the step little, and the cap
+  bounds any wave that happens to hold several mined anchors. Only the relative emphasis survives.
+- **Normalisation.** `normalise` divides every weight by the stream's mean weight `1 + (w - 1) M / N` (`M` index size,
+  `N` train bytes), so the average anchor weighs 1.0 over an epoch. A per-wave mean would differ from it by about 1.5%
+  at a 512-anchor wave (about 7 mined anchors, standard deviation 2.6), which is below Adam's own gradient noise, so the
+  epoch constant is used and needs no plumbing through the wave paths. `w = 1` gives exactly 1.0 everywhere and is
+  bit-identical to the option being absent.
+- **Refusals and identity.** The sidecar `.json` next to the `.bin` carries the sha256 of the verified `train.txt`;
+  count, sort order and range are checked at load. Run identity = `data` (path, weight, normalise) plus the sha256
+  of the index bytes.
+- **Logging.** `connected_log` adds `train_loss_mined`, `train_loss_ordinary` (cumulative) and
+  `interval.{anchors_mined,train_loss_mined,anchors_ordinary,train_loss_ordinary}`; counters
+  `mined_anchors`/`mined_loss_sum` are omitted from checkpoints when zero.
+- **Not implemented.** Per-wave normalisation, per-context weighting beyond the index cap `K`, and the pair-contrast
+  signals ranked in docs/HONEY-GROUPS.md §23.8.
+
 ## Telemetry
 
 `telemetry.rs` keeps one thread-local interval of phase wall time and realized

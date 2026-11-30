@@ -2,6 +2,7 @@
 
 use super::cursor::{AnchorTarget, Cursor};
 use super::data::DataIdentity;
+use super::core_mined::Weights;
 use super::data_contracts::{Split, TargetKind};
 use super::execution::TrainingSource;
 use super::replay::SPAN_WARMUP;
@@ -46,6 +47,8 @@ pub(super) struct Corpus {
     pub heldout: Vec<u8>,
     pub window: usize,
     identity: DataIdentity,
+    /// Loss weights of mined positions (`core_mined`); None weighs every anchor 1.0.
+    mined: Option<Weights>,
 }
 
 /// Feed `reader` to `visit` in 1 MiB chunks until it ends; returns the byte total.
@@ -157,10 +160,22 @@ impl Corpus {
             heldout,
             window,
             identity,
+            mined: None,
         })
     }
 
-    /// Cursor at target n: train byte n mod length, epochs counted by wraps.
+    /// This corpus with the mined positions' loss weights (`core_mined`).
+    pub fn with_mined(mut self, mined: Weights) -> Self {
+        self.mined = Some(mined);
+        self
+    }
+
+    /// SHA-256 of the verified train file.
+    pub fn train_sha256(&self) -> &str {
+        &self.identity.artifact_sha256
+    }
+
+    /// Cursor at target n: train byte n mod length , epochs counted by wraps.
     pub fn cursor(&self, n: u64) -> Result<Cursor> {
         Ok(Cursor {
             schema: 2,
@@ -273,6 +288,18 @@ impl TrainingSource for Corpus {
             byte: self.read(t, t + 1)?[0],
             kind: TargetKind::Answer,
         })
+    }
+
+    fn is_mined(&self, cursor: &Cursor) -> bool {
+        self.mined
+            .as_ref()
+            .is_some_and(|mined| mined.is_mined(cursor.completion_offset as u64))
+    }
+
+    fn anchor_weight(&self, cursor: &Cursor) -> f32 {
+        self.mined
+            .as_ref()
+            .map_or(1.0, |mined| mined.weight_at(cursor.completion_offset as u64))
     }
 
     fn advance_anchor(&self, cursor: &mut Cursor) -> Result<()> {
