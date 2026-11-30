@@ -120,7 +120,7 @@ impl Tile {
             &normalized_adjoint,
         )?;
         norm::add(&mut attention_adjoint, upstream)?;
-        tile_lap(clock::NORM_ROUTE, started);
+        tile_lap(clock::ATTN_BWD, started);
         Ok((attention_adjoint, history_adjoint))
     }
 

@@ -1406,12 +1406,21 @@ change to the state fingerprint or snapshot is refused.
   (the probe refuses `deep_rows` checkpoints; history feeds pulse and FFN, not the softmax, so it
   has no bin). Per tile (path step) and head: `rows` (mean per position), `mass` (softmax weight,
   sums to 1 over the bins), `uniform_share` (the bin's share of rows), `grad_norm`, `grad_share`.
-- Gradient: the true training gradient. `Tile::attention_reach` runs the existing backward
-  (post-visit norm, FFN, pulse, attention-residual adjoint) and `attention_reverse::logit_adjoints`
-  returns `p_i (g_i - sum p g)`, the adjoint of the pre-softmax logits, from the exact adjoint
-  `Task::input_correction` handed down the path, as `anchor_exact` credit does. `grad_norm` is
+- Gradient: `Tile::attention_reach` runs the existing backward (post-visit norm, FFN, pulse,
+  attention-residual adjoint) and `attention_reverse::logit_adjoints` returns `p_i (g_i - sum p g)`,
+  the adjoint of the pre-softmax logits, from `Task::input_correction` handed down the path with
+  each tile's input adjoint passed on. That equals the trainer's signal only under
+  `credit_mode: anchor_exact`; the report's `gradient` field says `trainer anchor_exact adjoint`
+  there and `exact end-to-end gradient (not the trainer's local signal)` otherwise. `grad_norm` is
   the L2 norm of those adjoints over the bin's rows (mean over positions), `grad_share` the
-  bin's share of the squared norm.
+  bin's share of the squared norm. Tests pin the logit adjoints to finite differences and the walk
+  to the trainer's `backward_with_cache` chain bit for bit.
+- Focus (diffuse versus selective; `connected_attention_focus.rs`): per position and head
+  `eff_rows = exp(-sum p ln p)`, `max_weight` and the bins of the largest-weight and
+  largest-|logit adjoint| rows; per head, tile and mesh the mean and sd (sums and sums of squares,
+  pooled over positions and heads), `eff_over_rows`, and the two bin histograms as shares.
+  `selective_heads` lists the five heads with the lowest mean `eff_rows`. A corpus too short for a
+  full window plus a batch is refused rather than sampled with short windows.
 - Report: per-tile `summary` and mesh `summary` give mass and gradient share beyond 16 and
   beyond 32 bytes; the CLI prints a compact table.
 

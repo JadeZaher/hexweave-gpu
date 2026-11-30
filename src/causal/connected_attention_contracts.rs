@@ -1,5 +1,5 @@
-//! Attention reach probe: bins by span-end distance; masses sum to 1 per head and tile, the
-//! gradient is live and the checkpoint is untouched.
+//! Attention reach probe: bins by span-end distance, the probe's backward walk pinned to the
+//! trainer's `backward_with_cache` sweep, and the checkpoint left untouched.
 
 use super::bins::{bin_of, row_bins};
 use super::*;
@@ -10,6 +10,7 @@ use crate::causal::connected_config::Options;
 use crate::causal::connected_storage_contracts::fresh;
 use crate::causal::geometry::{Topology, TILES};
 use crate::causal::storage_paths::digest;
+use crate::causal::tile_gradients::TileGradients;
 
 #[test]
 fn distances_fall_in_the_stated_bins_measured_from_the_span_end() {
@@ -28,7 +29,7 @@ fn distances_fall_in_the_stated_bins_measured_from_the_span_end() {
 }
 
 #[test]
-fn probe_masses_sum_to_one_reach_far_rows_and_leave_the_checkpoint_unchanged() -> Result<()> {
+fn probe_walk_equals_the_trainers_sweep_backward_and_leaves_the_checkpoint_unchanged() -> Result<()> {
     let _guard = tuning::scoped(tuning::Knobs {
         connected: true,
         connected_fp32: true,
@@ -95,28 +96,63 @@ fn probe_masses_sum_to_one_reach_far_rows_and_leave_the_checkpoint_unchanged() -
     let name = saved.file_name().unwrap().to_str().unwrap().to_string();
     let before = io::checkpoint_hash(&saved, geometry, Topology::built())?;
 
+    // The probe's backward walk against the trainer's own visit backward (the `gather` loop):
+    // every visit's input adjoint, and the adjoint each tile receives, match bit for bit.
+    tuning::set_connected(&state.options);
+    let mut probe = scratch(&state, &store)?;
+    probe.cursor = trained.cursor(offset(&probe, &trained, 0, 8)?)?;
+    let (mut trainer, mut visits): (Vec<Option<Vec<f32>>>, usize) = (vec![None; 8], 0);
+    collect(&mut probe, &mut store, &trained, 8, &mut |visit| {
+        // The first visit of a position seeds the chain with the readout's correction.
+        let upstream = trainer[visit.index].get_or_insert_with(|| visit.upstream.to_vec()).clone();
+        assert_eq!(visit.upstream, upstream.as_slice(), "adjoint into tile {}", visit.depth);
+        let mut gradient =
+            TileGradients::zeros(geometry, Topology::built(), visit.frame.tile).unwrap();
+        let mut prefix = vec![0.0; visit.memory.len()];
+        let (next, _) = visit
+            .tile
+            .backward_with_cache(
+                &visit.frame.cache,
+                &visit.frame.input,
+                visit.memory,
+                &visit.frame.history,
+                &upstream,
+                Some(&mut prefix),
+                Some(&mut gradient),
+                None,
+            )
+            .unwrap();
+        assert_eq!(visit.reach.input_adjoint, next, "input adjoint of tile {}", visit.depth);
+        trainer[visit.index] = Some(next);
+        visits += 1;
+    })?;
+    assert_eq!(visits, 8 * TILES);
+
     let report = attention(&config, &name, 40, geometry)?;
     assert_eq!(
         io::checkpoint_hash(&saved, geometry, Topology::built())?,
         before
     );
+    assert_eq!(report["gradient"], "trainer anchor_exact adjoint");
     let tiles = report["tiles"].as_array().expect("tiles");
     assert_eq!(tiles.len(), TILES);
-    let mut live_gradient = false;
     for tile in tiles {
-        let heads = tile["heads"].as_array().expect("heads");
-        assert_eq!(heads.len(), geometry.heads);
-        for head in heads {
-            let bins = head["bins"].as_array().expect("bins");
-            let total = |key: &str| bins.iter().map(|b| b[key].as_f64().unwrap()).sum::<f64>();
-            assert!((total("mass") - 1.0).abs() < 1e-3, "mass sums to 1");
-            assert!((total("uniform_share") - 1.0).abs() < 1e-9, "shares sum to 1");
-            live_gradient |= total("grad_norm") > 0.0;
-        }
+        assert_eq!(tile["heads"].as_array().expect("heads").len(), geometry.heads);
     }
     // A 64-byte log_spans window holds rows 16..63 bytes back; the probe must see them.
     let mesh = report["mesh"]["bins"].as_array().expect("mesh");
     assert!(mesh[3]["rows"].as_f64().unwrap() > 0.0 && mesh[4]["rows"].as_f64().unwrap() > 0.0);
-    assert!(live_gradient, "the anchor loss reaches the attention logits");
+    // Every sample's largest-weight row lands in exactly one bin; the most selective heads are
+    // listed in ascending effective rows.
+    let shares = report["mesh"]["focus"]["max_weight_bin_share"].as_array().expect("shares");
+    assert!((shares.iter().map(|s| s.as_f64().unwrap()).sum::<f64>() - 1.0).abs() < 1e-9);
+    let selective: Vec<f64> = report["selective_heads"]
+        .as_array()
+        .expect("selective")
+        .iter()
+        .map(|head| head["eff_rows"].as_f64().unwrap())
+        .collect();
+    assert_eq!(selective.len(), 5);
+    assert!(selective.windows(2).all(|pair| pair[0] <= pair[1]));
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Distance bins and per-head accumulators of the attention reach probe; see CONNECTED.md
 //! §Attention reach probe.
 
+use super::focus::Focus;
 use serde_json::{json, Value};
 
 /// Bin labels by byte distance, then the deep-row bin (always last).
@@ -29,7 +30,8 @@ pub(super) fn row_bins(len: usize, spans: Option<&[(usize, usize)]>, rows: usize
         .collect()
 }
 
-/// Sums over positions for one head: rows, uniform share, mass, logit-gradient norm and share.
+/// Sums over positions for one head: rows, uniform share, mass, logit-gradient norm and share,
+/// and the focus statistics.
 #[derive(Clone, Default)]
 pub(super) struct Head {
     rows: [f64; LABELS.len()],
@@ -37,6 +39,7 @@ pub(super) struct Head {
     mass: [f64; LABELS.len()],
     grad_norm: [f64; LABELS.len()],
     grad_share: [f64; LABELS.len()],
+    focus: Focus,
     positions: usize,
 }
 
@@ -60,7 +63,13 @@ impl Head {
                 self.grad_share[bin] += sq[bin] / total_sq;
             }
         }
+        self.focus.add(bins, probabilities, grads);
         self.positions += 1;
+    }
+
+    /// The diffuse-versus-selective sums.
+    pub(super) fn focus(&self) -> &Focus {
+        &self.focus
     }
 
     /// Mean softmax mass summed over the bins (1 up to rounding once any position is added).
@@ -100,6 +109,7 @@ impl Head {
         for (mine, theirs) in fields {
             mine.iter_mut().zip(theirs).for_each(|(a, b)| *a += b);
         }
+        self.focus.merge(&other.focus);
         self.positions += other.positions;
     }
 
@@ -120,8 +130,8 @@ impl Head {
 pub(in crate::causal) fn table(report: &Value) -> String {
     let number = |value: &Value, key: &str| value[key].as_f64().unwrap_or(f64::NAN);
     let mut out = format!(
-        "attention reach, {} positions, checkpoint {} (distance: span end to newest byte)\n",
-        report["positions"], report["checkpoint"]
+        "attention reach, {} positions, checkpoint {} (distance: span end to newest byte)\ngradient: {}\n",
+        report["positions"], report["checkpoint"], report["gradient"]
     );
     out += "mesh (mean over tiles and heads)\nbin        rows    mass  uniform  grad_norm  grad_share\n";
     for bin in report["mesh"]["bins"].as_array().into_iter().flatten() {
@@ -135,17 +145,19 @@ pub(in crate::causal) fn table(report: &Value) -> String {
             number(bin, "grad_share")
         );
     }
-    out += "tile  mass>16  mass>32  grad>16  grad>32\n";
+    out += "tile  mass>16  mass>32  grad>16  grad>32  eff/rows  max_w\n";
     for tile in report["tiles"].as_array().into_iter().flatten() {
         let far = &tile["summary"];
         out += &format!(
-            "{:>4} {:>8.4} {:>8.4} {:>8.4} {:>8.4}\n",
+            "{:>4} {:>8.4} {:>8.4} {:>8.4} {:>8.4} {:>9.3} {:>6.3}\n",
             tile["tile"],
             number(far, "mass_beyond_16"),
             number(far, "mass_beyond_32"),
             number(far, "grad_share_beyond_16"),
-            number(far, "grad_share_beyond_32")
+            number(far, "grad_share_beyond_32"),
+            number(&tile["focus"], "eff_over_rows"),
+            number(&tile["focus"]["max_weight"], "mean")
         );
     }
-    out
+    out + &super::focus::table(report)
 }

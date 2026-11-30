@@ -2,6 +2,8 @@
 //! mass sits by byte distance and whether the anchor loss's gradient reaches those rows; see
 //! CONNECTED.md §Attention reach probe.
 
+use super::super::connected_anchor::Frame;
+use super::super::connected_config::CreditMode;
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
 use super::super::connected_tile_wave::{build, forward};
@@ -10,11 +12,14 @@ use super::super::core_config::Config;
 use super::super::core_corpus::Corpus;
 use super::super::geometry::Geometry;
 use super::super::store_api::TileStore;
+use super::super::tile::{Reach, Tile};
 use super::super::tuning;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::Path;
 
+#[path = "connected_attention_focus.rs"]
+mod focus;
 #[path = "connected_attention_bins.rs"]
 mod bins;
 pub(in super::super) use bins::table;
@@ -24,6 +29,8 @@ use bins::{row_bins, Head, LABELS};
 const BATCH: usize = 32;
 /// Softmax mass summed over all bins must be 1 up to f32 rounding.
 const MASS_TOLERANCE: f64 = 1e-3;
+/// Heads listed as the most selective.
+const SELECTIVE: usize = 5;
 
 /// The probe on the checkpoint named in a run config.
 pub(in super::super) fn attention_path(
@@ -61,11 +68,8 @@ pub(super) fn attention(
         })
 }
 
-/// Samples `positions` training-stream positions in batches of 32 consecutive ones (each batch
-/// at a hashed offset with a full window behind it) and reports the reach per tile and head.
-fn measure(state: &State, store: &mut Store, corpus: &Corpus, positions: usize) -> Result<Value> {
-    tuning::set_connected(&state.options);
-    // A scratch copy: memory reads update its counters, never the loaded state.
+/// A scratch copy of the loaded state at full windows: memory reads update its counters only.
+fn scratch(state: &State, store: &Store) -> Result<State> {
     let mut probe = State::restore(
         &state.payloads()?,
         state.geometry,
@@ -79,41 +83,68 @@ fn measure(state: &State, store: &mut Store, corpus: &Corpus, positions: usize) 
         !probe.options.walks() && probe.options.deep_rows == 0,
         "attention probe follows the sweep path over window rows"
     );
+    Ok(probe)
+}
+
+/// Samples `positions` training-stream positions in batches of 32 consecutive ones (each batch
+/// at a hashed offset with a full window behind it) and reports the reach per tile and head.
+fn measure(state: &State, store: &mut Store, corpus: &Corpus, positions: usize) -> Result<Value> {
+    tuning::set_connected(&state.options);
+    let mut probe = scratch(state, store)?;
     let (tiles, heads) = (probe.topology.tiles(), probe.geometry.heads);
     let mut reach = vec![vec![Head::default(); heads]; tiles];
     let (mut done, mut batch) = (0, 0u64);
     while done < positions {
         let size = BATCH.min(positions - done);
-        probe.cursor = corpus.cursor(offset(&probe, corpus, batch, size))?;
-        collect(&mut probe, store, corpus, size, &mut reach)?;
+        probe.cursor = corpus.cursor(offset(&probe, corpus, batch, size)?)?;
+        collect(&mut probe, store, corpus, size, &mut |visit| {
+            let rows = visit.reach.rows;
+            for (head, sums) in reach[visit.depth].iter_mut().enumerate() {
+                let slice = head * rows..(head + 1) * rows;
+                let (p, g) = (&visit.reach.probabilities[slice.clone()], &visit.reach.logit_adjoints[slice]);
+                sums.add(visit.bins, p, g);
+            }
+        })?;
         (done, batch) = (done + size, batch + 1);
     }
     report(&probe, &reach, positions)
 }
 
 /// Train-stream target index of a batch: hashed, at least a window in (so the window is full).
-fn offset(probe: &State, corpus: &Corpus, batch: u64, size: usize) -> u64 {
+fn offset(probe: &State, corpus: &Corpus, batch: u64, size: usize) -> Result<u64> {
     let (length, window) = (corpus.length(), corpus.window as u64);
     let room = length.saturating_sub(window + size as u64);
+    ensure!(room > 0, "attention probe needs a corpus longer than a window plus a batch");
     let draw = tuning::hash(probe.seed, &[batch, 0x5245_4143]);
-    if room == 0 {
-        draw % length
-    } else {
-        window + draw % room
-    }
+    Ok(window + draw % room)
+}
+
+/// One visit of one position as `collect` walks it backward: the trainer-equivalent inputs and
+/// the probe's reach (softmax weights, logit adjoints and the adjoint passed to the next tile).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct Visit<'a> {
+    pub depth: usize,
+    pub index: usize,
+    pub tile: &'a Tile,
+    pub frame: &'a Frame,
+    pub memory: &'a [f32],
+    pub upstream: &'a [f32],
+    pub reach: &'a Reach,
+    pub bins: &'a [usize],
 }
 
 /// One batch tile-major: forward the sweep path, then walk it backward from the readout's
-/// adjoint, adding each position's reach at every tile (the adjoint passes on as in training).
+/// adjoint, handing `observe` each position's visit at every tile (the adjoint passes on as in
+/// training).
 fn collect(
     probe: &mut State,
     store: &mut Store,
     corpus: &Corpus,
     size: usize,
-    reach: &mut [Vec<Head>],
+    observe: &mut impl FnMut(&Visit<'_>),
 ) -> Result<()> {
     let options = probe.options;
-    let (tiles, heads, width) = (probe.topology.tiles(), probe.geometry.heads, probe.geometry.width);
+    let (tiles, width) = (probe.topology.tiles(), probe.geometry.width);
     let windows = build(probe, corpus, &options, size as u64)?;
     let revisions = store.revisions();
     let walker = Walker::new(probe.topology, None, None);
@@ -142,19 +173,37 @@ fn collect(
                 let frame = &trace.frames[depth];
                 ensure!(frame.tile == tile_id, "attention probe frame tile mismatch");
                 let memory = &windows[index].prefix.memory;
-                let visit = tile.attention_reach(&frame.cache, memory, &upstream[index])?;
-                let rows = visit.rows;
-                for (head, sums) in reach[depth].iter_mut().enumerate().take(heads) {
-                    let slice = head * rows..(head + 1) * rows;
-                    let (p, g) = (&visit.probabilities[slice.clone()], &visit.logit_adjoints[slice]);
-                    sums.add(&bins[index], p, g);
-                }
-                upstream[index] = visit.input_adjoint;
+                let reach = tile.attention_reach(&frame.cache, memory, &upstream[index])?;
+                let bins = &bins[index];
+                let upstream_in = upstream[index].as_slice();
+                observe(&Visit { depth, index, tile, frame, memory, upstream: upstream_in, reach: &reach, bins });
+                upstream[index] = reach.input_adjoint;
             }
             Ok(())
         })?;
     }
     Ok(())
+}
+
+/// The mesh's most selective heads (lowest mean effective rows): tile, head, eff_rows, max weight
+/// and the distance bin that most often holds the largest weight; `tile_ids` is the path's.
+fn selective(reach: &[Vec<Head>], tile_ids: &[usize]) -> Vec<Value> {
+    let mut heads: Vec<(f64, usize, usize)> = Vec::new();
+    for (step, tile) in reach.iter().enumerate() {
+        for (head, sums) in tile.iter().enumerate() {
+            heads.push((sums.focus().mean_effective(), step, head));
+        }
+    }
+    heads.sort_by(|a, b| a.0.total_cmp(&b.0));
+    heads
+        .iter()
+        .take(SELECTIVE)
+        .map(|&(effective, step, head)| {
+            let focus = reach[step][head].focus();
+            json!({"step": step, "tile": tile_ids[step], "head": head, "eff_rows": effective,
+                "max_weight": focus.mean_largest(), "modal_bin": LABELS[focus.modal_bin()]})
+        })
+        .collect()
 }
 
 /// The JSON report: per tile and head the bins, per-tile means and far summary, the mesh mean.
@@ -169,23 +218,36 @@ fn report(probe: &State, reach: &[Vec<Head>], positions: usize) -> Result<Value>
                 (sums.total_mass() - 1.0).abs() < MASS_TOLERANCE,
                 "attention mass over the bins is not 1 at step {step} head {head}"
             );
-            per_head.push(json!({"head": head, "bins": sums.bins(), "summary": sums.far()}));
+            per_head.push(json!({"head": head, "bins": sums.bins(), "summary": sums.far(),
+                "focus": sums.focus().json()}));
             tile.merge(sums);
         }
         tiles.push(json!({"step": step, "tile": path[step].tile, "heads": per_head,
-            "bins": tile.bins(), "summary": tile.far()}));
+            "bins": tile.bins(), "summary": tile.far(), "focus": tile.focus().json()}));
         mesh.merge(&tile);
     }
+    let gradient = if probe.options.credit_mode == CreditMode::AnchorExact {
+        "trainer anchor_exact adjoint"
+    } else {
+        "exact end-to-end gradient (not the trainer's local signal)"
+    };
+    let tile_ids: Vec<usize> = path.iter().map(|step| step.tile).collect();
     Ok(json!({
-        "probe": "attention-reach-v1", "positions": positions,
+        "probe": "attention-reach-v2", "positions": positions,
         "bin_labels": LABELS,
         "convention": "a row's distance is the bytes between its span end and the newest window byte (0 for the newest byte); log_spans rows are pooled spans, so rows per bin vary; uniform_share is the bin's mean share of rows",
-        "gradient": "grad_norm: L2 norm of the anchor-exact training gradient of the next-byte cross-entropy with respect to the softmax logits (the exact adjoint the trainer passes down the sweep path), restricted to the bin's rows, mean over positions; grad_share: the bin's share of the squared norm",
+        "gradient": gradient,
+        "gradient_columns": "grad_norm: L2 norm of the gradient of the next-byte cross-entropy with respect to the softmax logits, restricted to the bin's rows, mean over positions; grad_share: the bin's share of the squared norm",
+        "focus_columns": "per position and head: eff_rows = exp(-sum p ln p), max_weight = largest single-row weight; mean and sd over positions (tile and mesh pool positions and heads); *_bin_share: share of samples whose largest-weight (largest-|logit adjoint|) row falls in each bin of bin_labels",
         "notes": "history (trace memory) feeds pulse and FFN, not the softmax, so it holds no bin; the deep bin is empty because the probe refuses deep_rows checkpoints",
-        "tiles": tiles, "mesh": {"bins": mesh.bins(), "summary": mesh.far()},
+        "tiles": tiles, "mesh": {"bins": mesh.bins(), "summary": mesh.far(), "focus": mesh.focus().json()},
+        "selective_heads": selective(reach, &tile_ids),
     }))
 }
 
 #[cfg(test)]
 #[path = "connected_attention_contracts.rs"]
 mod contracts;
+#[cfg(test)]
+#[path = "connected_attention_logit_contracts.rs"]
+mod logit_contracts;
