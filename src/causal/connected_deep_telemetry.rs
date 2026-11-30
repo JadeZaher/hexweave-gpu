@@ -96,6 +96,8 @@ pub(in crate::causal) fn report(
         .collect();
     let result = json!({
         "rows": options.deep_rows,
+        "far": options.deep_far,
+        "reach": super::reach_of(options),
         "credit": options.deep_rows_credit,
         "gate": interval.gates,
         "gate_mean": (!seen.is_empty()).then(|| seen.iter().sum::<f64>() / seen.len() as f64),

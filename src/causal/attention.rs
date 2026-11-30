@@ -36,13 +36,19 @@ impl Cache {
 }
 
 /// Rope distance of row `pos` of `shallow` window rows followed by deep rows: window rows count
-/// back from the newest (distance 0); deep row i is position t-(i+1), distance i+1.
+/// back from the newest (distance 0); deep row i is position t-(i+1), distance i+1 (far deep
+/// rows: the offset of their log span, see `connected_deep::offset`).
 pub(super) fn distance(shallow: usize, pos: usize) -> usize {
     if pos < shallow {
         shallow - 1 - pos
     } else {
-        pos - shallow + 1
+        deep_distance(pos - shallow)
     }
+}
+
+/// Rope distance of deep row `row` under the thread's `deep_far` knob.
+pub(super) fn deep_distance(row: usize) -> usize {
+    super::connected_deep::offset(super::tuning::current().deep_far, row)
 }
 
 /// Attend from one evolving state to the shared byte-plus-position prefix.

@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 pub(super) const LABELS: [&str; 9] = [
     "0-3", "4-7", "8-15", "16-31", "32-63", "64-127", "128-511", "512+", "deep",
 ];
+/// The deep-row bin: rows of earlier positions' outputs (CONNECTED.md §Deep rows).
+pub(super) const DEEP: usize = LABELS.len() - 1;
 /// Bins by distance (excluding `deep`).
 pub(super) const DISTANCE_BINS: usize = 8;
 /// First bin whose rows lie 16 or more bytes back, and the first 32 or more back.
@@ -53,7 +55,7 @@ impl Head {
             mass[bin] += f64::from(p);
             sq[bin] += f64::from(g) * f64::from(g);
         }
-        let (total_rows, total_sq) = (bins.len() as f64, sq.iter().sum::<f64>());
+        let (total_rows, total_sq) = ((bins.len() as f64).max(1.0), sq.iter().sum::<f64>());
         for bin in 0..LABELS.len() {
             self.rows[bin] += rows[bin];
             self.uniform[bin] += rows[bin] / total_rows;

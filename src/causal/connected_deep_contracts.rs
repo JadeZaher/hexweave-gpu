@@ -39,7 +39,7 @@ fn knobs() -> tuning::Scoped {
 }
 
 /// FP32 tile-order sweep waves of 8 with R = 4 deep rows over log-span rope windows.
-fn options(changes: Value) -> Result<Options> {
+pub(super) fn options(changes: Value) -> Result<Options> {
     let mut base = json!({"precision":"fp32","lanes":2,"workers":2,
         "credit_mode":"anchor_exact","route_training":"sweep","wave_order":"tile",
         "anchor_batch":8,"memory_lag":8,"history":false,"prefix_conv":true,"rope":true,"log_spans":true,
@@ -73,12 +73,17 @@ fn arm(root: &Path, corpus: &Corpus, waves: usize) -> Result<(State, Store)> {
     Ok((state, store))
 }
 
-fn train(state: &mut State, store: &mut Store, corpus: &Corpus, waves: usize) -> Result<()> {
+pub(super) fn train(
+    state: &mut State,
+    store: &mut Store,
+    corpus: &Corpus,
+    waves: usize,
+) -> Result<()> {
     let order = (state.options, WaveOrder::Tile);
     (0..waves).try_for_each(|_| unit_in(state, store, corpus, order, 0.003, false).map(drop))
 }
 
-fn text_corpus(root: &Path) -> Result<Corpus> {
+pub(super) fn text_corpus(root: &Path) -> Result<Corpus> {
     let text = b"the cat sat on the mat. a dog ran by; ".repeat(14);
     corpus(&root.join("corpus"), &text[..512])
 }
@@ -267,6 +272,14 @@ fn deep_rows_admission() -> Result<()> {
         (json!({"deep_rows":32,"deep_rows_credit":false}), true),
         (json!({"memory_kind":"trace","history":true}), true),
         (json!({"deep_rows":33}), false),
+        // Far rows: the cache (reach 471 at R = 48), not the window, bounds R; credit stays exact.
+        (json!({"deep_rows":32,"deep_far":true}), true),
+        (json!({"deep_rows":48,"deep_far":true,"deep_rows_credit":false}), true),
+        (json!({"deep_rows":48,"deep_far":true,"window_curriculum":true}), true),
+        (json!({"deep_rows":49,"deep_far":true}), false),
+        (json!({"deep_rows":0,"deep_far":true}), false),
+        (json!({"deep_far":true,"wave_order":"position"}), false),
+        (json!({"deep_far":true,"log_spans":false}), false),
         (json!({"deep_rows":0,"deep_rows_credit":false}), false),
         (json!({"wave_order":"position"}), false),
         (json!({"log_spans":false}), false),
@@ -281,6 +294,14 @@ fn deep_rows_admission() -> Result<()> {
         let valid = options(changes).and_then(|options| options.validate());
         assert_eq!(valid.is_ok(), admitted, "{shown}");
     }
+    // Far is its own run identity (absent when off), and a refusal says what to change.
+    let far = serde_json::to_value(options(json!({"deep_far":true}))?)?;
+    assert_eq!((far["deep_far"].as_bool(), off.get("deep_far")), (Some(true), None));
+    let refusal = options(json!({"deep_rows":49,"deep_far":true}))?.validate().unwrap_err();
+    assert!(refusal.to_string().contains("1..=48 with deep_far"), "{refusal}");
+    assert!(options(json!({"deep_rows":0,"deep_far":true}))?.validate().is_err());
+    let near_cache = serde_json::to_value(Cache::new(4, TILES))?;
+    assert_eq!(near_cache.get("far"), None);
     // The activation estimate counts the deep rows, their probabilities and the cache.
     let geometry = Geometry::candidate();
     let without = estimate_bytes(
@@ -289,13 +310,10 @@ fn deep_rows_admission() -> Result<()> {
         Topology::built(),
         1023,
     );
-    assert!(
-        estimate_bytes(
-            &options(json!({"deep_rows":32}))?,
-            geometry,
-            Topology::built(),
-            1023
-        ) > without
-    );
+    let near = estimate_bytes(&options(json!({"deep_rows":32}))?, geometry, Topology::built(), 1023);
+    assert!(near > without);
+    // Far retains 183 positions per path depth instead of 32: the estimate counts it.
+    let far = options(json!({"deep_rows":32,"deep_far":true}))?;
+    assert!(estimate_bytes(&far, geometry, Topology::built(), 1023) > near);
     Ok(())
 }

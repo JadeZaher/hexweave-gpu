@@ -95,7 +95,7 @@ impl<'a> Replay<'a> {
         if self.context.is_some() && self.warm {
             connected_context::warm_start(start as u64, length) as usize
         } else if let Some(cache) = self.deep.as_ref().filter(|_| self.warm) {
-            start.saturating_sub(cache.rows().saturating_sub(2))
+            start.saturating_sub(cache.reach().saturating_sub(2))
         } else {
             start
         }

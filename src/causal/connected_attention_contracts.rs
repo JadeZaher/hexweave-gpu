@@ -102,7 +102,7 @@ fn probe_walk_equals_the_trainers_sweep_backward_and_leaves_the_checkpoint_uncha
     let mut probe = scratch(&state, &store)?;
     probe.cursor = trained.cursor(offset(&probe, &trained, 0, 8)?)?;
     let (mut trainer, mut visits): (Vec<Option<Vec<f32>>>, usize) = (vec![None; 8], 0);
-    collect(&mut probe, &mut store, &trained, 8, &mut |visit| {
+    collect(&mut probe, &mut store, &trained, (0, 8), &mut |visit| {
         // The first visit of a position seeds the chain with the readout's correction.
         let upstream = trainer[visit.index].get_or_insert_with(|| visit.upstream.to_vec()).clone();
         assert_eq!(visit.upstream, upstream.as_slice(), "adjoint into tile {}", visit.depth);

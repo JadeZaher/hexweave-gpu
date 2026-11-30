@@ -4,6 +4,7 @@
 
 use super::super::connected_anchor::Frame;
 use super::super::connected_config::CreditMode;
+use super::super::connected_deep::{self as deep, Batch};
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
 use super::super::connected_tile_wave::{build, forward};
@@ -23,7 +24,7 @@ mod focus;
 #[path = "connected_attention_bins.rs"]
 mod bins;
 pub(in super::super) use bins::table;
-use bins::{row_bins, Head, LABELS};
+use bins::{bin_of, row_bins, Head, DEEP, LABELS};
 
 /// Positions per tile-major batch.
 const BATCH: usize = 32;
@@ -54,14 +55,9 @@ pub(super) fn attention(
         (1..=1 << 20).contains(&positions),
         "attention probe positions must be in 1..=1048576"
     );
-    let options = config
+    config
         .connected
         .context("attention probe requires connected options")?;
-    // Deep rows need the rolling cache and its batch; the probe attends window rows only.
-    ensure!(
-        options.deep_rows == 0,
-        "attention probe refuses deep_rows checkpoints"
-    );
     super::probe::open(config, checkpoint, geometry, "attention probe")?
         .run(checkpoint, |state, store, corpus| {
             measure(state, store, corpus, positions)
@@ -80,9 +76,11 @@ fn scratch(state: &State, store: &Store) -> Result<State> {
     // Full windows, as evaluation sees them.
     probe.options.window_curriculum = false;
     ensure!(
-        !probe.options.walks() && probe.options.deep_rows == 0,
-        "attention probe follows the sweep path over window rows"
+        !probe.options.walks(),
+        "attention probe follows the sweep path (walk routes pick tiles per block)"
     );
+    // Deep rows read this probe's own warmed cache, never the checkpoint's training stream.
+    probe.deep = deep::fresh(&probe.options, probe.topology.tiles());
     Ok(probe)
 }
 
@@ -93,21 +91,29 @@ fn measure(state: &State, store: &mut Store, corpus: &Corpus, positions: usize) 
     let mut probe = scratch(state, store)?;
     let (tiles, heads) = (probe.topology.tiles(), probe.geometry.heads);
     let mut reach = vec![vec![Head::default(); heads]; tiles];
+    // Far deep rows again, binned by their distance instead of the deep bin.
+    let mut far = reach.clone();
     let (mut done, mut batch) = (0, 0u64);
+    let warm = deep::reach_of(&probe.options);
     while done < positions {
         let size = BATCH.min(positions - done);
-        probe.cursor = corpus.cursor(offset(&probe, corpus, batch, size)?)?;
-        collect(&mut probe, store, corpus, size, &mut |visit| {
+        let first = offset(&probe, corpus, batch, size)?;
+        // Deep rows read earlier positions' outputs, so each batch is preceded by its reach.
+        let lead = warm.min(first as usize);
+        probe.cursor = corpus.cursor(first - lead as u64)?;
+        collect(&mut probe, store, corpus, (lead, size), &mut |visit| {
             let rows = visit.reach.rows;
+            let open = visit.far_bins.len();
             for (head, sums) in reach[visit.depth].iter_mut().enumerate() {
                 let slice = head * rows..(head + 1) * rows;
                 let (p, g) = (&visit.reach.probabilities[slice.clone()], &visit.reach.logit_adjoints[slice]);
                 sums.add(visit.bins, p, g);
+                far[visit.depth][head].add(visit.far_bins, &p[rows - open..], &g[rows - open..]);
             }
         })?;
         (done, batch) = (done + size, batch + 1);
     }
-    report(&probe, &reach, positions)
+    report(&probe, (&reach, &far), positions)
 }
 
 /// Train-stream target index of a batch: hashed, at least a window in (so the window is full).
@@ -131,34 +137,57 @@ pub(super) struct Visit<'a> {
     pub upstream: &'a [f32],
     pub reach: &'a Reach,
     pub bins: &'a [usize],
+    /// The distance bin of each open far deep row (empty for near deep rows or none open).
+    pub far_bins: &'a [usize],
 }
 
-/// One batch tile-major: forward the sweep path, then walk it backward from the readout's
-/// adjoint, handing `observe` each position's visit at every tile (the adjoint passes on as in
-/// training).
+/// One batch tile-major: `lead` warm-up positions (forward only, they fill the deep rows) then
+/// `size` probed ones; forward the sweep path, then walk the probed positions backward from the
+/// readout's adjoint, handing `observe` each one's visit at every tile (the adjoint passes on as
+/// in training; rows of earlier positions get no credit from later ones).
 fn collect(
     probe: &mut State,
     store: &mut Store,
     corpus: &Corpus,
-    size: usize,
+    (lead, size): (usize, usize),
     observe: &mut impl FnMut(&Visit<'_>),
 ) -> Result<()> {
     let options = probe.options;
     let (tiles, width) = (probe.topology.tiles(), probe.geometry.width);
-    let windows = build(probe, corpus, &options, size as u64)?;
+    let all = build(probe, corpus, &options, (lead + size) as u64)?;
+    let held = probe.deep.take();
+    let batch = held
+        .as_ref()
+        .map(|cache| {
+            let keys = (0..(lead + size) as u64)
+                .map(|i| probe.anchors + i)
+                .collect();
+            let starts = all.iter().map(|window| window.start).collect();
+            let lengths: Vec<usize> = all.iter().map(|window| window.prefix.bytes.len()).collect();
+            Batch::windowed(cache, keys, starts, &lengths)
+        })
+        .transpose()?;
     let revisions = store.revisions();
     let walker = Walker::new(probe.topology, None, None);
     let sweep = (revisions.as_slice(), walker, None);
-    let (traces, _, _) = forward(probe, store, &options, sweep, (&windows, None))?;
+    let rows = batch.as_ref().zip(held.as_ref());
+    let (traces, _, _) = forward(probe, store, &options, sweep, (&all, rows))?;
+    probe.deep = held;
+    let (traces, windows) = (&traces[lead..], &all[lead..]);
     ensure!(
         traces.iter().all(|trace| trace.frames.len() == tiles),
         "attention probe expects every position to visit every path tile"
     );
     let mut upstream = Vec::with_capacity(size);
-    for (trace, window) in traces.iter().zip(&windows) {
-        upstream.push(probe.shared.task(&trace.output, window.target)?.input_correction);
+    for (trace, window) in traces.iter().zip(windows) {
+        upstream.push(
+            probe
+                .shared
+                .task(&trace.output, window.target)?
+                .input_correction,
+        );
     }
-    let bins: Vec<Vec<usize>> = windows
+    let window_bins: Vec<Vec<usize>> = windows
         .iter()
         .map(|window| {
             let prefix = &window.prefix;
@@ -174,9 +203,26 @@ fn collect(
                 ensure!(frame.tile == tile_id, "attention probe frame tile mismatch");
                 let memory = &windows[index].prefix.memory;
                 let reach = tile.attention_reach(&frame.cache, memory, &upstream[index])?;
-                let bins = &bins[index];
+                // Open deep rows follow the window rows, each in the deep bin.
+                let open = reach.rows - memory.len() / width;
+                let mut bins = window_bins[index].clone();
+                bins.resize(bins.len() + open, DEEP);
+                let far_bins: Vec<usize> = (0..open * usize::from(options.deep_far))
+                    .map(|row| bin_of(deep::offset(true, row)))
+                    .collect();
                 let upstream_in = upstream[index].as_slice();
-                observe(&Visit { depth, index, tile, frame, memory, upstream: upstream_in, reach: &reach, bins });
+                let (bins, far_bins) = (&bins[..], &far_bins[..]);
+                observe(&Visit {
+                    depth,
+                    index,
+                    tile,
+                    frame,
+                    memory,
+                    upstream: upstream_in,
+                    reach: &reach,
+                    bins,
+                    far_bins,
+                });
                 upstream[index] = reach.input_adjoint;
             }
             Ok(())
@@ -207,11 +253,18 @@ fn selective(reach: &[Vec<Head>], tile_ids: &[usize]) -> Vec<Value> {
 }
 
 /// The JSON report: per tile and head the bins, per-tile means and far summary, the mesh mean.
-fn report(probe: &State, reach: &[Vec<Head>], positions: usize) -> Result<Value> {
+fn report(
+    probe: &State,
+    (reach, far): (&[Vec<Head>], &[Vec<Head>]),
+    positions: usize,
+) -> Result<Value> {
     let path = probe.topology.path();
     let (mut mesh, mut tiles) = (Head::default(), Vec::new());
+    let (mut mesh_far, mut far_tiles) = (Head::default(), Vec::new());
     for (step, heads) in reach.iter().enumerate() {
         let mut tile = Head::default();
+        let mut tile_far = Head::default();
+        far[step].iter().for_each(|sums| tile_far.merge(sums));
         let mut per_head = Vec::new();
         for (head, sums) in heads.iter().enumerate() {
             ensure!(
@@ -225,6 +278,8 @@ fn report(probe: &State, reach: &[Vec<Head>], positions: usize) -> Result<Value>
         tiles.push(json!({"step": step, "tile": path[step].tile, "heads": per_head,
             "bins": tile.bins(), "summary": tile.far(), "focus": tile.focus().json()}));
         mesh.merge(&tile);
+        far_tiles.push(json!({"step": step, "tile": path[step].tile, "bins": tile_far.bins()}));
+        mesh_far.merge(&tile_far);
     }
     let gradient = if probe.options.credit_mode == CreditMode::AnchorExact {
         "trainer anchor_exact adjoint"
@@ -239,8 +294,11 @@ fn report(probe: &State, reach: &[Vec<Head>], positions: usize) -> Result<Value>
         "gradient": gradient,
         "gradient_columns": "grad_norm: L2 norm of the gradient of the next-byte cross-entropy with respect to the softmax logits, restricted to the bin's rows, mean over positions; grad_share: the bin's share of the squared norm",
         "focus_columns": "per position and head: eff_rows = exp(-sum p ln p), max_weight = largest single-row weight; mean and sd over positions (tile and mesh pool positions and heads); *_bin_share: share of samples whose largest-weight (largest-|logit adjoint|) row falls in each bin of bin_labels",
-        "notes": "history (trace memory) feeds pulse and FFN, not the softmax, so it holds no bin; the deep bin is empty because the probe refuses deep_rows checkpoints",
+        "notes": "history (trace memory) feeds pulse and FFN, not the softmax, so it holds no bin; deep rows (deep_rows checkpoints; each batch is preceded by its cache reach in warm-up positions) share the deep bin, which is empty while a tile's gate is 0; the gradient reaches a deep row through its reading position's own adjoint only, with no credit from later positions",
+        "deep_far": probe.options.deep_far,
+        "far_deep_by_distance": "far deep rows only (deep_far): per tile and mesh, the same columns binned by the row's offset (rope distance); mass is absolute (the bins sum to the deep bin's mass), grad_share is the bin's share of the far rows' squared norm",
         "tiles": tiles, "mesh": {"bins": mesh.bins(), "summary": mesh.far(), "focus": mesh.focus().json()},
+        "far_deep_tiles": far_tiles, "far_deep_mesh": mesh_far.bins(),
         "selective_heads": selective(reach, &tile_ids),
     }))
 }

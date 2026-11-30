@@ -145,7 +145,10 @@ impl Replay<'_> {
         let batch = self
             .deep
             .as_ref()
-            .map(|cache| Batch::new(cache, keys.to_vec(), vec![false; keys.len()]))
+            .map(|cache| {
+                let lengths: Vec<usize> = prefixes.iter().map(|p| p.bytes.len()).collect();
+                Batch::windowed(cache, keys.to_vec(), vec![false; keys.len()], &lengths)
+            })
             .transpose()?;
         let rows = batch.as_ref().zip(self.deep.as_ref());
         let revisions = self.store.revisions();

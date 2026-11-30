@@ -68,7 +68,7 @@ impl Tile {
 }
 
 /// Attention reach of one visit for the probe: its softmax weights, the adjoints of the
-/// attention logits and the input adjoint, per head over the window rows.
+/// attention logits and the input adjoint, per head over the window rows then open deep rows.
 pub(in crate::causal) struct Reach {
     pub rows: usize,
     pub probabilities: Vec<f32>,
@@ -140,7 +140,7 @@ impl Tile {
         let input_adjoint =
             attention::backward_rows(self, memory, attention, &adjoint, (None, None), None)?;
         Ok(Reach {
-            rows: memory.len() / self.geometry.width,
+            rows: memory.len() / self.geometry.width + attention.open_rows(self.geometry.width),
             probabilities: attention.probabilities.clone(),
             logit_adjoints,
             input_adjoint,

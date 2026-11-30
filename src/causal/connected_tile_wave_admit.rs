@@ -156,8 +156,8 @@ pub(in crate::causal) fn fleet_bytes(
     } else {
         tiles * super::super::connected_trace::bytes(width)
     };
-    // The rolling deep-row cache (CONNECTED.md §Deep rows).
-    let cache = (tiles - 1) * deep * width * 4;
+    // The rolling deep-row cache: `reach` positions (R near, the farthest row's offset far).
+    let cache = (tiles - 1) * super::super::connected_deep::reach_of(options) * width * 4;
     let wave = positions as u64 * position as u64 * 4;
     wave + (replays * (overlay + cache + lane_state) + scratch_bytes(geometry, topology)) as u64
 }

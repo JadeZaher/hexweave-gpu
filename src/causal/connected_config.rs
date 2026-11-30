@@ -108,6 +108,9 @@ pub(super) struct Options {
     /// Tile order: tile k also attends tile k-1's outputs at the R most recent positions.
     #[serde(skip_serializing_if = "super::connected_deep::is_zero")]
     pub deep_rows: u32,
+    /// Deep rows read the nearest R log-span rows 33+ bytes back, not the R newest positions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deep_far: bool,
     /// Deep-row adjoints reach earlier same-wave positions (false: detached rows).
     #[serde(skip_serializing_if = "is_true")]
     pub deep_rows_credit: bool,
@@ -194,6 +197,7 @@ impl Default for Options {
             trace_credit: true,
             wave_rate_scale: true,
             deep_rows: 0,
+            deep_far: false,
             deep_rows_credit: true,
             batch_visits: true,
             sync_tiles: true,

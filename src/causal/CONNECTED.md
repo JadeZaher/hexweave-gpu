@@ -1296,7 +1296,8 @@ hold; admitted 1..=32) lets the tile at sweep-path depth k >= 1, for position t,
 window rows **plus** the outputs of the path tile at depth k-1 for positions t-1 ... t-R.
 Depth 0 keeps window rows only. `connected.deep_rows_credit` (default true, omitted when
 true) sends deep-row adjoints to earlier same-wave positions; false detaches them (gate and
-type still train). Code: `connected_deep.rs` (gate, rolling cache, sources),
+type still train). `connected.deep_far: true` reads the rows from the nearest log-span positions
+33+ bytes back instead (src/causal/AGENTS.md §Far deep rows). Code: `connected_deep.rs` (gate, rolling cache, sources),
 `connected_deep_wave.rs` (batch rows, pass-4 credit), `connected_deep_admit.rs`,
 `connected_deep_telemetry.rs`, `tile_deep.rs`, `attention.rs` `forward_rows`/`distance`,
 `attention_reverse.rs` (deep-row sink), `connected_tile_wave_backward.rs` (pass 4).
@@ -1421,9 +1422,10 @@ sink (`Tile::attention_reach`), so the resident-tile bound holds and nothing is 
 change to the state fingerprint or snapshot is refused.
 
 - Bins: rows by byte distance of the row's span end from the newest window byte (0 for the
-  newest): 0-3, 4-7, 8-15, 16-31, 32-63, 64-127, 128-511, 512+, plus an always-empty `deep` bin
-  (the probe refuses `deep_rows` checkpoints; history feeds pulse and FFN, not the softmax, so it
-  has no bin). Per tile (path step) and head: `rows` (mean per position), `mass` (softmax weight,
+  newest): 0-3, 4-7, 8-15, 16-31, 32-63, 64-127, 128-511, 512+, plus a `deep` bin (empty without
+  deep rows or while a tile's gate is 0; `deep_far` rows are also reported by distance bin in
+  `far_deep_tiles`/`far_deep_mesh`; see src/causal/AGENTS.md §Far deep rows; history feeds pulse
+  and FFN, not the softmax, so it has no bin). Per tile (path step) and head: `rows` (mean per position), `mass` (softmax weight,
   sums to 1 over the bins), `uniform_share` (the bin's share of rows), `grad_norm`, `grad_share`.
 - Gradient: `Tile::attention_reach` runs the existing backward (post-visit norm, FFN, pulse,
   attention-residual adjoint) and `attention_reverse::logit_adjoints` returns `p_i (g_i - sum p g)`,

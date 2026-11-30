@@ -75,7 +75,9 @@ pub(super) fn wave<S: TrainingSource>(
         .as_ref()
         .map(|cache| {
             let keys = (0..length).map(|i| state.anchors + i).collect();
-            Batch::new(cache, keys, windows.iter().map(|w| w.start).collect())
+            let starts = windows.iter().map(|w| w.start).collect();
+            let lengths: Vec<usize> = windows.iter().map(|w| w.prefix.bytes.len()).collect();
+            Batch::windowed(cache, keys, starts, &lengths)
         })
         .transpose()?;
     let rows = batch.as_ref().zip(held.as_ref());

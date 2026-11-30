@@ -1,6 +1,6 @@
 //! Adjoint of factored single-query attention; see STUDY.md.
 
-use super::attention::{distance, dot, weighted_sum, Cache};
+use super::attention::{deep_distance, distance, dot, weighted_sum, Cache};
 use super::norm;
 use super::tile::Tile;
 use super::tile_gradients::{self as grad, TileGradients, K, O, Q, V};
@@ -169,9 +169,8 @@ fn head_backward(
         *deep.gate += gate_gradient(cache, head, (rows(), probabilities), &summary_adjoint);
         if open > 0 {
             let (scores, probabilities) = (&scores[shallow..], &probabilities[shallow..]);
-            add_prefix(deep.rows, (scores, probabilities), key, &summary_adjoint, |pos| {
-                pos + 1
-            });
+            let parts = (scores, probabilities);
+            add_prefix(deep.rows, parts, key, &summary_adjoint, deep_distance);
         }
     }
     Ok(query)

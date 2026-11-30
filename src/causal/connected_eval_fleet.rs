@@ -3,7 +3,7 @@
 //! `Replay::score_batch` does; only the tile read is shared, so each tile is decoded once per pass.
 
 use super::super::super::connected_anchor::{Frame, Trace};
-use super::super::super::connected_deep::{Batch, Cache as DeepCache};
+use super::super::super::connected_deep::{self as deep, Batch, Cache as DeepCache};
 use super::super::super::connected_signal::Memory;
 use super::super::super::connected_state::State;
 use super::super::super::connected_store::Store;
@@ -122,7 +122,7 @@ pub(in crate::causal) fn score_fleet(
     while next < requests.len() {
         let (mut positions, mut group) = (0, Vec::new());
         while let Some(request) = requests.get(next) {
-            let size = batch.min(request.continuation.len() + 2 + options.deep_rows as usize);
+            let size = batch.min(request.continuation.len() + 2 + deep::reach_of(&options));
             let shape = (positions + size, group.len() + 1, lane_state);
             let bytes = wave::fleet_bytes(&options, geometry, topology, window, shape);
             if !group.is_empty() && bytes > bound {
@@ -168,7 +168,9 @@ fn job(lane: Lane, request: &Request<'_>, window: usize, batch: usize) -> Result
     let first = lane
         .deep
         .as_ref()
-        .map_or(start, |cache| start.saturating_sub(cache.rows().saturating_sub(2)))
+        .map_or(start, |cache| {
+            start.saturating_sub(cache.reach().saturating_sub(2))
+        })
         .max(1);
     ensure!(window > 0 && first < text.len(), "score request has nothing to score");
     let block = lane.walk.as_ref().map(|_| u64::from(lane.state.options.anchor_batch));
@@ -247,7 +249,10 @@ fn begin(job: &mut Job, index: usize, window: usize) -> Result<Chunk> {
     let batch = lane
         .deep
         .as_ref()
-        .map(|cache| Batch::new(cache, keys.clone(), vec![false; keys.len()]))
+        .map(|cache| {
+            let lengths: Vec<usize> = prefixes.iter().map(|p| p.bytes.len()).collect();
+            Batch::windowed(cache, keys.clone(), vec![false; keys.len()], &lengths)
+        })
         .transpose()?;
     // Walk runs: the block's route, decided once from this replay's own previous block.
     let mut block = lane.walk.take();

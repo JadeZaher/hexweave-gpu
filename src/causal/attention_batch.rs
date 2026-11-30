@@ -1,7 +1,9 @@
 //! Factored single-query attention for N positions of one tile, bitwise equal to N calls of
 //! `attention::forward_rows` / `attention_reverse::backward`; see CONNECTED.md §Batched visits.
 
-use super::attention::{distance, dot, gated_softmax, mass_weights, weighted_sum, Cache};
+use super::attention::{
+    deep_distance, distance, dot, gated_softmax, mass_weights, weighted_sum, Cache,
+};
 use super::attention_reverse::{add_prefix, gate_gradient, score_adjoint, DeepSink};
 use super::norm;
 use super::tile::Tile;
@@ -261,7 +263,7 @@ fn heads_backward(
             *deep.gate += gate_gradient(cache, head, (rows, probabilities), summary);
             if open > 0 {
                 let parts = (&score[shallow..], &probabilities[shallow..]);
-                add_prefix(deep.rows, parts, key, summary, |pos| pos + 1);
+                add_prefix(deep.rows, parts, key, summary, deep_distance);
             }
         }
     }

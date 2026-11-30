@@ -125,6 +125,52 @@ open. Keep detailed teaching notes there and source annotations short.
 Archived v3 owner-chain, study, comparison and diagnostic sections:
 `../../archive/src/causal/AGENTS-history.md`.
 
+## Far deep rows
+
+`connected.deep_far: true` (with `deep_rows: R`, 1..=48; default false, omitted from the
+identity) moves where deep rows are read from: not positions t-1 .. t-R (single bytes the window
+already holds, ledger F9) but the positions of the R nearest log-span rows whose newest byte is
+33 or more bytes back. Span `(start, end)` of the window's `log_spans` has its newest byte
+`n - end` bytes behind the newest; the output of tile k-1 at position `t - (n - end)` is the row
+at rope distance `n - end` (the offset). R = 32 reaches offsets 34..=183, R = 48 (the maximum)
+34..=471, R = 16 34..=74. Code: `connected_deep_far.rs` (offsets read off `log_spans(4096)` itself,
+so rows and spans cannot drift), `Cache::sources`, `attention::deep_distance`.
+
+- **The outputs exist; nothing is recomputed.** Core-corpus anchors are dense (anchor n is
+  byte n mod length, `core_corpus.rs` `advance_anchor`) and tile order already pushes every
+  position's pre-step outputs, per path depth, into the rolling cache after each wave. Far
+  rows only retain more of them: the cache keeps the farthest row's offset (183, not 32) per
+  depth, 18 x 183 x width x 4 bytes (1.6 MiB at width 128; 4.1 MiB at R = 48), counted in
+  `fleet_bytes` per replay. Cost per anchor: no extra forward, 18 x width floats copied into
+  the cache (as before) and R more attended rows per tile below the first. Far outputs come
+  from earlier waves' weights, as cached near rows already did (detached).
+- **Fewer rows, never invented ones.** A far row is absent when its position is before the
+  stream start or a key gap (cache cut, as near rows), or its span is outside the window
+  (`offset >= window bytes`, so the curriculum's short windows and the first story bytes get
+  fewer rows). `Batch::windowed` carries each position's window byte count; near rows ignore it.
+- **Distance.** The row's rope distance is its offset: the same table the window row of that
+  span's newest byte uses. Forward, reverse and the batched attention read it through
+  `deep_distance`, which consults the thread's `tuning::Knobs::deep_far` (set by
+  `set_connected`/`Config::knobs`, like `rope`), so the offset table is ambient, not threaded.
+- **Credit.** Unchanged and exact: a far row is `o + tau` of its source position. Cached
+  sources are detached; a same-wave source (only when `anchor_batch` > 33) receives the pass-4
+  adjoint like a near one (contract test: finite differences of gate, type and three far
+  sources, credit on).
+- **Identity.** `deep_far` is in the options identity and in the cache (`far`, omitted when false,
+  so a near cache serializes as before); `Cache::validate` refuses a far cache under plain options
+  and the reverse. Gates and tiles keep `HWCONN05` (a gate is the same object).
+- **Evaluation.** Replays warm up `reach - 2` positions before the first scored byte (near: R - 2,
+  unchanged), so far rows are complete: 181 observed positions before the first scored byte at R = 32,
+  which spends evaluation budget; `connected_eval_fleet` sizes units by the same reach.
+- **Probe.** `probe-attention` accepts deep checkpoints: each batch of 32 is preceded by `reach`
+  forward-only warm-up positions, deep rows share the `deep` bin, and far rows are also reported
+  by distance bin (`far_deep_tiles`, `far_deep_mesh`). Gradient reaches a deep row through its
+  reading position's own adjoint only (no credit from later positions). `probe-rotation` still
+  refuses deep checkpoints.
+- **Not built.** A dense recompute of far positions (unneeded), `deep_far` under walk routes
+  (walk admission refuses deep rows), far rows beyond the 48-row cache bound (a checkpoint holds
+  the cache as JSON floats, about 10 times its bytes).
+
 ## Core v2
 
 Configurations without `connected` select `causal-latent-v2`. The v1 description

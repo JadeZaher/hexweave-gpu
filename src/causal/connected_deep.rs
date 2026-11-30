@@ -15,6 +15,12 @@ pub(super) use admit::{is_zero, validate};
 mod telemetry;
 pub(super) use telemetry::{observe_loss, observe_rows, observe_tile, report};
 
+#[path = "connected_deep_far.rs"]
+mod far;
+pub(super) use far::{offset, reach, reach_of, MAX_FAR_ROWS};
+#[cfg(test)]
+pub(super) use far::FAR_FROM;
+
 #[path = "connected_deep_wave.rs"]
 mod wave;
 pub(super) use wave::{train, Batch, Credit};
@@ -102,12 +108,16 @@ pub(super) enum Source {
     Cached(usize),
 }
 
-/// Rolling session cache: per path depth below the last, the outputs of the last `rows`
-/// positions (newest at the back). Detached; cleared at stream start and on any key gap.
+/// Rolling session cache: per path depth below the last, the outputs of the last `reach` (the
+/// farthest row's offset) positions, newest at the back. Detached; cleared at stream start and
+/// on any key gap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Cache {
     rows: usize,
+    /// Rows read the nearest log-span rows 33+ bytes back (`deep_far`); omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    far: bool,
     newest: Option<u64>,
     depths: Vec<VecDeque<Vec<f32>>>,
 }
@@ -120,18 +130,24 @@ impl Cache {
     }
 
     pub fn new(rows: usize, tiles: usize) -> Self {
+        Self::with(rows, false, tiles)
+    }
+
+    /// A cache of `rows` near or `far` deep rows.
+    pub fn with(rows: usize, far: bool, tiles: usize) -> Self {
         Self {
             rows,
+            far,
             newest: None,
             depths: (0..tiles - 1)
-                .map(|_| VecDeque::with_capacity(rows))
+                .map(|_| VecDeque::with_capacity(reach(far, rows)))
                 .collect(),
         }
     }
 
-    /// Rows per position (R).
-    pub fn rows(&self) -> usize {
-        self.rows
+    /// Positions retained (R near; the farthest row's offset far).
+    pub fn reach(&self) -> usize {
+        reach(self.far, self.rows)
     }
 
     /// Positions held.
@@ -147,7 +163,7 @@ impl Cache {
         }
         for (deque, output) in self.depths.iter_mut().zip(outputs) {
             deque.push_back(output.to_vec());
-            if deque.len() > self.rows {
+            if deque.len() > reach(self.far, self.rows) {
                 deque.pop_front();
             }
         }
@@ -160,11 +176,20 @@ impl Cache {
         &deque[deque.len() - 1 - back]
     }
 
-    /// Where position `index` of a batch with consecutive `keys` and stream-`starts` flags reads
-    /// its deep rows, newest first; a stream start cuts every older row.
-    pub fn sources(&self, keys: &[u64], starts: &[bool], index: usize) -> Vec<Source> {
+    /// Where position `index` of a batch with consecutive `keys`, stream-`starts` flags and
+    /// window byte `lengths` reads its deep rows, newest first; a stream start cuts every older
+    /// row, and a far row also needs its span inside the window (its distance below the length).
+    pub fn sources(
+        &self,
+        (keys, starts, lengths): (&[u64], &[bool], &[usize]),
+        index: usize,
+    ) -> Vec<Source> {
         let mut sources = Vec::with_capacity(self.rows);
-        for j in 1..=self.rows {
+        for row in 0..self.rows {
+            let j = offset(self.far, row);
+            if self.far && j >= lengths[index] {
+                break;
+            }
             if j <= index {
                 if starts[index - j + 1..=index].iter().any(|start| *start) {
                     break;
@@ -189,8 +214,9 @@ impl Cache {
         let length = self.len();
         ensure!(
             self.rows == options.deep_rows as usize
+                && self.far == options.deep_far
                 && self.depths.len() == tiles - 1
-                && length <= self.rows
+                && length <= self.reach()
                 && (length == 0) == self.newest.is_none(),
             "deep-row cache shape mismatch"
         );
@@ -215,7 +241,8 @@ impl Cache {
 
 /// A fresh empty cache exactly when `options.deep_rows` is set.
 pub(super) fn fresh(options: &Options, tiles: usize) -> Option<Cache> {
-    (options.deep_rows > 0).then(|| Cache::new(options.deep_rows as usize, tiles))
+    (options.deep_rows > 0)
+        .then(|| Cache::with(options.deep_rows as usize, options.deep_far, tiles))
 }
 
 #[cfg(test)]
@@ -225,3 +252,7 @@ mod contracts;
 #[cfg(test)]
 #[path = "connected_deep_math_contracts.rs"]
 mod math_contracts;
+
+#[cfg(test)]
+#[path = "connected_deep_far_contracts.rs"]
+mod far_contracts;

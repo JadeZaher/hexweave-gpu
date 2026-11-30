@@ -201,6 +201,7 @@ impl Config {
             rope: self.connected.is_some_and(|o| o.rope),
             prefix_landmark: self.connected.is_some_and(|o| o.prefix_landmark),
             log_spans: self.connected.is_some_and(|o| o.log_spans),
+            deep_far: self.connected.is_some_and(|o| o.deep_far),
             ..Knobs::core(self.rate, self.seed)
         }
     }

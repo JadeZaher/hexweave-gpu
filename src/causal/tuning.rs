@@ -69,6 +69,9 @@ pub(super) struct Knobs {
     /// Tierless log-scale span pooling (`width = max(1, dist / 16)`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub log_spans: bool,
+    /// Deep rows sit at the far log-span offsets (`connected.deep_far`), not at 1..=R.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deep_far: bool,
 }
 
 impl Knobs {
@@ -98,6 +101,7 @@ impl Knobs {
         rope: false,
         prefix_landmark: false,
         log_spans: false,
+        deep_far: false,
     };
 
     /// Core path (causal-latent-v1): latent Adam on tiles and E, greedy routes, pinned forward.
@@ -188,6 +192,7 @@ pub(super) fn set_connected(options: &super::connected_config::Options) {
             rope: options.rope,
             prefix_landmark: options.prefix_landmark,
             log_spans: options.log_spans,
+            deep_far: options.deep_far,
             ..cell.get()
         })
     });

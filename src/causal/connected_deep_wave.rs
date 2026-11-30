@@ -16,18 +16,31 @@ pub(in crate::causal) struct Batch {
 }
 
 impl Batch {
-    /// The sources of every position of a batch of consecutive `keys`.
+    /// `windowed` for near rows, which ignore window lengths.
     pub fn new(cache: &Cache, keys: Vec<u64>, starts: Vec<bool>) -> Result<Self> {
+        let lengths = vec![usize::MAX; keys.len()];
+        Self::windowed(cache, keys, starts, &lengths)
+    }
+
+    /// The sources of every position of a batch of consecutive `keys`, each with a window of
+    /// `lengths` bytes.
+    pub fn windowed(
+        cache: &Cache,
+        keys: Vec<u64>,
+        starts: Vec<bool>,
+        lengths: &[usize],
+    ) -> Result<Self> {
         ensure!(
             !keys.is_empty()
                 && keys.len() == starts.len()
+                && keys.len() == lengths.len()
                 && keys
                     .windows(2)
                     .all(|pair| pair[0].checked_add(1) == Some(pair[1])),
             "deep rows need a batch of consecutive positions"
         );
         let sources = (0..keys.len())
-            .map(|index| cache.sources(&keys, &starts, index))
+            .map(|index| cache.sources((&keys, &starts, lengths), index))
             .collect();
         Ok(Self {
             keys,
