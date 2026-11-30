@@ -16,6 +16,7 @@ mod deep;
 
 #[path = "tile_reverse.rs"]
 mod reverse;
+pub(super) use reverse::Reach;
 
 #[path = "tile_batch.rs"]
 mod batch;

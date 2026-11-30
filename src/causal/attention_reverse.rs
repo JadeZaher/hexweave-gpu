@@ -75,6 +75,32 @@ pub(super) fn backward(
     Ok(result)
 }
 
+/// Per head the adjoints of the softmax logits `p_i (g_i - sum_j p_j g_j)` over the window rows
+/// (then open deep rows), for the attention reach probe; `upstream` is `u`'s adjoint.
+pub(super) fn logit_adjoints(
+    tile: &Tile,
+    memory: &[f32],
+    cache: &Cache,
+    upstream: &[f32],
+) -> Result<Vec<f32>> {
+    let (d, h) = (tile.geometry.width, tile.geometry.heads);
+    let (k, scale) = (d / h, (d as f32).sqrt().recip());
+    let mix = super::tuning::current().attention_mix;
+    let output_adjoint: Vec<_> = upstream.iter().map(|b| mix * b).collect();
+    let attended_adjoint = tile.transpose(O, &output_adjoint, scale)?;
+    let open = cache.open_rows(d);
+    let length = memory.len() / d + open;
+    let mut adjoints = Vec::with_capacity(h * length);
+    for head in 0..h {
+        let mut summary = tile.transpose_rows(V, head * k, k, &attended_adjoint[head * k..(head + 1) * k])?;
+        norm::scale_in_place(&mut summary, scale)?;
+        let probabilities = &cache.probabilities[head * length..(head + 1) * length];
+        let rows = memory.chunks_exact(d).chain(cache.deep.chunks_exact(d).take(open));
+        adjoints.extend(score_adjoint(rows, &summary, probabilities)?);
+    }
+    Ok(adjoints)
+}
+
 fn head_backward(
     tile: &Tile,
     memory: &[f32],

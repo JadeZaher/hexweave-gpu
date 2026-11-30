@@ -5,13 +5,12 @@ use super::super::connected_config::Options;
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
 use super::super::connected_tile_wave::{build, forward};
-use super::super::core_config::{Config, Data};
+use super::super::core_config::Config;
 use super::super::core_corpus::Corpus;
 use super::super::execution::TrainingSource;
 use super::super::geometry::Geometry;
 use super::super::store_api::TileStore;
-use super::super::{connected_checkpoint, tuning};
-use super::{fingerprint, io};
+use super::super::tuning;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -58,52 +57,10 @@ pub(super) fn rotation(
         options.deep_rows == 0,
         "rotation probe refuses deep_rows checkpoints"
     );
-    let Data::Corpus {
-        root,
-        manifest_sha256: manifest,
-        window,
-    } = &config.data
-    else {
-        anyhow::bail!("rotation probe requires a corpus checkpoint");
-    };
-    let mut scratch = io::Scratch::new()?;
-    let source = io::checkpoint_path(&config.out, checkpoint)?;
-    let topology = config.topology()?;
-    connected_checkpoint::check_tile_count(&source, topology)?;
-    let snapshot = scratch.path.join("checkpoints").join(checkpoint);
-    let hash = io::snapshot(&source, &snapshot, geometry, topology)?;
-    tuning::install(config.knobs());
-    let identity = config.identity()?;
-    let loaded = connected_checkpoint::load(
-        &snapshot,
-        &scratch.path,
-        geometry,
-        topology,
-        &identity,
-        options.workers,
-    )?;
-    let state = State::restore(&loaded.payloads, geometry, topology, config.seed)?;
-    ensure!(
-        state.anchors == loaded.anchors && state.options.with_paging(&options) == options,
-        "rotation probe state/options mismatch"
-    );
-    ensure!(
-        &state.cursor.data.manifest_sha256 == manifest,
-        "rotation probe corpus mismatch"
-    );
-    let corpus = Corpus::open(root, manifest, (*window).max(32))?;
-    let mut store = loaded.store;
-    let before = fingerprint(&state, &mut store)?;
-    let mut report = measure(&state, &mut store, &corpus, positions)?;
-    ensure!(
-        before == fingerprint(&state, &mut store)?
-            && hash == io::checkpoint_hash(&snapshot, geometry, topology)?,
-        "rotation probe mutated loaded state or snapshot"
-    );
-    scratch.remove()?;
-    report["checkpoint"] = json!(checkpoint);
-    report["anchors"] = json!(state.anchors);
-    Ok(report)
+    super::probe::open(config, checkpoint, geometry, "rotation probe")?
+        .run(checkpoint, |state, store, corpus| {
+            measure(state, store, corpus, positions)
+        })
 }
 
 /// Every path step's input and output per position, the unskipped loss, and (report half)

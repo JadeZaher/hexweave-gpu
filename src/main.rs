@@ -7,6 +7,7 @@ mod causal_cli;
 
 const USAGE: &str = "hexweave plan --config <path>\nhexweave smoke [--steps 4] [--seed 7]\nhexweave causal plan\nhexweave train --config <core-run.json>\nhexweave complete --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --prompt <text>|--prompt-file <path> [--max-new-bytes 160] [--top-p P [--temperature 1.0] [--seed 0]] [--trace-bytes 0..16] [--feedback generated|prompt-only] [--quantize-audit]\nhexweave reach --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--spans 32]
 hexweave probe-rotation --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 4096]
+hexweave probe-attention --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 256] [--out <file.json>]
 hexweave score --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --input <pairs.jsonl> [--preamble-file <path>]";
 
 fn main() -> Result<()> {
@@ -23,6 +24,7 @@ fn main() -> Result<()> {
         Some("complete") => complete(&args[1..])?,
         Some("reach") => reach(&args[1..])?,
         Some("probe-rotation") => probe_rotation(&args[1..])?,
+        Some("probe-attention") => return probe_attention(&args[1..]),
         Some("score") => score(&args[1..])?,
         Some(command) => bail!("unknown command {command:?}\n{USAGE}"),
     };
@@ -165,6 +167,39 @@ fn probe_rotation(args: &[String]) -> Result<serde_json::Value> {
     let config = config.context("probe-rotation needs --config")?;
     let checkpoint = checkpoint.context("probe-rotation needs --checkpoint")?;
     hexweave::causal::probe_rotation(Path::new(config), checkpoint, positions.unwrap_or(4096))
+}
+
+/// Runs the attention probe, writes its JSON to `--out` when given (else prints it) and prints
+/// the compact table.
+fn probe_attention(args: &[String]) -> Result<()> {
+    let (mut config, mut checkpoint, mut positions, mut out) = (None, None, None, None);
+    for pair in args.chunks(2) {
+        match (pair[0].as_str(), pair.get(1)) {
+            ("--config", Some(value)) if config.is_none() => config = Some(value),
+            ("--checkpoint", Some(value)) if checkpoint.is_none() => checkpoint = Some(value),
+            ("--out", Some(value)) if out.is_none() => out = Some(value),
+            ("--positions", Some(value)) if positions.is_none() => {
+                positions = Some(value.parse().context("invalid positions")?)
+            }
+            _ => bail!(
+                "expected probe-attention --config <path> --checkpoint <name> [--positions N] [--out <file.json>]"
+            ),
+        }
+    }
+    let config = config.context("probe-attention needs --config")?;
+    let checkpoint = checkpoint.context("probe-attention needs --checkpoint")?;
+    let report = hexweave::causal::probe_attention(
+        Path::new(config),
+        checkpoint,
+        positions.unwrap_or(256),
+    )?;
+    let json = serde_json::to_string_pretty(&report)?;
+    match out {
+        Some(path) => std::fs::write(path, json).with_context(|| format!("write {path}"))?,
+        None => println!("{json}"),
+    }
+    println!("{}", hexweave::causal::attention_table(&report));
+    Ok(())
 }
 
 fn score(args: &[String]) -> Result<serde_json::Value> {

@@ -176,6 +176,11 @@ impl Corpus {
         })
     }
 
+    /// Train stream length in bytes.
+    pub fn length(&self) -> u64 {
+        self.length
+    }
+
     /// Train bytes `[start, end)`.
     fn read(&self, start: u64, end: u64) -> Result<Vec<u8>> {
         read_at(&self.train, start, end)
