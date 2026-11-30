@@ -172,20 +172,32 @@ pub(super) fn gather<S: TileStore>(
     trace: &Trace,
     target: u8,
 ) -> Result<Credit> {
+    gather_weighted(shared, store, prefix, trace, (target, 1.0))
+}
+
+/// `gather` with the task gradient scaled by `weight` (`core_mined`); the credit's loss is unweighted.
+pub(super) fn gather_weighted<S: TileStore>(
+    shared: &Shared,
+    store: &mut S,
+    prefix: &Prefix,
+    trace: &Trace,
+    (target, weight): (u8, f32),
+) -> Result<Credit> {
     ensure!(
         store.versions()? == trace.versions,
         "anchor versions changed"
     );
     ensure!(!trace.frames.is_empty(), "empty connected anchor");
-    let task = shared.task(&trace.output, target)?;
+    let task = shared.task_weighted(&trace.output, target, weight)?;
     let mut upstream = task.input_correction;
     let mut corrections = Vec::with_capacity(trace.frames.len());
     let mut gradients = Vec::with_capacity(trace.frames.len());
     let mut adjoint_norms = Vec::with_capacity(trace.frames.len());
     let mut prefix_adjoint = vec![0.0; prefix.memory.len()];
     for frame in trace.frames.iter().rev() {
-        corrections.push(norm::unit_clip(&upstream)?);
-        adjoint_norms.push(super::connected_signal::length(&upstream));
+        let (correction, length) = super::core_mined::unweighted_adjoint(&upstream, weight)?;
+        corrections.push(correction);
+        adjoint_norms.push(length);
         let mut gradient = TileGradients::zeros(shared.geometry, store.topology(), frame.tile)?;
         upstream = store.read(frame.tile, |tile| {
             ensure!(

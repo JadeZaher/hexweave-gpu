@@ -296,7 +296,14 @@ fn anchor<S: TrainingSource>(
     };
     let target = source.anchor_target(&state.cursor)?;
     let clock = std::time::Instant::now();
-    let mut credit = connected_anchor::gather(&state.shared, store, &prefix, &trace, target.byte)?;
+    let weight = source.anchor_weight(&state.cursor);
+    let mut credit = connected_anchor::gather_weighted(
+        &state.shared,
+        store,
+        &prefix,
+        &trace,
+        (target.byte, weight),
+    )?;
     let clock = phase_clock::lap(phase_clock::GATHER, clock);
     super::connected_sections_read::observe(state, store, &prefix, &trace, &mut credit)?;
     let observed_target = state.shared.target_feature(target.byte)?;

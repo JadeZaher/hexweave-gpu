@@ -32,6 +32,9 @@ pub(super) enum Data {
         manifest_sha256: String,
         /// Bytes of context per prediction, at most one less than the geometry's context (1,023 for the candidate).
         window: usize,
+        /// Loss weight on mined far-context positions (`core_mined`); absent means every anchor weighs 1.0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mined_anchors: Option<super::core_mined::Spec>,
     },
 }
 
@@ -163,7 +166,24 @@ impl Config {
             "eval_cases must be in 1..=32"
         );
         ensure!(self.eval_spans >= 1, "eval_spans must be at least 1");
-        if let Data::Corpus { window, .. } = &self.data {
+        if let Data::Corpus {
+            window,
+            mined_anchors,
+            ..
+        } = &self.data
+        {
+            if let Some(spec) = mined_anchors {
+                spec.validate()?;
+                ensure!(
+                    self.connected
+                        .is_some_and(|o| o.credit_mode == super::connected_config::CreditMode::AnchorExact),
+                    "mined_anchors requires connected credit_mode anchor_exact (other modes unit-clip the task gradient)"
+                );
+                ensure!(
+                    self.connected.is_some_and(|o| o.shared.is_none()),
+                    "mined_anchors refuses connected.shared (its write credit is built from unit-clipped adjoints)"
+                );
+            }
             let max_window = if self
                 .connected
                 .is_some_and(|o| (o.prefix_landmark || o.log_spans) && o.rope)
@@ -218,6 +238,13 @@ impl Config {
                             "numerics": self.knobs() });
         if let Some(options) = self.connected {
             value["connected"] = serde_json::to_value(options)?;
+        }
+        if let Data::Corpus {
+            mined_anchors: Some(spec),
+            ..
+        } = &self.data
+        {
+            value["mined_anchors_sha256"] = json!(spec.content_sha256()?);
         }
         // Seven-tile identities predate this key, so only other tile counts record it.
         let tiles = self.topology()?.tiles();

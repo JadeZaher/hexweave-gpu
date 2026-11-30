@@ -178,11 +178,20 @@ impl Shared {
 
     /// Differentiate next-byte loss into the routed state and tied readout matrix E.
     pub fn task(&self, output: &[f32], target: u8) -> Result<Task> {
+        self.task_weighted(output, target, 1.0)
+    }
+
+    /// `task` with the logit gradient scaled by `weight`, so every gradient it feeds scales linearly;
+    /// the returned loss stays unweighted. A weight of exactly 1.0 skips the multiply.
+    pub fn task_weighted(&self, output: &[f32], target: u8, weight: f32) -> Result<Task> {
         let readout = self.readout(output)?;
         let loss = readout.loss(target)?;
         let mut delta = readout.logits;
         norm::softmax(&mut delta)?;
         delta[usize::from(target)] -= 1.0;
+        if weight != 1.0 {
+            delta.iter_mut().for_each(|value| *value *= weight);
+        }
         let scale = self.logit_scale();
         let input = self.embedding_project(&delta, scale)?;
         let input_correction = norm::backward(

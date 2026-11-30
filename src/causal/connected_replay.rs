@@ -163,7 +163,15 @@ pub(super) fn replay_salted<S: TrainingSource>(
         },
     )?;
     let target = source.anchor_target(&cursor)?;
-    let credit = connected_anchor::gather(&state.shared, store, &prefix, &trace, target.byte)?;
+    // A replayed mined anchor keeps the weight of its own position (`core_mined`).
+    let weight = source.anchor_weight(&cursor);
+    let credit = connected_anchor::gather_weighted(
+        &state.shared,
+        store,
+        &prefix,
+        &trace,
+        (target.byte, weight),
+    )?;
     let tiles = trace.frames.iter().map(|frame| frame.tile);
     Ok((credit.loss, tiles.zip(credit.gradients).collect()))
 }

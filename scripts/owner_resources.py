@@ -35,7 +35,7 @@ def process_memory(process) -> dict:
 
 
 class Job:
-    def __init__(self):
+    def __init__(self, limit: int = CHILD_LIMIT):
         if os.name != "nt":
             raise RuntimeError("hard job limits require Windows")
         self.api = kernel()
@@ -45,8 +45,8 @@ class Job:
         limits = ExtendedLimits()
         limits.basic.flags = 0x2000 | 0x0008 | 0x0100 | 0x0200
         limits.basic.active_processes = 1
-        limits.process_memory = CHILD_LIMIT
-        limits.job_memory = CHILD_LIMIT
+        limits.process_memory = limit
+        limits.job_memory = limit
         if not self.api.SetInformationJobObject(self.handle, 9, c.byref(limits), c.sizeof(limits)):
             error = c.WinError(c.get_last_error())
             self.close()

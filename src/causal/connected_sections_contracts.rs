@@ -200,6 +200,11 @@ fn shared_predictions_ignore_labels_at_and_after_their_position() -> Result<()> 
 
 /// The fixed one-visit anchor "the cat" -> ' ' under zero history: prefix, trace and credit.
 fn fixed(state: &State, store: &mut Store) -> Result<(Prefix, Trace, Credit)> {
+    fixed_weighted(state, store, 1.0)
+}
+
+/// `fixed` with the task gradient weighted (`core_mined`).
+fn fixed_weighted(state: &State, store: &mut Store, weight: f32) -> Result<(Prefix, Trace, Credit)> {
     let prefix = state.shared.prefix(b"the cat")?;
     let zeros = vec![0.0; state.geometry.width];
     let start = entry(state.sections.as_ref(), state.geometry, &prefix)?;
@@ -214,7 +219,8 @@ fn fixed(state: &State, store: &mut Store) -> Result<(Prefix, Trace, Credit)> {
         Draw::GREEDY,
         history,
     )?;
-    let credit = connected_anchor::gather(&state.shared, store, &prefix, &trace, b' ')?;
+    let credit =
+        connected_anchor::gather_weighted(&state.shared, store, &prefix, &trace, (b' ', weight))?;
     Ok((prefix, trace, credit))
 }
 
@@ -288,5 +294,44 @@ fn entry_credit_write_lowers_the_loss_on_its_own_input() -> Result<()> {
         before.loss,
         after.loss
     );
+    Ok(())
+}
+
+/// `corpus`'s twin whose offset 0 is a mined position of weight 3 (no normalisation).
+fn mined_twin(root: &Path, train: &[u8]) -> Result<Corpus> {
+    let twin = corpus(root, train)?;
+    std::fs::write(root.join("mined.bin"), 0u64.to_le_bytes())?;
+    let sidecar = json!({"schema":1,"kind":"mined-anchors","count":1,"train_sha256":twin.train_sha256()});
+    std::fs::write(root.join("mined.json"), sidecar.to_string())?;
+    let spec = super::super::core_mined::Spec { path: root.join("mined.bin"), weight: 3.0, normalise: false };
+    let weights = super::super::core_mined::Weights::load(&spec, twin.train_sha256(), twin.length())?;
+    Ok(twin.with_mined(weights))
+}
+
+#[test]
+fn the_weight_scales_only_weight_updating_gradients_fresh_and_replayed() -> Result<()> {
+    let _guard = scoped();
+    let out = fresh("mined-weight")?;
+    let plain = corpus(&out.join("plain"), &text())?;
+    let mined = mined_twin(&out.join("mined"), &text())?;
+    let options = options(json!({"sections":1,"wave":1,"teach":0.0}), 1)?;
+    let (mut state, mut store) = arm(&out.join("run"), &plain, options)?;
+    tuning::set_connected(&options);
+    let (_, _, one) = fixed_weighted(&state, &mut store, 1.0)?;
+    let (_, _, three) = fixed_weighted(&state, &mut store, 3.0)?;
+    let scaled = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - 3.0 * y).abs() <= 1e-5 * (1.0 + x.abs()));
+    assert_eq!(one.loss, three.loss);
+    assert!(scaled(&three.embedding, &one.embedding));
+    assert!(three.gradients[0].values.iter().zip(&one.gradients[0].values).all(|(a, b)| scaled(a, b)));
+    // Predictor and memory inputs are the unweighted corrections and norms.
+    let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-5);
+    assert!(near(&three.corrections[0], &one.corrections[0]));
+    assert!((three.adjoint_norms[0] / one.adjoint_norms[0] - 1.0).abs() < 1e-5);
+    // Replay of position 0 keeps that position's own weight.
+    train(&mut state, &mut store, &plain, 2)?;
+    let (plain_loss, plain_grads) = super::super::connected_replay::replay_salted(&state, &mut store, &plain, 0, 5)?;
+    let (mined_loss, mined_grads) = super::super::connected_replay::replay_salted(&state, &mut store, &mined, 0, 5)?;
+    assert_eq!(plain_loss, mined_loss);
+    assert!(mined_grads[0].1.values.iter().zip(&plain_grads[0].1.values).all(|(a, b)| scaled(a, b)));
     Ok(())
 }

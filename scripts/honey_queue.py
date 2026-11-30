@@ -28,16 +28,19 @@ def note(text):
 
 def settings():
     """Re-reads queue.json so the operator can change it while the queue runs."""
-    return json.loads((HERE / "queue.json").read_text(encoding="utf-8"))
+    config = json.loads((HERE / "queue.json").read_text(encoding="utf-8"))
+    commit_mibs(config)
+    return config
 
 
-def launch(arm, binary=None):
+def launch(arm, binary=None, commit_mib=None):
     """Starts one owner for `arm`, pinning `binary` (a worktree build) when given."""
     environment = dict(os.environ)
     if binary:
         environment["HEXWEAVE_BINARY"] = str((ROOT / binary).resolve())
     return subprocess.Popen(
-        [sys.executable, "-B", "-m", "scripts.core_owner", "--config", f"work/core-runs/{arm}.json"],
+        [sys.executable, "-B", "-m", "scripts.core_owner", "--config", f"work/core-runs/{arm}.json",
+         *(["--child-commit-limit-mib", str(commit_mib)] if commit_mib else [])],
         cwd=ROOT, env=environment,
         stdout=open(HERE / f"{arm}.out", "w"), stderr=open(HERE / f"{arm}.err", "w"))
 
@@ -46,6 +49,30 @@ def entries(config):
     """Arms as {name: binary or None}; an arm is a name or {"name": ..., "binary": ...}."""
     return {(arm["name"] if isinstance(arm, dict) else arm):
             (arm.get("binary") if isinstance(arm, dict) else None) for arm in config["arms"]}
+
+
+def commit_mibs(config):
+    """Per-arm owner commit cap in MiB from an optional `"commit_mib"` key."""
+    caps = {}
+    for arm in config["arms"]:
+        if isinstance(arm, dict) and "commit_mib" in arm:
+            value = arm["commit_mib"]
+            if type(value) is not int or not 512 <= value <= 4096:
+                raise ValueError(f"arm {arm.get('name')!r}: commit_mib must be an int in 512..4096, got {value!r}")
+            caps[arm["name"]] = value
+    return caps
+
+
+def memory_reason(config, candidate_mib, running_mibs, available):
+    """Why free memory blocks a launch, or None; raised-cap arms reserve their full cap (default-cap queues unchanged)."""
+    floor = config["min_available_gb"]
+    reserve = sum(mib for mib in running_mibs if mib > 512) / 1024
+    if candidate_mib == 512 and not reserve:
+        return f"available memory below {floor} GiB" if available < floor else None
+    need = max(floor, 0.25 + candidate_mib / 1024 + reserve)
+    if available < need:
+        return f"raised-cap arms need {need:.2f} GiB, available {available:.2f}"
+    return None
 
 
 RETRIES, QUICK_SECONDS, RETRY_WAIT = 3, 120, 120
@@ -82,7 +109,7 @@ def main():
                 not_before = time.time() + RETRY_WAIT
                 note(f"launch failed {arm} rc={code}; retry {attempts[arm]} of {RETRIES - 1} "
                      f"in {RETRY_WAIT} s")
-        arms = entries(config)
+        arms, caps = entries(config), commit_mibs(config)
         waiting = [arm for arm in arms if arm not in done and arm not in running]
         if not waiting and not running:
             return note("queue finished")
@@ -93,10 +120,10 @@ def main():
         reason = ("STOP" if stop else "earlier run holds the GPU" if lock and (ROOT / lock).exists()
                   else "slots full" if len(running) >= config["parallel"]
                   else "backing off after a launch failure" if time.time() < not_before
-                  else f"available memory below {config['min_available_gb']} GiB"
-                  if available_gb() < config["min_available_gb"] else None)
+                  else memory_reason(config, caps.get(waiting[0], 512) if waiting else 512,
+                                     [caps.get(arm, 512) for arm in running], available_gb()))
         if waiting and reason is None:
-            running[waiting[0]] = (launch(waiting[0], arms[waiting[0]]), time.time())
+            running[waiting[0]] = (launch(waiting[0], arms[waiting[0]], caps.get(waiting[0])), time.time())
             note(f"launch {waiting[0]} (available {available_gb():.1f} GiB, binary {arms[waiting[0]] or 'main'})")
         elif reason != blocked:
             note(f"waiting: {reason}")
@@ -104,4 +131,5 @@ def main():
         time.sleep(config["poll_seconds"])
 
 
-main()
+if __name__ == "__main__":
+    main()

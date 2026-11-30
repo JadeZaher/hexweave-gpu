@@ -144,6 +144,7 @@ pub(super) fn open(
         root,
         manifest_sha256: manifest,
         window,
+        ..
     } = &config.data
     else {
         anyhow::bail!("score probe requires a corpus checkpoint");

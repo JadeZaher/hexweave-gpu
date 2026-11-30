@@ -91,6 +91,7 @@ mod core_drill;
 mod core_eval;
 mod core_gradients;
 mod core_log;
+mod core_mined;
 mod core_redeal;
 mod core_route;
 mod core_schedule;

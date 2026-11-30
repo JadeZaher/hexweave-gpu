@@ -1908,3 +1908,35 @@ word order 54, mirrored families all exactly 30 of 60. Both context-blind.
 30 of 116 rows and all peak at 0 to 3 bytes. **Four times the anchors lowered bits per byte by
 0.40 and moved no mirrored family.** More of the same training is a failed route to the gate at
 this horizon; the horizon in the gate (393,216) is now exhausted for this setting.
+
+### 23.8 Owner ruling on the signal, and what the training text offers (2026-11-30)
+**Ruling (owner):** a training signal is not accepted as honest unless it rewards far lookups as
+well. Applied as: (1) the loss or the anchor choice must contain a part that only improves when
+far context is used; (2) no arm is recorded as an improvement on bits per byte alone; the far
+gain (bits with the last 16 bytes only, minus bits with the full window) and the mirrored pair
+families are reported beside it. The owner also allowed the run owner's commit cap to be raised
+for wave runs (`--child-commit-limit-mib`, default 512, queue key `commit_mib`).
+
+**Critiques.** The match row was rejected (a literal-continuation lookup raises both members of
+a mirrored pair equally). Deep rows never tested contextualised keys at distance (`MAX_ROWS = 32`
+keeps them within 32 bytes); far deep rows are being built (`exp/farkeys`). Residual credit over
+a shared-weight near predictor was rejected (the two objectives pull the same weights in opposite
+directions; test-time scoring changes). Ranked signals: anchors weighted toward near-model
+surprisal; mined mirrored pairs as a batch fraction; residual over a count table; contrast with
+swapped far context (can be gamed by style).
+
+**Counts on the training text** (`scripts/honey_far_headroom.py`, 21.0 MB, 26,247 stories; the
+held-out text is not read):
+- A count model on the last 16 bytes, with backoff, reaches 1.125 bits per byte (optimistic: its
+  counts include the whole text). The model is at 2.0. **Next-byte loss still has about 0.9 bits
+  per byte to gain from near context alone, so it will not reward far lookup for a long time.**
+  This is why bits per byte fell for 393,216 anchors with no far use.
+- A within-story copy predictor adds only 0.023 bits per byte on top of that count model.
+- Mined mirrored material is plentiful: 626,462 sixteen-byte contexts occur with two or more
+  continuations (24.3% of positions); by a crude test (the true next word occurs earlier in its
+  own story), 12.5% to 38.6% of contexts are decidable from far context. Decidable cases are
+  mostly in-story references (a name, a repeated noun).
+- First bytes of words carry 52.7% of the bits on 20% of the bytes; capitalised mid-sentence
+  words cost 5.3 bits each.
+Next arm: a fraction of each wave's anchors drawn from decidable mined contexts (at most a few
+per context, so common contexts do not dominate), on top of far deep rows.

@@ -63,6 +63,7 @@ fn credit(
         mut corrections,
         mut norms,
         prefix: mut prefix_adjoint,
+        ..
     } = adjoint;
     corrections.reverse();
     norms.reverse();

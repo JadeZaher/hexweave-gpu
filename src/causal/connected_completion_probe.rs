@@ -37,6 +37,7 @@ pub(super) fn open(
         root,
         manifest_sha256: manifest,
         window,
+        ..
     } = &config.data
     else {
         anyhow::bail!("{label} requires a corpus checkpoint");

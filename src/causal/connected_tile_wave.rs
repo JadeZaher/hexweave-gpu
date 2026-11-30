@@ -48,6 +48,8 @@ struct Adjoint {
     corrections: Vec<Vec<f32>>,
     norms: Vec<f64>,
     prefix: Vec<f32>,
+    /// The position's task-gradient weight, divided out of `corrections` and `norms` (`core_mined`).
+    weight: f32,
 }
 
 /// The five passes of a tile-order wave of `length` positions; returns the mean loss.
@@ -93,7 +95,11 @@ pub(super) fn wave<S: TrainingSource>(
     let tasks = traces
         .iter()
         .zip(&windows)
-        .map(|(trace, window)| state.shared.task(&trace.output, window.target))
+        .map(|(trace, window)| {
+            state
+                .shared
+                .task_weighted(&trace.output, window.target, window.weight)
+        })
         .collect::<Result<Vec<_>>>()?;
     phase_clock::tile_lap(phase_clock::TASK, started);
     let clock = lap(phase_clock::GATHER, clock);

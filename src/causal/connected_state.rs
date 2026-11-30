@@ -63,6 +63,19 @@ pub(super) struct Counters {
     /// Anchor waves completed and tiles they stepped (CONNECTED.md §Anchor waves); omitted at 0.
     #[serde(default, skip_serializing_if = "Waves::is_unused")]
     pub waves: Waves,
+    /// Anchors drawn from the mined index and their summed loss (`core_mined`); omitted at 0.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub mined_anchors: u64,
+    #[serde(default, skip_serializing_if = "is_zero_sum")]
+    pub mined_loss_sum: f64,
+}
+
+fn is_zero_count(value: &u64) -> bool {
+    *value == 0
+}
+
+fn is_zero_sum(value: &f64) -> bool {
+    *value == 0.0
 }
 
 impl Counters {

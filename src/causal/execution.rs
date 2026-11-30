@@ -16,6 +16,16 @@ pub(super) trait TrainingSource {
     fn anchor_target(&self, cursor: &Cursor) -> Result<AnchorTarget>;
     fn advance_anchor(&self, cursor: &mut Cursor) -> Result<()>;
 
+    /// Whether the anchor at `cursor` was drawn a mined position (`core_mined`); false by default.
+    fn is_mined(&self, _cursor: &Cursor) -> bool {
+        false
+    }
+
+    /// Multiplier on the anchor's task gradient (`core_mined`); 1.0 by default.
+    fn anchor_weight(&self, _cursor: &Cursor) -> f32 {
+        1.0
+    }
+
     /// Rebuilds the cursor of an earlier training anchor for replay; sources refuse by default.
     fn replay_cursor(&self, _supervised_targets: u64) -> Result<Cursor> {
         anyhow::bail!("training source cannot replay past anchors")
