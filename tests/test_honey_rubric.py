@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts import honey_judge, honey_pairs_check, honey_preamble, honey_rubric
+from scripts import honey_judge, honey_pairs_check, honey_pairs_report, honey_preamble, honey_rubric
 
 
 def pair(name, family, context="x" * 40, good=" the cat sat", bad=" sat the cat"):
@@ -100,7 +100,7 @@ class CorpusScopeTest(unittest.TestCase):
                 self.assertEqual(calls, [(["s1", "s2"], Path("preamble-story.bin"))])
                 self.assertEqual((row["items"], row["registers"], row["overall"]["n"]), (2, ["story"], 2))
                 self.assertEqual(row["continuations"], 4)
-                self.assertEqual(row["pair_set"], "story-360-v4")
+                self.assertEqual(row["pair_set"], "story-360-v5")
                 self.assertNotIn("other_registers", row)
                 calls.clear()
                 row = honey_rubric.sentence_scores("r", "a1", Path("score.exe"), fitted, "in-register", preambles,
@@ -152,7 +152,8 @@ class ReferenceCacheTest(unittest.TestCase):
 
     def test_mirrored_pairs_report_both_one_and_none_correct_with_ties_as_wrong(self):
         """Pair rates come from partner ids; a tie is wrong and counted; the Wilson interval brackets the rate."""
-        rows = [{"id": name, "family": "a", "bits_good": good, "bits_bad": bad, "correct": good < bad}
+        rows = [{"id": name, "family": "a", "bits_good": good, "bits_bad": bad, "correct": good < bad,
+                 "bytes_good": 4, "bytes_bad": 4}
                 for name, good, bad in (("p1", 1, 2), ("p2", 1, 2), ("q1", 1, 2), ("q2", 3, 3), ("r1", 4, 2), ("r2", 5, 2))]
         mirrors = {"p1": "p2", "p2": "p1", "q1": "q2", "q2": "q1", "r1": "r2", "r2": "r1"}
         rates = honey_rubric.pair_rates(rows, mirrors)
@@ -160,6 +161,15 @@ class ReferenceCacheTest(unittest.TestCase):
                          (3, 1, 1, 1, 1))
         low, high = honey_rubric.wilson(3, 6)
         self.assertTrue(0.18 < low < 0.5 < high < 0.82, (low, high))
+        report = {"overall": {"n": 6, "correct": 3}, "families": {"a": {"n": 6, "correct": 3}}, "items": rows}
+        labels = {"p1": "x", "p2": "x", "q1": "y", "q2": "y", "r1": "y", "r2": "y"}
+        family = honey_rubric.sentence_row(report, {"overall": {"n": 6, "correct": 3}, "families": {}},
+                                           mirrors, labels)["families"]["a"]
+        self.assertEqual({label: (part["correct"], part["n"], part["both_correct"]) for label, part in family["split"].items()},
+                         {"x": (2, 2, 1), "y": (1, 4, 0)}, "sub-scores keep their own pair rates")
+        self.assertFalse(family["shortcut_suspect"])
+        self.assertTrue(honey_pairs_report.shortcut_suspect({"n": 10, "accuracy": 0.9, "both_correct_rate": 0.5}),
+                        "high accuracy with few pairs both right is flagged")
 
 
 class JudgeRoundTripTest(unittest.TestCase):
@@ -196,7 +206,7 @@ class PairsCheckTest(unittest.TestCase):
     words = "the cat sat on mat and then dog ran fox hid in box rat"
     vocabulary = set(words.split())
     counts = {"the": 100, "cat": 50, "sat": 40, "dog": 60, "ran": 45, "rat": 1}
-    rules = {**honey_pairs_check.RULES["story-360-v4"], "per_family": 2, "template_limit": 1, "repetition_limit": 0,
+    rules = {**honey_pairs_check.RULES["story-360-v5"], "subsets": {}, "subset_minimum": {}, "per_family": 2, "template_limit": 1, "repetition_limit": 0,
              "function_limit": 0, "gender_band": {}, "recent_band": {}, "cue_median": {"a": 20}, "far_items": {"a": 2},
              "first_band": {}, "last_clause_band": {}, "sentiment_limit": {}, "near_items": {}}
 
@@ -210,8 +220,8 @@ class PairsCheckTest(unittest.TestCase):
                                        self.families)[0]
 
     def test_a_balanced_set_passes_and_each_rule_refuses_a_broken_set(self):
-        """Each v2, v3 and v4 rule (mirroring, word_order form, one-sided words, context repetition, heuristic bands,
-        cue distance, sentiment balance, candidates present) refuses a set breaking it; a case may tighten a rule of
+        """Each v2-v5 rule (mirroring, word_order form, one-sided words, context repetition, heuristic bands,
+        cue distance, sentiment balance, candidates present, subset labels and minimums) refuses a set breaking it; a case may tighten a rule of
         the v4 set to show its band; without bigram bits the bands fail rather than pass."""
         first, second = "the cat sat on the mat and then the dog ran", "the fox hid in the box and then the rat ran"
         ok = [dict(pair("a1", "a", first, good=" the cat ran", bad=" the dog ran"), mirror="a2", cue="sat"),
@@ -248,7 +258,11 @@ class PairsCheckTest(unittest.TestCase):
                  ("sentiment balance", 0, dict(sentiment="good"), "sentiment favours", {"sentiment_limit": {"a": 0}}),
                  ("sentiment label", 0, dict(sentiment="happy"), "must be one of", {"sentiment_limit": {"a": 6}}),
                  ("candidate absent", 0, dict(candidates=["cat", "owl"]), "'owl' does not occur"),
-                 ("identical mirror context", 1, dict(context=first), "identical context")]
+                 ("identical mirror context", 1, dict(context=first), "identical context"),
+                 ("subset value", 0, dict(subset="odd"), "subset 'odd' must be one of", {"subsets": {"a": ("x",)}}),
+                 ("subset outside its families", 2, dict(subset="x"), "has no subsets", {"subsets": {"a": ("x",)}}),
+                 ("subset minimum", 0, dict(subset="x"), "subset x has 1 items, below 2",
+                  {"subsets": {"a": ("x",)}, "subset_minimum": {"a": {"x": 2}}})]
         for label, index, change, expected, *rules in cases:
             broken = [dict(item) for item in ok]
             if change is None:
@@ -261,9 +275,9 @@ class PairsCheckTest(unittest.TestCase):
         self.assertTrue(any("no bigram" in problem for problem in unscored), unscored)
 
     def test_the_shipped_pair_sets_have_the_required_shape(self):
-        """mixed-240-v1: 240 items, 40 per family; story-360-v2/v3/v4: 360 story items, 60 per family."""
+        """mixed-240-v1: 240 items, 40 per family; story-360-v2 to v5: 360 story items, 60 per family."""
         for name, total, per_family in (("mixed-240-v1", 240, 40), ("story-360-v2", 360, 60), ("story-360-v3", 360, 60),
-                                        ("story-360-v4", 360, 60)):
+                                        ("story-360-v4", 360, 60), ("story-360-v5", 360, 60)):
             lines = honey_rubric.PAIR_SETS[name].read_text(encoding="utf-8").splitlines()
             items = [json.loads(line) for line in lines]
             self.assertEqual(len(items), total, name)
@@ -273,7 +287,7 @@ class PairsCheckTest(unittest.TestCase):
 
     def test_a_stories_only_corpus_defaults_to_the_story_set(self):
         """The pair set follows the registers unless chosen; the row label marks a file override."""
-        self.assertEqual(honey_rubric.pair_set_for(["story"]), "story-360-v4")
+        self.assertEqual(honey_rubric.pair_set_for(["story"]), "story-360-v5")
         self.assertEqual(honey_rubric.pair_set_for(["story", "wiki"]), "mixed-240-v1")
         self.assertEqual(honey_rubric.pair_set_for(["story"], "mixed-240-v1"), "mixed-240-v1")
         with mock.patch.dict("os.environ", {"HEXWEAVE_PAIRS": "subset.jsonl"}):
