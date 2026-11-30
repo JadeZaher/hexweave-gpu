@@ -1830,3 +1830,17 @@ largest weight about 0.3) peak at 0 to 3 and 16 to 31 bytes.
 **Copy diagnostic** (probe corpora, not candidate data): `copy24` (`<24 letters>|<same>`, copy
 distance 25, optimum about 2.35 bits per byte, context-blind about 4.5) and `copyvar` (lengths
 20 to 40), t1s settings, running. Generator `scripts/honey_copy_corpus.py`.
+
+**Corrected context ablation** (`reach2-*`, after review fixes: same-story context only, 400
+positions, 48-byte target, one pre-declared test of whole-story context against k = 16):
+| true context kept | t1s @ 98,304 | I1 @ 98,304 |
+|---|---|---|
+| 0 | 2.612 | 2.691 |
+| 8 | 2.566 | 2.651 |
+| 16 | 2.559 | 2.648 |
+| 64 | 2.559 | 2.647 |
+| 256 | 2.562 | 2.651 |
+| whole story | 2.565 | 2.651 |
+Whole story against 16 bytes: t1s 0.006 worse (se 0.002), I1 0.003 worse (se 0.002). The story
+separator was not the cause of the flat curve: context beyond 16 bytes does not help either
+checkpoint. The whole window is worth about 0.05 bits per byte.
