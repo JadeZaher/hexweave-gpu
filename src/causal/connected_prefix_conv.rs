@@ -154,16 +154,20 @@ fn check_length(shared: &super::shared::Shared, len: usize) -> Result<()> {
     } else {
         shared.geometry.context
     };
-    ensure!((1..=max_bytes).contains(&len), "invalid visible prefix length");
+    ensure!(
+        (1..=max_bytes).contains(&len),
+        "invalid visible prefix length"
+    );
     Ok(())
 }
 
 /// Position-free embedding columns of `bytes`.
 pub(super) fn columns(shared: &super::shared::Shared, bytes: &[u8]) -> Result<Vec<Vec<f32>>> {
-    bytes
+    let table = super::connected_embedding_columns::table(shared)?;
+    Ok(bytes
         .iter()
-        .map(|&byte| shared.embedding_column(usize::from(byte)))
-        .collect()
+        .map(|&byte| table[usize::from(byte)].clone())
+        .collect())
 }
 
 /// Pre-RMS row `position` of a window with embedding `columns`: its column, its position and
@@ -252,7 +256,7 @@ pub(super) fn accumulate_span(
     end: usize,
     row: &[f32],
     gradient: &mut [f32],
-    conv_grad: Option<&mut [f32]>,
+    (conv_grad, columns): (Option<&mut [f32]>, &[Vec<f32>]),
 ) -> Result<()> {
     let mut conv_grad = conv_grad;
     for i in start..end {
@@ -261,7 +265,7 @@ pub(super) fn accumulate_span(
             gradient[j * super::geometry::VOCAB + byte] += value;
         }
         if let (Some(w), Some(cg)) = (&prefix.conv_weights, conv_grad.as_deref_mut()) {
-            add_row_gradient(shared, &prefix.bytes, i, row, w, gradient, cg)?;
+            add_row_gradient(shared, &prefix.bytes, i, row, w, gradient, (cg, columns))?;
         }
     }
     Ok(())
@@ -275,14 +279,14 @@ pub(super) fn add_row_gradient(
     row: &[f32],
     weights: &[f32],
     gradient: &mut [f32],
-    conv_grad: &mut [f32],
+    (conv_grad, columns): (&mut [f32], &[Vec<f32>]),
 ) -> Result<()> {
     let d = shared.geometry.width;
     let lags = offsets_for_len(weights.len(), d)?;
     for (tap, &lag) in lags.iter().enumerate() {
         if let Some(prev) = i.checked_sub(lag) {
             let prev_byte = usize::from(bytes[prev]);
-            let prev_col = shared.embedding_column(prev_byte)?;
+            let prev_col = &columns[prev_byte];
             let offset = tap * d;
             for j in 0..d {
                 gradient[j * super::geometry::VOCAB + prev_byte] += weights[offset + j] * row[j];

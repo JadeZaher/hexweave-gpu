@@ -26,6 +26,9 @@ mod connected_context;
 mod connected_context_gate;
 mod connected_decode;
 mod connected_deep;
+mod connected_embedding_columns;
+#[cfg(test)]
+mod speed_contracts;
 mod connected_eval;
 mod connected_eval_config;
 mod connected_gain;

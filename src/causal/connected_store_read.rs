@@ -67,7 +67,7 @@ impl<R: Read> Reader<R> {
             let chunk = buffer[..count].chunks_exact(4);
             values.extend(chunk.map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
             ensure!(
-                values[first..].iter().all(|value| value.is_finite()),
+                super::norm::all_finite(&values[first..]),
                 "nonfinite connected latent"
             );
         }

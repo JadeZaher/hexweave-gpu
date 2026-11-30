@@ -73,9 +73,13 @@ impl Store {
         self.heat[id] += 1.0;
     }
 
-    /// The idle cached entry with the least heat; ties keep oldest-first order.
+    /// The idle cached entry with the least heat; ties keep oldest-first order. Under `recency`
+    /// the oldest entry (`cached` is in return order): least recently used.
     pub(super) fn coldest(&self) -> usize {
         let mut best = 0;
+        if self.recency {
+            return best;
+        }
         for (index, lease) in self.cached.iter().enumerate() {
             if self.heat[lease.tile.id] < self.heat[self.cached[best].tile.id] {
                 best = index;

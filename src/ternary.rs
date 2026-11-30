@@ -75,7 +75,13 @@ impl TernaryMatrix {
     pub fn from_packed(rows: usize, cols: usize, bytes: &[u8]) -> Result<Self> {
         let len = checked_length(rows, cols)?;
         ensure!(bytes.len() == len.div_ceil(4), "packed length mismatch");
-        for index in 0..len {
+        // A 2-bit field is 3 exactly when both its bits are set: one branchless scan of whole bytes.
+        let whole = &bytes[..len / 4];
+        let invalid = whole
+            .iter()
+            .fold(0u8, |bad, byte| bad | (byte & (byte >> 1) & 0x55));
+        ensure!(invalid == 0, "invalid packed trit");
+        for index in 4 * whole.len()..len {
             ensure!(
                 (bytes[index / 4] >> ((index % 4) * 2)) & 3 != 3,
                 "invalid packed trit"
@@ -124,6 +130,17 @@ impl TernaryMatrix {
     pub fn value(&self, index: usize) -> Result<i8> {
         ensure!(index < self.len(), "ternary index out of bounds");
         Ok(self.read(index))
+    }
+
+    /// Sets trit `index` to `value` in place (same packing as `from_values`); true if it changed.
+    pub fn replace(&mut self, index: usize, value: i8) -> Result<bool> {
+        ensure!(
+            index < self.len() && (-1..=1).contains(&value),
+            "invalid ternary write"
+        );
+        let changed = self.read(index) != value;
+        self.write(index, value);
+        Ok(changed)
     }
 
     /// Read an unscaled column without a one-hot vector or full matrix decode.

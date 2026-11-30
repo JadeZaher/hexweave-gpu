@@ -14,8 +14,7 @@ use super::connected_store::Store;
 use super::connected_update::UpdateMetrics;
 use super::connected_walk as walk;
 use super::execution::TrainingSource;
-use super::norm;
-use super::shared::{Shared, Task};
+use super::shared::Task;
 use anyhow::{ensure, Result};
 use std::time::Instant;
 
@@ -34,6 +33,10 @@ pub(super) use admit::{
 #[path = "connected_tile_wave_forward.rs"]
 mod passes;
 pub(super) use passes::{build, forward, Window};
+
+#[path = "connected_tile_wave_credit.rs"]
+mod credit;
+use credit::credits;
 
 #[path = "connected_tile_wave_backward.rs"]
 mod reverse;
@@ -125,12 +128,7 @@ pub(super) fn wave<S: TrainingSource>(
     state.deep = held;
     let clock = Instant::now();
     let started = clock;
-    let credits = windows
-        .iter()
-        .zip(tasks)
-        .zip(adjoints)
-        .map(|((window, task), adjoint)| credit(&state.shared, window, task, adjoint))
-        .collect::<Result<Vec<_>>>()?;
+    let credits = credits(&state.shared, &windows, (tasks, adjoints), options.workers)?;
     phase_clock::tile_lap(phase_clock::CREDIT, started);
     let clock = lap(phase_clock::GATHER, clock);
     let (loss, visited) = positions(
@@ -167,39 +165,6 @@ fn walker(state: &mut State, options: &Options) -> (walk::Walker, Option<walk::W
         }
         _ => (walk::Walker::new(state.topology, None, None), None),
     }
-}
-
-/// Pass 5a: a position's window adjoint into its E, conv and gate credit, as `gather` ends.
-fn credit(shared: &Shared, window: &Window, task: Task, adjoint: Adjoint) -> Result<Credit> {
-    let Adjoint {
-        upstream,
-        mut corrections,
-        mut norms,
-        prefix: mut prefix_adjoint,
-    } = adjoint;
-    corrections.reverse();
-    norms.reverse();
-    let final_row = prefix_adjoint.len() - shared.geometry.width;
-    let upstream = super::connected_sections_read::entry_adjoint(None, upstream)?;
-    norm::add(&mut prefix_adjoint[final_row..], &upstream)?;
-    let mut embedding = task.embedding_gradient;
-    let prefix = &window.prefix;
-    let conv_gradient =
-        shared.add_prefix_gradient_with_conv(prefix, &prefix_adjoint, &mut embedding)?;
-    let gate_gradient =
-        super::connected_context_gate::gradient(prefix, &prefix_adjoint, shared.geometry.width)?;
-    Ok(Credit {
-        loss: task.loss,
-        corrections,
-        gradients: Vec::new(),
-        embedding,
-        bias_gradient: task.bias_gradient,
-        output_rms: task.output_rms,
-        adjoint_norms: norms,
-        read_adjoint: None,
-        gate_gradient,
-        conv_gradient,
-    })
 }
 
 /// Pass 5b: per position in cursor order the position-order bookkeeping (observe and publish,
