@@ -28,7 +28,9 @@ def note(text):
 
 def settings():
     """Re-reads queue.json so the operator can change it while the queue runs."""
-    return json.loads((HERE / "queue.json").read_text(encoding="utf-8"))
+    config = json.loads((HERE / "queue.json").read_text(encoding="utf-8"))
+    commit_mibs(config)
+    return config
 
 
 def launch(arm, binary=None, commit_mib=None):
@@ -51,8 +53,26 @@ def entries(config):
 
 def commit_mibs(config):
     """Per-arm owner commit cap in MiB from an optional `"commit_mib"` key."""
-    return {arm["name"]: arm["commit_mib"] for arm in config["arms"]
-            if isinstance(arm, dict) and arm.get("commit_mib")}
+    caps = {}
+    for arm in config["arms"]:
+        if isinstance(arm, dict) and "commit_mib" in arm:
+            value = arm["commit_mib"]
+            if type(value) is not int or not 512 <= value <= 4096:
+                raise ValueError(f"arm {arm.get('name')!r}: commit_mib must be an int in 512..4096, got {value!r}")
+            caps[arm["name"]] = value
+    return caps
+
+
+def memory_reason(config, candidate_mib, running_mibs, available):
+    """Why free memory blocks a launch, or None; raised-cap arms reserve their full cap (default-cap queues unchanged)."""
+    floor = config["min_available_gb"]
+    reserve = sum(mib for mib in running_mibs if mib > 512) / 1024
+    if candidate_mib == 512 and not reserve:
+        return f"available memory below {floor} GiB" if available < floor else None
+    need = max(floor, 0.25 + candidate_mib / 1024 + reserve)
+    if available < need:
+        return f"raised-cap arms need {need:.2f} GiB, available {available:.2f}"
+    return None
 
 
 RETRIES, QUICK_SECONDS, RETRY_WAIT = 3, 120, 120
@@ -89,7 +109,7 @@ def main():
                 not_before = time.time() + RETRY_WAIT
                 note(f"launch failed {arm} rc={code}; retry {attempts[arm]} of {RETRIES - 1} "
                      f"in {RETRY_WAIT} s")
-        arms = entries(config)
+        arms, caps = entries(config), commit_mibs(config)
         waiting = [arm for arm in arms if arm not in done and arm not in running]
         if not waiting and not running:
             return note("queue finished")
@@ -100,10 +120,10 @@ def main():
         reason = ("STOP" if stop else "earlier run holds the GPU" if lock and (ROOT / lock).exists()
                   else "slots full" if len(running) >= config["parallel"]
                   else "backing off after a launch failure" if time.time() < not_before
-                  else f"available memory below {config['min_available_gb']} GiB"
-                  if available_gb() < config["min_available_gb"] else None)
+                  else memory_reason(config, caps.get(waiting[0], 512) if waiting else 512,
+                                     [caps.get(arm, 512) for arm in running], available_gb()))
         if waiting and reason is None:
-            running[waiting[0]] = (launch(waiting[0], arms[waiting[0]], commit_mibs(config).get(waiting[0])), time.time())
+            running[waiting[0]] = (launch(waiting[0], arms[waiting[0]], caps.get(waiting[0])), time.time())
             note(f"launch {waiting[0]} (available {available_gb():.1f} GiB, binary {arms[waiting[0]] or 'main'})")
         elif reason != blocked:
             note(f"waiting: {reason}")
@@ -111,4 +131,5 @@ def main():
         time.sleep(config["poll_seconds"])
 
 
-main()
+if __name__ == "__main__":
+    main()

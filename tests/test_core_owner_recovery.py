@@ -253,6 +253,24 @@ class CoreOwnerRecoveryTest(unittest.TestCase):
         self.assertTrue((self.out / "STOP").exists())
         self.assertTrue((self.out / "report.json").exists())
 
+    def test_raised_commit_limit_reaches_wait_attempt_and_own_on_restart(self):
+        limit = 2048 * 1024**2
+        self.host["available_physical_bytes"] = owner.FLOOR + limit
+        seen = []
+        def own(path, config, out, binary, host, attempt=None, limit=None):
+            seen.append(limit)
+            self.clock.now += 10
+            reason, terminal = ("owner_memory_stop", "stopped") if len(seen) == 1 else ("deadline", "deadline")
+            return self.recorded_attempt(path, config, out, binary, attempt, len(seen) * 10,
+                                         reason, terminal, token=attempt)
+        with (mock.patch.object(owner, "own", side_effect=own),
+              mock.patch.object(recovery, "wait_ready", wraps=recovery.wait_ready) as wait,
+              mock.patch.object(recovery, "attempt", wraps=recovery.attempt) as attempt):
+            self.assertEqual(owner.launch(self.path, False, recovery.Policy(), limit), 0)
+        self.assertEqual(seen, [limit, limit])
+        self.assertEqual(wait.call_args.args[4], owner.FLOOR + limit)
+        self.assertTrue(all(call.args[-1] == limit for call in attempt.call_args_list))
+
     def test_only_clean_memory_stops_retry_and_restarts_are_bounded(self):
         cases = [("owner_memory_stop then owner_killed_after_grace", "stopped", 1, 10, 1),
                  ("owner_error: OSError", "stopped", 1, 10, 1),
