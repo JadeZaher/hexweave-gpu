@@ -1844,3 +1844,18 @@ positions, 48-byte target, one pre-declared test of whole-story context against 
 Whole story against 16 bytes: t1s 0.006 worse (se 0.002), I1 0.003 worse (se 0.002). The story
 separator was not the cause of the flat curve: context beyond 16 bytes does not help either
 checkpoint. The whole window is worth about 0.05 bits per byte.
+
+**Copy diagnostic results** (held-out bits per byte; optimum for `copy24` about 2.35,
+context-blind about 4.5):
+| Arm | 16,384 | 32,768 | 49,152 | 65,536 | 81,920 | 98,304 |
+|---|---|---|---|---|---|---|
+| copy24 (distance 25) | 4.857 | 4.036 | 2.711 | 2.711 | 2.693 | 2.688 |
+| copyvar (distance 21 to 41) | 4.898 | 4.839 | 4.822 | 4.788 | 4.747 | 4.712 |
+Attention probe at 98,304: copy24 has heads with 1.9 to 4.3 effective rows and largest weight
+0.59 to 0.80, peaked in the 16 to 31 byte bin (tiles 12, 16, 7, 18); copyvar has heads with 4.5
+to 6.2 effective rows peaked at 32 to 63 bytes. The stories checkpoints have none below 30
+effective rows. So the mechanism forms sharp far-reading heads within about 50,000 anchors when
+the task rewards one lookup plainly; a content-matched lookup forms far more slowly; on stories
+no such head has formed by 98,304 anchors. `eff_rows` of the most selective heads is the cheap
+early signal for an arm learning to retrieve.
+Rates x4 (s5): 2.498 at 65,536 against 2.442 for x2, so the best rate is near x2.
