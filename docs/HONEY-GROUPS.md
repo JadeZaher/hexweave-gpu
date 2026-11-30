@@ -1782,11 +1782,20 @@ second version restricted to same-story context with more positions is being run
 1. One anchor is one supervised byte prediction. A run to the bench line has 98,304 supervised
    predictions in total; the n-gram yardstick was fit on 10,000,000.
 2. Window rows are never transformed: byte embedding, prefix convolution, then `log_spans`
-   pooling with width `(dist/16).max(1)`. Rows more than 16 bytes back are means over two or
-   more positions. The measured reach is 16 bytes.
+   pooling with width `(dist/16).max(1)` (`connected_landmark.rs:95`). Integer division makes
+   the width 1 for every distance below 32, so rows 16 to 31 bytes back are single raw bytes and
+   are still unused. **Pooling therefore does not explain the 16-byte reach** (an earlier draft
+   of this section said it did; corrected after the design critique).
 
-**Working diagnosis:** what backpropagation through a causal transformer supplies and this model
-lacks is (i) every position supervised on every pass and (ii) every position's transformed state
-serving as context for later positions. Discriminating arms queued: t1s continued to 393,216
-anchors (does reach grow with supervised count: it went 2 to 16 bytes between 32,768 and 98,304)
-and r0 raw rows (no span pooling). Design under critique: dense waves (section 24 when settled).
+**Working diagnosis after critique:** too few supervised predictions is the reading that fits
+(reach grew 2 to 16 bytes between 32,768 and 98,304 anchors; the model is 0.9 bits per byte
+behind a 4-byte n-gram inside 3 bytes of context, where composition and pooling play no part).
+Not yet excluded: local credit failing to train attention toward far rows. Dense waves as first
+proposed (previous-tile outputs as extra rows) is **not built**: deep rows already tested that
+inside 32 bytes (F9), and the cost is per supervised position (about 20 ms, against under 1 ms of
+arithmetic by estimate), not the window build (1.7% of time), so more rows per query makes it
+worse. Next, in order: (1) probe attention mass and gradient by row distance on the 98,304
+checkpoint; (2) profile the per-position time; (3) by the outcome, either cut per-position
+overhead and use the existing consecutive dense supervision (`tail_queries`, `anchor_batch`),
+or build a match row (previous occurrence of the last 4 to 8 bytes, one extra raw row).
+Arms queued meanwhile: t1s continued to 393,216 anchors; r0 raw rows (tests pooling beyond 32).
