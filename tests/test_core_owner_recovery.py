@@ -92,7 +92,7 @@ class CoreOwnerRecoveryTest(unittest.TestCase):
     def test_retry_keeps_lock_binary_options_and_remaining_budget(self):
         attempts = []
         original = self.path.read_bytes()
-        def own(path, config, out, binary, host, attempt=None):
+        def own(path, config, out, binary, host, attempt=None, limit=None):
             self.assertTrue((out / "OWNER.lock").exists())
             self.assertEqual(binary.read_bytes(), b"current build")
             self.assertEqual(check.read(path), config)
@@ -264,7 +264,7 @@ class CoreOwnerRecoveryTest(unittest.TestCase):
             with self.subTest(reason=reason, duration=duration):
                 self.case(f"terminal-{index}")
                 calls = []
-                def own(path, config, out, binary, host, attempt=None):
+                def own(path, config, out, binary, host, attempt=None, limit=None):
                     calls.append(config)
                     self.clock.now += duration
                     anchors = config["anchors"] if terminal == "completed" else len(calls) * 10
