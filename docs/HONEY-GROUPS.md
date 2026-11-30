@@ -1799,3 +1799,34 @@ checkpoint; (2) profile the per-position time; (3) by the outcome, either cut pe
 overhead and use the existing consecutive dense supervision (`tail_queries`, `anchor_batch`),
 or build a match row (previous occurrence of the last 4 to 8 bytes, one extra raw row).
 Arms queued meanwhile: t1s continued to 393,216 anchors; r0 raw rows (tests pooling beyond 32).
+
+### 23.6 Rate arms, attention by distance, and the copy diagnostic (2026-11-29, evening)
+Bench line, all with rate scaling off (reference for this table: t1s 2.408):
+| Arm | Change | 32,768 | 65,536 | 98,304 |
+|---|---|---|---|---|
+| s3 | all three rates x0.5 | 3.330 | 2.899 | 2.669 |
+| t1s | none | 3.065 | 2.635 | 2.408 |
+| s2 | all three rates x2 | 2.953 | 2.442 | 2.290 |
+| s4 | `slice_mode: full` | 3.007 | 2.594 | 2.360 |
+| m3 | trace memory, full slice, scaling on | 3.119 | 2.700 | 2.447 |
+Bits per byte is monotone in the rate over a 4x range and has not turned: the reference was
+under-stepped. Queued: s5 (x4), s7 (x8), s6 (x2 with full slice). Full slice stacks with rate
+scaling off (-0.048). m3 equals m0 and m1: no memory kind moves the result under full slice.
+
+**Attention by row distance** (`hexweave probe-attention`, merged `a54118b`; 256 positions, 116
+rows per window; the gradient is the trainer's `anchor_exact` adjoint at the attention logits):
+| | I1 @ 32,768 | I1 @ 98,304 | t1s @ 98,304 |
+|---|---|---|---|
+| attention mass beyond 16 bytes (uniform share 0.862) | 0.775 | 0.714 | 0.696 |
+| gradient share beyond 16 bytes | 0.659 | 0.604 | 0.594 |
+| effective rows attended per head, of 116 | 73.9 | 59.2 | 55.2 |
+| mean largest single-row weight | 0.083 | 0.144 | 0.165 |
+Attention reaches far rows and gradient reaches them too, so local credit starving far rows is
+excluded. Attention is diffuse: a head spreads over about half the window, which averages rows
+and cannot retrieve a specific earlier word. It is sharpening with training (73.9 to 59.2
+effective rows) and faster with rate scaling off. The most selective heads (tiles 2 and 15 to 18,
+largest weight about 0.3) peak at 0 to 3 and 16 to 31 bytes.
+
+**Copy diagnostic** (probe corpora, not candidate data): `copy24` (`<24 letters>|<same>`, copy
+distance 25, optimum about 2.35 bits per byte, context-blind about 4.5) and `copyvar` (lengths
+20 to 40), t1s settings, running. Generator `scripts/honey_copy_corpus.py`.
