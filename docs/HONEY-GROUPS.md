@@ -885,6 +885,7 @@ outcome; (4) tuning arms that test that. An idea is dropped only by the owner.
 | `context_rows` (earlier pilot) | 0.65 bits per byte worse (CONNECTED.md:1667-1669) | final-output states added into rows at full scale with no credit to their writers; positions disturbed | gate from zero, per-depth states, credit, aligned positions | D1 arms Dd / De (16.4); `context_rows` with gate at 0 as a fourth arm if D1 helps |
 | Tile order T1, early phase | 4.450 at 16k against 4.039; 3.970 against 3.879 at 32k | curriculum rate scaling shrinks early tile steps; shared weights step once per wave; memory reads lag a wave | scaling off; shared steps more often | T1s (scaling off); shared steps every 8 positions; N = 16 |
 | Record memory under tile order | all positions read the same 32 records, about two positions old | capacity 32 and 64-epoch expiry bound what a wave can see | memory sized to the wave; traces | M0 / M1 / M3 (section 14); capacity and expiry raised together |
+| Deep rows R = 32 on stories (F9) | off / detached / credit: 2.521 / 2.520 / 2.519 against 2.516, band 0.005; gates opened to 0.02-0.43 | the row repeats what the tile already has (R0: 98% identity) and nothing in the target needs clause-level content from it | rows that carry new information; a measure that needs it | deep rows from the last path tile; R = 128; on top of scaling-off; judged by the mirrored pair score (23.1) |
 
 ### 16.6 R0 result (2026-11-29): rotation probe on T1 at 49,152 anchors
 `work/probes/r0-t1-a49152.json`; 1,024 training-stream positions, fit on 512, reported on 512.
@@ -1677,3 +1678,63 @@ in-register filler, on two seeds:
 - the judged sentence score on samples agreeing in direction;
 - reached within the current bench-line ladder (98,304 -> 196,608 -> 393,216 anchors).
 What counts as a competitive anchor count beyond that ladder is left to the owner.
+
+## 23. Stories-only bench line: first arms, the gate instrument, and the context-blindness reading (2026-11-29)
+
+### 23.1 Arms at 98,304 anchors (stories corpus, tile order, N = 32, held-out bits per byte)
+| Arm | Change from the reference | 32,768 | 65,536 | 98,304 |
+|---|---|---|---|---|
+| I1 reference, seed 7 | none | 3.198 | 2.770 | 2.516 |
+| i1n, seed 8 | seed | 3.182 | 2.766 | 2.521 |
+| d0 | `history: false` | 3.200 | 2.761 | 2.521 |
+| dd | deep rows 32, detached | 3.198 | partial | 2.520 |
+| de | deep rows 32, with credit | 3.198 | 2.759 | 2.519 |
+| m0 | `slice_mode: full`, `history: false` | 3.120 | 2.700 | 2.448 |
+| t1s | `wave_rate_scale: false` | 3.065 | 2.635 | 2.408 |
+Seed band on stories: 0.005 at the bench line.
+
+- **Rate scaling off (t1s): -0.108.** The largest effect measured in this series, from one setting.
+  Follow-ups queued: s1n (seed 8), s2 (all rates x2), s3 (all rates x0.5), s4 (plus full slice).
+- **Full slice (m0): -0.068**, with history off. History off alone (d0) moved nothing, so the gain
+  is attributed provisionally to the full slice; m1 (records, full slice) separates the two.
+- **Deep rows: failed experiment (ledger F9).** Off, detached and with credit all land inside the
+  seed band. The mass gates did open (final values between 0.02 and 0.43 across tiles in both
+  arms), so the input was used and bought nothing in bits per byte.
+  *Failure hypothesis:* a deep row carries the previous tile's output at a neighbouring position,
+  which R0 showed is 98% the same as what the tile already receives; it adds little new
+  information, and with exact credit only along the route there is no pressure to make it carry
+  clause-level content. *What could change the outcome:* rows that carry something the tile does
+  not already have (the final-depth state of earlier positions, or a compressed trace), and a
+  target that needs it. *Tuning arms:* deep rows fed from the last path tile instead of tile k-1;
+  R = 128 with the 23.3 probe as the measure; deep rows on top of t1s; judge by the mirrored
+  pair score, not bits per byte.
+
+### 23.2 The gate instrument: story-360 (pair set versions 2 to 5)
+The original 240-pair set could not judge stories-only arms: 25-27 story items per family, bigram
+floors between 31% and 89%, unequal lengths. Rebuilt as 360 story items, 60 per family, equal
+length, mirrored outside word order (two contexts with the same ending and the continuations
+swapped, so a context-blind model scores exactly 50%). Three independent reviews each found a
+shallow rule that solved a family; each is now a checker statistic with an enforced band
+(`scripts/honey_pairs_rules.py`): nearest and first gendered word, last clause alone, most recent
+candidate, context-word repetition, sentiment labels. Version 5 adds 20 same-gender reference
+items and 12 contrast controls and reports sub-scores and mirrored both-correct rates. Rows record
+`sentence.pair_set`; rows from different versions are never compared. Docs:
+`docs/pairs-v2..v5-20261129.md`.
+Known limits: pronoun agreement measures reflexive binding; reference outside the same-gender
+subset measures binding by gender or repeated name; sentiment and cue fields are author-labelled.
+Statistics: at 60 items, 60% (36/60) is p = 0.08 against chance; 63% (38/60) is the smallest
+significant floor; the natural unit is the mirrored pair (12 of 30 both correct for 95%).
+**Open with the owner:** raise the family floor to 63% and add the both-correct pair measure.
+
+### 23.3 First reading: the reference is context-blind at clause distance
+I1 at 98,304 anchors, story-360-v4: word order 49/60 (82%, floor 48%); pronoun agreement 30/60;
+reference 29/60; cause and effect 30/60; contrast 29/60; completion 29/60; overall 196/360.
+Every mirrored family is at 50%: the model prefers the same continuation for both contexts of a
+pair, so text 25-50 bytes before the answer has no measurable effect on its choice. Earlier
+above-floor readings on the 240 set were cues inside the continuations.
+Bits per byte fell from 3.2 to 2.5 over the same run with no change here, so bits per byte does
+not rank arms on the gate. Consequence for the queue: every arm is scored on story-360 at the
+bench line; an arm that moves any mirrored family off 50% outranks one that only lowers bits per
+byte. A context ablation curve (`scripts/honey_reach.py`: bits on true text against the number
+of true context bytes kept) is being measured on I1 and t1s to find how far back predictions
+depend on the input.
