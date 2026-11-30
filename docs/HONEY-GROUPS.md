@@ -1859,3 +1859,52 @@ the task rewards one lookup plainly; a content-matched lookup forms far more slo
 no such head has formed by 98,304 anchors. `eff_rows` of the most selective heads is the cheap
 early signal for an arm learning to retrieve.
 Rates x4 (s5): 2.498 at 65,536 against 2.442 for x2, so the best rate is near x2.
+
+### 23.7 Overnight arms: long run, wave size, raw rows, walk, seven tiles (2026-11-30)
+Held-out bits per byte, stories corpus. Arms marked (s) have rate scaling on and compare with I1
+(2.516); the others have it off and compare with t1s (2.408) or s2 (2.290).
+| Arm | Change | 32,768 | 65,536 | 98,304 | Anchors per second |
+|---|---|---|---|---|---|
+| s5 | rates x4 | 2.934 | 2.498 | 2.346 | 27.7 |
+| s6 | rates x2, full slice | 2.922 | 2.457 | **2.260** | 18.3 |
+| w64 | rates x2, wave 64 | 3.004 | 2.534 | 2.355 | 34.3 |
+| r0 | raw rows, window 512, no pooling | 3.072 | 2.678 | 2.507 | 16.3 |
+| g7 (s) | 7 tiles (radius 1) | 3.506 | 2.868 | 2.672 | 69.4 |
+| l1 (s) | walk, 7 of 19 tiles | 3.901 | 3.192 | 2.884 | 42.2 |
+| l2 (s) | walk + inversion | 3.915 | 3.261 | 2.922 | 61.1 |
+| l4 (s) | walk + turn | 3.920 | 3.213 | 2.910 | 63.1 |
+| l5 (s) | walk + both | 3.915 | 3.261 | 2.922 | 62.8 |
+Anchors per second depend on how many runs shared the machine and are not like for like.
+
+**Long run (t1s continued):** 2.408 at 98,304; 2.249 at 196,608; 2.062 at 294,912; 2.004 at
+393,216. Bits per byte keep falling with no sign of a floor.
+
+- **Best setting so far: rates x2 with the full slice (s6), 2.260.** Second seed owed.
+- **Wave 64 (w64): failed experiment at equal anchors** (2.355 against 2.290 for wave 32, both at
+  rates x2). It ran faster, so at equal wall time it may be level or ahead; the speeds above were
+  taken under different load, so this is not settled. *Tuning arm:* w64 and s2 alone on the
+  machine, compared at equal seconds.
+- **Raw rows (r0): failed experiment** (2.507 against 2.408). Giving every byte of a 512 window
+  its own row is worse than pooled rows over 4,095 bytes, so pooling is not what hides far context.
+- **Walk arms (l1 to l5): failed experiments at equal anchors** (0.37 to 0.41 worse than the
+  sweep). *Failure hypothesis:* a walk trains 7 of 19 tiles per anchor, so each tile receives
+  about a third of the updates; the comparison at equal tile-updates has not been made. l2 and
+  l5 are identical to three decimals at every checkpoint, which suggests the turn setting has no
+  effect once inversion is on; to be checked in code. *Tuning arms:* walk with rate scaling off
+  and rates x2; walk compared at 3x the anchors.
+- **Seven tiles (g7): 0.156 worse than 19 tiles at equal anchors, at several times the speed.**
+  The tile-count dial works end to end. *Tuning arm:* g7 with rate scaling off, compared at equal
+  seconds.
+- **Not run:** 37 tiles (my config error: `connected evaluation budget must be in 10..=600
+  seconds`; the queue halted on it), rates x8 (behind the halt), N = 128 (stopped by the owner's
+  512 MiB commit cap, as were waves of 128 and 256).
+
+**Pair set (story-360-v5) at 98,304:** s2 word order 53, mirrored families 28 to 31 of 60; s6
+word order 54, mirrored families all exactly 30 of 60. Both context-blind.
+
+**Long run at 393,216 anchors (2.004 bits per byte), story-360-v5:** word order 52; agreement
+30 (0 both correct); reference 30 (1); cause and effect 30 (1); contrast 30 (0); completion 30
+(0). Attention probe: 35.7% effective rows on average; the five most selective heads span 28 to
+30 of 116 rows and all peak at 0 to 3 bytes. **Four times the anchors lowered bits per byte by
+0.40 and moved no mirrored family.** More of the same training is a failed route to the gate at
+this horizon; the horizon in the gate (393,216) is now exhausted for this setting.
