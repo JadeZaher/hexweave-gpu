@@ -1173,6 +1173,8 @@ docs/HONEY-GROUPS.md §19, worktree `speed2`):
 - Tile-order runs evict the least recently returned idle tile (`Store::recency`): a sweep and
   its reverse reuse only the last tiles touched, so a wave of 19 tiles loads 30 bundles instead
   of 33 under the visit-heat policy. Bytes on disk and every verification are unchanged.
+  Training stores under tile order evict least recently used; evaluation and resume stores keep
+  the heat policy.
 
 ### Batched visits
 `connected.batch_visits` (default true; never serialized, so never run identity, and a resume

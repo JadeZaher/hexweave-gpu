@@ -111,3 +111,36 @@ fn in_place_trit_writes_pack_like_a_rebuild() {
         assert!(TernaryMatrix::from_packed(rows, cols, &bad).is_err());
     }
 }
+
+#[test]
+fn commit_packs_like_the_old_decode_and_repack() {
+    for (rows, cols, start, length) in [(3, 7, 2, 15), (3, 7, 0, 21), (1, 5, 1, 4)] {
+        let mut matrix = TernaryMatrix::new(rows, cols, 4).unwrap();
+        let weights = values(7, length);
+        let mut latent = Latent {
+            weights: weights.clone(),
+            moments: vec![0.0; 2 * length],
+            step: 1,
+        };
+        // Zero deltas keep some trits unchanged; large ones flip others (incl. the final byte).
+        let delta: Vec<f32> = (0..length)
+            .map(|i| if i % 3 == 0 { 0.0 } else { 1.5 * (i as f32 - 6.0).signum() })
+            .collect();
+        let mut trits: Vec<i8> = (0..matrix.len())
+            .map(|i| matrix.value(i).unwrap())
+            .collect();
+        let (keep, cap) = (0.99, 100.0);
+        let committed =
+            super::connected_update_scale::commit(&mut matrix, &mut latent, start, &delta, keep, cap)
+                .unwrap();
+        let mut expected = 0;
+        for (i, weight) in latent.weights.iter().enumerate() {
+            let trit = super::connected_adam::trit(*weight);
+            expected += usize::from(trits[start + i] != trit);
+            trits[start + i] = trit;
+        }
+        let rebuilt = TernaryMatrix::from_values(rows, cols, &trits).unwrap();
+        assert_eq!(matrix.packed_bytes(), rebuilt.packed_bytes());
+        assert_eq!(committed.transitions, expected);
+    }
+}

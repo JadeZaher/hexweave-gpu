@@ -92,6 +92,7 @@ fn moments_rows(
     delta: &mut [f32],
     (rate, b1, b2): (f64, f64, f64),
 ) -> usize {
+    debug_assert!(moments.len() >= 2 * gradient.len() && delta.len() >= gradient.len());
     let mut opposed = 0;
     let pairs = moments
         .chunks_exact_mut(2)
