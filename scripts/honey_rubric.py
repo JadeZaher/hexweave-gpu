@@ -12,11 +12,13 @@ passage, and rows say which was used. --cross-register also runs each register a
 Reads only the public training text. See docs/HONEY-GROUPS.md section 18 and docs/rubric-judge.md.
 Runs, corpora and binaries are found in the main checkout when this is a worktree (HEXWEAVE_DATA_ROOT
 overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides);
-Pair sets (docs/pairs-v4-20261129.md): a stories-only corpus scores `story-360-v4` by default, any other
-corpus `mixed-240-v1`; --pair-set picks one (`story-360-v2` and `story-360-v3` stay loadable), and each row
+Pair sets (docs/pairs-v5-20261129.md): a stories-only corpus scores `story-360-v5` by default, any other
+corpus `mixed-240-v1`; --pair-set picks one (`story-360-v2` to `story-360-v4` stay loadable), and each row
 records its `pair_set` (never compare across). Per family a row carries the item accuracy with its 95% Wilson interval, the tie count
 (ties count as wrong) and, for mirrored sets, the both-correct / one-correct / both-wrong rates of the pairs.
-v3/v4 family `pronoun_agreement` is the one the gate's "agreement" threshold applies to.
+v3-v5 family `pronoun_agreement` (shown as "reflexive binding") is the one the gate's "agreement" threshold
+applies to. v5 rows add sub-scores by `subset` (reference, contrast) and `sentiment` (cause_effect) and a
+per-family `shortcut_suspect` flag (scripts/honey_pairs_report.py); `table --families` prints them.
 HEXWEAVE_PAIRS names another pair file (a subset for a quick check); the row's pair_set then says so.
 The vocabulary, floor, ceiling and preambles of a run come from its own training corpus (data.root of
 its config), cached under work/rubric/<corpus-name>-<path hash>/ with the corpus path, train.txt size and
@@ -27,7 +29,7 @@ corpus, and rows with different reference corpora are not comparable. A corpus w
 import argparse, collections, hashlib, json, math, os, pathlib, random, re, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import honey_judge, honey_preamble  # noqa: E402
+import honey_judge, honey_pairs_report, honey_preamble  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -47,7 +49,8 @@ OUT = pathlib.Path(os.environ.get("HEXWEAVE_RUBRIC_OUT") or DATA / "work/rubric"
 PAIR_SETS = {"mixed-240-v1": ROOT / "datasets/rubric/minimal_pairs.jsonl",
              "story-360-v2": ROOT / "datasets/rubric/story_pairs_v2.jsonl",
              "story-360-v3": ROOT / "datasets/rubric/story_pairs_v3.jsonl",
-             "story-360-v4": ROOT / "datasets/rubric/story_pairs_v4.jsonl"}
+             "story-360-v4": ROOT / "datasets/rubric/story_pairs_v4.jsonl",
+             "story-360-v5": ROOT / "datasets/rubric/story_pairs_v5.jsonl"}
 GATE_FAMILY = {"pronoun_agreement": "agreement"}   # gate thresholds named "agreement" apply to pronoun_agreement
 PAIRS = pathlib.Path(os.environ.get("HEXWEAVE_PAIRS") or PAIR_SETS["mixed-240-v1"])
 DEFAULT_CORPUS_NAME = "mixed-tiny-wiki"
@@ -226,8 +229,8 @@ def reference(fitted, corpus=None, registers=honey_preamble.REGISTERS):
 
 
 def pair_set_for(registers, chosen=None):
-    """The pair-set version: `chosen`, else story-360-v4 for a stories-only corpus, else mixed-240-v1."""
-    return chosen or ("story-360-v4" if list(registers) == ["story"] else "mixed-240-v1")
+    """The pair-set version: `chosen`, else story-360-v5 for a stories-only corpus, else mixed-240-v1."""
+    return chosen or ("story-360-v5" if list(registers) == ["story"] else "mixed-240-v1")
 
 
 def pair_set_label(name):
@@ -321,9 +324,18 @@ def placed_reasoning(value, floor):
     return 100.0 * min(1.0, max(0.0, (value - floor) / (1.0 - floor))) if floor < 1.0 else 0.0
 
 
-def sentence_row(report, floor_tally, mirrors=None):
+def split_entry(rows, mirrors):
+    """{n, correct, accuracy, wilson, ties, pair rates} of scored item rows."""
+    counts = {"n": len(rows), "correct": sum(bool(row["correct"]) for row in rows)}
+    return {**counts, "accuracy": accuracy(counts), "wilson": wilson(counts["correct"], counts["n"]),
+            **pair_rates(rows, mirrors)}
+
+
+def sentence_row(report, floor_tally, mirrors=None, labels=None):
     """Per-family and overall accuracy (with Wilson interval, ties and mirrored-pair rates), bigram floor and
-    placed reasoning score from a `hexweave score` report; `mirrors` maps item id to partner id."""
+    placed reasoning score from a `hexweave score` report; `mirrors` maps item id to partner id, `labels` item
+    id to its subset or sentiment label (families split by it carry `split`); each family gets its display
+    name and `shortcut_suspect` (honey_pairs_report)."""
     empty = {"n": 0, "correct": 0}
     model, floor_reading = length_tallies(report.get("items", [])), length_tallies(floor_tally.get("items", []))
 
@@ -338,6 +350,13 @@ def sentence_row(report, floor_tally, mirrors=None):
                            "floor_correct": base["correct"], "floor": accuracy(base)}
         value.update(wilson=wilson(counts["correct"], counts["n"]),
                      **pair_rates(report.get("items", []), mirrors or {}, family))
+        if family is not None:
+            value.update(display=honey_pairs_report.DISPLAY_NAMES.get(family, family),
+                         shortcut_suspect=honey_pairs_report.shortcut_suspect(value))
+            split = honey_pairs_report.split_scores(report.get("items", []), labels or {}, family,
+                                                    lambda rows: split_entry(rows, mirrors or {}))
+            if split:
+                value["split"] = split
         return {**value, "reason": placed_reasoning(value["accuracy"], value["floor"])}
     return {"overall": entry(report["overall"], floor_tally["overall"]),
             "families": {name: entry(report["families"][name], floor_tally["families"].get(name, empty), name)
@@ -401,16 +420,17 @@ def sentence_scores(run, checkpoint, binary, fitted, padding, preambles, cross=F
     pair_set = pair_set_for(registers, pair_set)
     items = load_pairs(pair_set)
     mirrors = {item["id"]: item["mirror"] for item in items if item.get("mirror")}
+    labels = honey_pairs_report.labels_of(items)
     scored = [item for item in items if item["register"] in registers]
     floor = bigram_tally(scored, fitted["bigram"])
     by_register = {register: [item for item in scored if item["register"] == register] for register in registers}
     if padding == "fixed-passage":
         reports, facts = timed_scores(run, checkpoint, binary, [(scored, None)])
-        row = sentence_row(reports[0], floor, mirrors)
+        row = sentence_row(reports[0], floor, mirrors, labels)
     else:
         jobs = [(by_register[register], preambles[register]["path"]) for register in registers]
         reports, facts = timed_scores(run, checkpoint, binary, jobs)
-        row = sentence_row(merge_tallies(reports), floor, mirrors)
+        row = sentence_row(merge_tallies(reports), floor, mirrors, labels)
         if cross and len(registers) == 2:
             others = [(by_register[register], preambles[honey_preamble.opposite(register)]["path"])
                       for register in registers]
@@ -549,8 +569,8 @@ def score(run, checkpoint, binary=None, padding="in-register", cross=False, all_
     return row
 
 
-def table():
-    """One row per scored run."""
+def table(families=False):
+    """One row per scored run; `families` adds its per-family lines (display names, sub-scores, shortcut flag)."""
     rows = [row for row in (json.loads(path.read_text(encoding="utf-8")) for path in sorted(OUT.glob("*-a0*.json")))
             if "run" in row]
     width = max((len(row["run"]) for row in rows), default=10)
@@ -571,6 +591,8 @@ def table():
               f"{(row.get('sentence') or {}).get('items', '-'):<4} "
               f"{(row.get('reference_corpus') or {}).get('name', DEFAULT_CORPUS_NAME + '?')}  "
               f"{(row.get('sentence') or {}).get('pair_set', 'mixed-240-v1?')}")
+        for line in honey_pairs_report.family_lines(row.get("sentence") or {}) if families else ():
+            print(line)
     print("language and its parts: 0 = byte-bigram samples, 100 = real training text")
     print("reason: 0 = byte-bigram accuracy on the minimal pairs (chance if lower), 100 = all correct; "
           "sent-acc: raw % correct; pad: reg = in-register preambles, fixed = fixed passage "
@@ -627,9 +649,10 @@ def main():
     scoring.add_argument("--all-registers", action="store_true",
                          help="also score the items of registers the corpus lacks, apart (fixed passage)")
     scoring.add_argument("--pair-set", choices=sorted(PAIR_SETS),
-                         help="pair set (default: story-360-v4 for a stories-only corpus, else mixed-240-v1)")
+                         help="pair set (default: story-360-v5 for a stories-only corpus, else mixed-240-v1)")
     scoring.add_argument("--score-binary", help="binary with `score` (default: newest work/bins/sentence-score-*.exe)")
-    commands.add_parser("table")
+    tabling = commands.add_parser("table")
+    tabling.add_argument("--families", action="store_true", help="per-family lines under each run")
     exporting = commands.add_parser("judge-export")
     exporting.add_argument("out")
     exporting.add_argument("runs", nargs="+")
@@ -656,7 +679,7 @@ def main():
     elif arguments.command == "judge-import":
         print(json.dumps(judge_import(arguments.ratings, arguments.key), indent=1))
     else:
-        table()
+        table(arguments.families)
 
 
 if __name__ == "__main__":

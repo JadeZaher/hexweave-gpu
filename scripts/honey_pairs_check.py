@@ -1,8 +1,10 @@
-"""Checks a minimal-pair set against the rules of its version (docs/pairs-v4-20261129.md, HONEY-GROUPS.md 18.5).
+"""Checks a minimal-pair set against the rules of its version (docs/pairs-v5-20261129.md, HONEY-GROUPS.md 18.5).
 
 Usage (from the repository root):
-  python -B scripts/honey_pairs_check.py [--set story-360-v4|story-360-v3|story-360-v2|mixed-240-v1] [pairs.jsonl]
-story-360-v4 (default): the v3 rules plus first-gender and last-clause bands, an authored cause_effect sentiment
+  python -B scripts/honey_pairs_check.py [--set story-360-v5|story-360-v4|story-360-v3|story-360-v2|mixed-240-v1] [pairs.jsonl]
+story-360-v5 (default): the v4 rules plus a `subset` per reference and contrast item, with minimum
+same-gender reference and control contrast counts (docs/pairs-v5-20261129.md).
+story-360-v4: the v3 rules plus first-gender and last-clause bands, an authored cause_effect sentiment
 balance, a completion near-cue limit, candidates present and mirrored contexts distinct (docs/pairs-v4-20261129.md).
 story-360-v3: the v2 rules plus mirroring, context repetition balance, shortcut-heuristic bands and
 cue distance (scripts/honey_pairs_rules.py); family `pronoun_agreement` replaces `agreement`.
@@ -43,6 +45,11 @@ RULES["story-360-v4"] = dict(
     first_band={"pronoun_agreement": (0.35, 0.65), "reference": (0.35, 0.65)},
     last_clause_band={"pronoun_agreement": (0.0, 0.30)}, sentiment_limit={"cause_effect": 6},
     near_items={"completion": 20})
+RULES["story-360-v5"] = dict(
+    RULES["story-360-v4"], optional={"candidates", "sentiment", "subset"},
+    subsets={"reference": ("name-repeat", "pronoun-link", "pronoun-gender", "same-gender"),
+             "contrast": ("plain", "negated-cue", "control")},
+    subset_minimum={"reference": {"same-gender": 20}, "contrast": {"control": 12}})
 
 
 def words(text):
@@ -189,7 +196,26 @@ def check(items, vocabulary, counts, rules, bits=None, families=None):
         problems += found
         for family, value in (stats or {}).items():
             value.update(readings.get(family, {}))
+    if rules.get("subsets"):
+        problems += subset_problems(complete, rules)
     return problems, stats
+
+
+def subset_problems(items, rules):
+    """v5: every item of a family in `subsets` names one of its subsets, no other item has one, and each
+    subset in `subset_minimum` holds at least that many items."""
+    problems, counts = [], collections.Counter()
+    for item in items:
+        allowed = rules["subsets"].get(item["family"])
+        if allowed is None and "subset" in item:
+            problems.append(f"{item['id']}: family {item['family']} has no subsets")
+        elif allowed is not None and item.get("subset") not in allowed:
+            problems.append(f"{item['id']}: subset {item.get('subset')!r} must be one of {allowed}")
+        counts[item["family"], item.get("subset")] += 1
+    problems += [f"family {family}: subset {name} has {counts[family, name]} items, below {least}"
+                 for family, minimum in rules.get("subset_minimum", {}).items()
+                 for name, least in minimum.items() if counts[family, name] < least]
+    return problems
 
 
 def fields_ok(item, rules):
@@ -228,7 +254,7 @@ def main():
     import honey_rubric
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("pairs", nargs="?", help="pair file (default: the set's own file)")
-    parser.add_argument("--set", choices=sorted(RULES), default="story-360-v4")
+    parser.add_argument("--set", choices=sorted(RULES), default="story-360-v5")
     parser.add_argument("--verbose", action="store_true", help="print every item's ratio and bigram difference")
     arguments = parser.parse_args()
     rules = RULES[arguments.set]
