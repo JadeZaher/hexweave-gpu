@@ -26,6 +26,9 @@ mod connected_context;
 mod connected_context_gate;
 mod connected_decode;
 mod connected_deep;
+mod connected_embedding_columns;
+#[cfg(test)]
+mod speed_contracts;
 mod connected_eval;
 mod connected_eval_config;
 mod connected_gain;
@@ -42,6 +45,7 @@ mod connected_predictor;
 #[cfg(test)]
 mod connected_predictor_contracts;
 mod connected_prefix_conv;
+mod connected_prefix_conv_gradient;
 mod connected_quantization;
 mod connected_reach;
 mod connected_replay;

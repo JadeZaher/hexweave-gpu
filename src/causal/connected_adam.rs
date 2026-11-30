@@ -25,7 +25,7 @@ pub(super) fn validate(latent: &Latent, length: usize) -> Result<()> {
     norm::vector(&latent.weights, length)?;
     norm::vector(&latent.moments, 2 * length)?;
     ensure!(
-        latent.moments.iter().skip(1).step_by(2).all(|v| *v >= 0.0),
+        norm::odd_nonnegative(&latent.moments),
         "negative Adam second moment"
     );
     Ok(())
@@ -50,21 +50,65 @@ pub(super) fn propose(
     latent.step = latent.step.checked_add(1).context("Adam step overflow")?;
     let exponent = latent.step.min(1_048_576) as i32;
     let (b1, b2) = (1.0 - 0.9f64.powi(exponent), 1.0 - 0.999f64.powi(exponent));
-    let mut delta = Vec::with_capacity(gradient.len());
-    let mut opposed = 0;
-    for (index, gradient) in gradient.iter().enumerate() {
-        let g = f64::from(*gradient);
-        let m = 0.9 * f64::from(latent.moments[2 * index]) + 0.1 * g;
-        let v = 0.999 * f64::from(latent.moments[2 * index + 1]) + 0.001 * g * g;
-        latent.moments[2 * index] = m as f32;
-        latent.moments[2 * index + 1] = v as f32;
-        let update = (-rate * (m / b1) / ((v / b2).sqrt() + 1e-8)) as f32;
-        opposed += usize::from(f64::from(update) * g > 0.0);
-        delta.push(update);
-    }
+    let mut delta = vec![0.0f32; gradient.len()];
+    let opposed = moments_step(&mut latent.moments, gradient, &mut delta, (rate, b1, b2));
     norm::finite(&delta)?;
     validate(latent, latent.weights.len())?;
     Ok((delta, opposed))
+}
+
+/// Adam's moment update and step per coefficient; AVX2 copy when available (IEEE mul, add, div
+/// and sqrt round per lane, so it is bit-identical to the scalar loop). Returns opposed count.
+fn moments_step(
+    moments: &mut [f32],
+    gradient: &[f32],
+    delta: &mut [f32],
+    knobs: (f64, f64, f64),
+) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 was detected at runtime.
+        return unsafe { moments_step_avx2(moments, gradient, delta, knobs) };
+    }
+    moments_rows(moments, gradient, delta, knobs)
+}
+
+/// `moments_rows` compiled for AVX2 so the loop vectorizes.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn moments_step_avx2(
+    moments: &mut [f32],
+    gradient: &[f32],
+    delta: &mut [f32],
+    knobs: (f64, f64, f64),
+) -> usize {
+    moments_rows(moments, gradient, delta, knobs)
+}
+
+#[inline(always)]
+fn moments_rows(
+    moments: &mut [f32],
+    gradient: &[f32],
+    delta: &mut [f32],
+    (rate, b1, b2): (f64, f64, f64),
+) -> usize {
+    debug_assert!(moments.len() >= 2 * gradient.len() && delta.len() >= gradient.len());
+    let mut opposed = 0;
+    let pairs = moments
+        .chunks_exact_mut(2)
+        .zip(gradient)
+        .zip(delta.iter_mut());
+    for ((pair, gradient), out) in pairs {
+        let g = f64::from(*gradient);
+        let m = 0.9 * f64::from(pair[0]) + 0.1 * g;
+        let v = 0.999 * f64::from(pair[1]) + 0.001 * g * g;
+        pair[0] = m as f32;
+        pair[1] = v as f32;
+        let update = (-rate * (m / b1) / ((v / b2).sqrt() + 1e-8)) as f32;
+        opposed += usize::from(f64::from(update) * g > 0.0);
+        *out = update;
+    }
+    opposed
 }
 
 pub(super) fn trit(value: f32) -> i8 {

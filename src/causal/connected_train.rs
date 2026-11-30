@@ -42,6 +42,8 @@ pub(super) fn run(config: &Config) -> Result<Value> {
     store.set_paging(options.resident(), options.write_behind_tiles)?;
     store.sync = options.sync_tiles;
     store.verify = options.verify_tiles;
+    // A sweep and its reverse reuse only the last tiles touched; LRU keeps those (30 loads a wave, not 33).
+    store.recency = options.wave_order == super::connected_tile_wave::WaveOrder::Tile;
     store.refuse_traces = options.memory_kind.is_records();
     store.refuse_deep = options.deep_rows == 0;
     corpus.validate(&state.cursor)?;

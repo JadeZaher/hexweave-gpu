@@ -82,6 +82,8 @@ pub(super) struct Store {
     pub sync: bool,
     /// Whether every tile read verifies sha256 (`connected.verify_tiles`).
     pub verify: bool,
+    /// Evict the least recently returned idle tile instead of the coldest (tile-order runs).
+    pub recency: bool,
     /// Hash of the working blob this process last wrote per tile (reads of it may skip sha256).
     pub(super) written: Vec<Option<String>>,
     pending: Vec<paging::Pending>,
@@ -174,6 +176,7 @@ impl Store {
             write_behind: 0,
             sync: true,
             verify: true,
+            recency: false,
             written: vec![None; tiles],
             pending: Vec::new(),
             heat: vec![0.0; tiles],

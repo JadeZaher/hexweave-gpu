@@ -45,16 +45,11 @@ pub(super) fn commit(
     let region = &mut latent.weights[..delta.len()];
     let moved = decay_add(region, delta, keep)?;
     let (rms, projected) = project(region, cap)?;
-    let mut values = (0..matrix.len())
-        .map(|i| matrix.value(i))
-        .collect::<Result<Vec<_>>>()?;
+    // In-place trit writes leave the packing exactly as the old decode-and-rebuild did.
     let mut transitions = 0;
     for (i, weight) in region.iter().enumerate() {
-        let trit = adam::trit(*weight);
-        transitions += usize::from(values[start + i] != trit);
-        values[start + i] = trit;
+        transitions += usize::from(matrix.replace(start + i, adam::trit(*weight))?);
     }
-    *matrix = TernaryMatrix::from_values(matrix.rows(), matrix.cols(), &values)?;
     Ok(Committed {
         transitions,
         changed: moved || projected,

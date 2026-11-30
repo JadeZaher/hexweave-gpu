@@ -63,7 +63,7 @@ impl Predictor {
         norm::vector(&self.weights, geometry.width * feature_count(geometry))?;
         norm::vector(&self.moments, 2 * self.weights.len())?;
         ensure!(
-            self.moments.iter().skip(1).step_by(2).all(|v| *v >= 0.0),
+            norm::odd_nonnegative(&self.moments),
             "negative predictor second moment"
         );
         for calibration in &self.calibration {

@@ -1157,6 +1157,25 @@ cost here: a tile taken from the pending buffer stays dirty (`take_pending` remo
 bytes), so its clean eviction in pass 2 encodes and hashes it again. Admitting it needs
 pending bytes kept for unchanged tiles and proof that a publish cannot race a live lease.
 
+### Speed notes
+Changes that keep every training result bit-identical (same operations, same summation order;
+docs/HONEY-GROUPS.md §19, worktree `speed2`):
+- `norm::all_finite` and `norm::odd_nonnegative` are branchless block scans of the same
+  predicates as `all(is_finite)` and `skip(1).step_by(2).all(>= 0)`, so they vectorize; every
+  finite check (decode, Adam validate, predictor validate, gradient validate) goes through them.
+- Pass 5a (`connected_tile_wave_credit.rs`) runs positions on up to `workers` scoped threads in
+  contiguous runs joined in cursor order: each position owns its E gradient, so nothing is
+  summed across positions. The conv gradient reads embedding columns from one table per wave
+  (`connected_embedding_columns::table`) instead of one strided gather per byte and tap.
+- Adam's moment loop (`connected_adam::moments_step`) and the predictor's run as AVX2 copies of
+  the scalar loop; `commit` writes changed trits in place (`TernaryMatrix::replace`) instead of
+  decoding and repacking the whole matrix; `from_packed` validates whole bytes branchlessly.
+- Tile-order runs evict the least recently returned idle tile (`Store::recency`): a sweep and
+  its reverse reuse only the last tiles touched, so a wave of 19 tiles loads 30 bundles instead
+  of 33 under the visit-heat policy. Bytes on disk and every verification are unchanged.
+  Training stores under tile order evict least recently used; evaluation and resume stores keep
+  the heat policy.
+
 ### Batched visits
 `connected.batch_visits` (default true; never serialized, so never run identity, and a resume
 may change it through `Options::with_paging`) runs a loaded tile's N tile-order visits as one

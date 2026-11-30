@@ -4,11 +4,13 @@ use anyhow::{ensure, Result};
 
 mod head_rows;
 mod kernels;
+mod random;
 
 #[cfg(test)]
 mod update_contracts;
 
 pub use kernels::{avx2_available, kernel_name};
+use random::{splitmix64, uniform};
 
 const MAX_VALUES: usize = 1_048_576;
 
@@ -75,7 +77,13 @@ impl TernaryMatrix {
     pub fn from_packed(rows: usize, cols: usize, bytes: &[u8]) -> Result<Self> {
         let len = checked_length(rows, cols)?;
         ensure!(bytes.len() == len.div_ceil(4), "packed length mismatch");
-        for index in 0..len {
+        // A 2-bit field is 3 exactly when both its bits are set: one branchless scan of whole bytes.
+        let whole = &bytes[..len / 4];
+        let invalid = whole
+            .iter()
+            .fold(0u8, |bad, byte| bad | (byte & (byte >> 1) & 0x55));
+        ensure!(invalid == 0, "invalid packed trit");
+        for index in 4 * whole.len()..len {
             ensure!(
                 (bytes[index / 4] >> ((index % 4) * 2)) & 3 != 3,
                 "invalid packed trit"
@@ -124,6 +132,17 @@ impl TernaryMatrix {
     pub fn value(&self, index: usize) -> Result<i8> {
         ensure!(index < self.len(), "ternary index out of bounds");
         Ok(self.read(index))
+    }
+
+    /// Sets trit `index` to `value` in place (same packing as `from_values`); true if it changed.
+    pub fn replace(&mut self, index: usize, value: i8) -> Result<bool> {
+        ensure!(
+            index < self.len() && (-1..=1).contains(&value),
+            "invalid ternary write"
+        );
+        let changed = self.read(index) != value;
+        self.write(index, value);
+        Ok(changed)
     }
 
     /// Read an unscaled column without a one-hot vector or full matrix decode.
@@ -274,19 +293,4 @@ fn accumulate(sum: &mut f32, trit: i8, value: f32) {
         1 => *sum += value,
         _ => {}
     }
-}
-
-/// Counter-based uniform draw in [0, 1) for one coordinate of a stream.
-fn uniform(stream: u64, index: usize) -> f64 {
-    let mut state = stream.wrapping_add((index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    (splitmix64(&mut state) >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
-}
-
-// SplitMix64: https://prng.di.unimi.it/splitmix64.c
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut value = *state;
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
 }

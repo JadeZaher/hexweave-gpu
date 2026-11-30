@@ -216,11 +216,13 @@ impl Shared {
         Ok(())
     }
 
-    pub fn add_prefix_gradient_with_conv(
+    /// The prefix's E (and conv) gradient given every embedding column (`columns[byte]`).
+    pub fn add_prefix_gradient_with_table(
         &self,
         prefix: &Prefix,
         prefix_adjoint: &[f32],
         gradient: &mut [f32],
+        columns: &[Vec<f32>],
     ) -> Result<Option<Vec<f32>>> {
         let d = self.geometry.width;
         ensure!(
@@ -272,7 +274,7 @@ impl Shared {
                 end,
                 &row,
                 gradient,
-                conv_grad.as_deref_mut(),
+                (conv_grad.as_deref_mut(), columns),
             )?;
         }
         norm::finite(gradient)?;

@@ -8,11 +8,32 @@ pub(super) struct Rms {
 }
 
 pub(super) fn finite(values: &[f32]) -> Result<()> {
-    ensure!(
-        values.iter().all(|v| v.is_finite()),
-        "nonfinite causal arithmetic"
-    );
+    ensure!(all_finite(values), "nonfinite causal arithmetic");
     Ok(())
+}
+
+/// `values.iter().all(is_finite)` as a branchless exponent-mask scan per 64-value block, so it
+/// vectorizes; a value is non-finite exactly when its exponent bits are all ones.
+pub(super) fn all_finite(values: &[f32]) -> bool {
+    const EXPONENT: u32 = 0x7f80_0000;
+    let mut blocks = values.chunks_exact(64);
+    let clean = |block: &[f32]| {
+        let bad = block.iter().fold(0u32, |bad, value| {
+            bad | u32::from(value.to_bits() & EXPONENT == EXPONENT)
+        });
+        bad == 0
+    };
+    blocks.by_ref().all(clean) && clean(blocks.remainder())
+}
+
+/// Every odd-indexed value (the second moments of interleaved `[m, v]` pairs) is `>= 0.0`,
+/// as a branchless scan; same predicate as `skip(1).step_by(2).all(|v| *v >= 0.0)`.
+pub(super) fn odd_nonnegative(values: &[f32]) -> bool {
+    let mut blocks = values.chunks(128);
+    blocks.all(|block| {
+        let odd = block.iter().skip(1).step_by(2);
+        odd.fold(0u32, |bad, value| bad | u32::from(!(*value >= 0.0))) == 0
+    })
 }
 
 pub(super) fn vector(values: &[f32], length: usize) -> Result<()> {

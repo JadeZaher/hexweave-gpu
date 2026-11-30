@@ -62,6 +62,9 @@ fn packed_round_trip_and_columns_cover_partial_bytes() -> anyhow::Result<()> {
         (1, 1, vec![4]),
         (1, 3, vec![64]),
         (1, 4, vec![192]),
+        (1, 8, vec![0, 3]),
+        (1, 5, vec![0, 3]),
+        (1, 6, vec![0, 12]),
         (0, 1, vec![]),
         (usize::MAX, 2, vec![0]),
     ] {
