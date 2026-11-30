@@ -5,7 +5,7 @@
 `python -B -m scripts.core_owner --config <core-run.json>` owns one
 `hexweave train` run (see `src/causal/AGENTS.md` §core path). Before any side
 effect it requires `out` = `work/core-runs/<name>` and 768 MiB available (256 MiB
-floor plus the 512 MiB child commit); it then takes an exclusive
+floor plus the 512 MiB child commit by default); it then takes an exclusive
 `out/OWNER.lock` (a crashed owner's lock is removed by hand after inspection).
 A fresh launch refuses existing checkpoints or an already pinned binary and
 copies the current release build into `out/bin/` (under a temporary name, then
@@ -22,7 +22,9 @@ Never add the `tiles` key to an in-flight 7-tile run's config: owner recovery co
 configs, and older pinned binaries reject the key.
 
 The child starts suspended in its own process group, joins a one-process,
-kill-on-close Job with the 512 MiB commit cap, then resumes. Each second the
+kill-on-close Job with the 512 MiB commit cap, then resumes. `--child-commit-limit-mib N`
+(512..4096, default 512 so omitting it is unchanged) raises the cap for large-wave runs; the start
+floor becomes 256 MiB + N, the start receipt records N, and recovery restarts reuse it. Each second the
 owner samples the child's peak working set and host memory; ten consecutive
 samples below the floor, or the wall budget plus 30 minutes, write `out/STOP`
 so the trainer checkpoints and exits, and the owner kills it only after a
@@ -100,7 +102,7 @@ fragment before the first separator is dropped. Output goes under `work/`.
 ## Windows resource helpers
 
 `owner_resources.py` samples host memory and the child's working set and builds
-the one-process, kill-on-close Job with the 512 MiB process/job commit cap and
+the one-process, kill-on-close Job with the process/job commit cap (512 MiB unless the owner passes a larger `limit`) and
 resume-from-suspended; `owner_win32.py` holds the Win32 structures and bindings.
 Unsupported platforms fail closed. Both were renamed from the archived text
 owner's `text_resources.py`/`text_win32.py` on 2026-10-27.

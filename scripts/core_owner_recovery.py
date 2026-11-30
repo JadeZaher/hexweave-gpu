@@ -18,6 +18,7 @@ STABLE_SAMPLES = 30
 class Policy:
     max_restarts: int = 3
     wait_seconds: int = 21600
+    commit_limit: int = owner.CHILD_LIMIT
 
     def validate(self, config: dict) -> None:
         if not 0 <= self.max_restarts <= 3 or not 1 <= self.wait_seconds <= 21600:
@@ -83,7 +84,7 @@ def publish(out: Path, session: str, state: dict, phase: str, **updates) -> None
     os.replace(partial, path)
 
 
-def wait_ready(out: Path, expected, budget: float, sample) -> tuple[dict | None, float]:
+def wait_ready(out: Path, expected, budget: float, sample, floor: int = owner.START_FLOOR) -> tuple[dict | None, float]:
     started, stable = time.monotonic(), 0
     while time.monotonic() - started < budget:
         if stop_snapshot(out / "STOP") != expected:
@@ -97,7 +98,7 @@ def wait_ready(out: Path, expected, budget: float, sample) -> tuple[dict | None,
         host = owner.memory_status()
         if time.monotonic() - started >= budget:
             break
-        stable = stable + 1 if host["available_physical_bytes"] >= owner.START_FLOOR else 0
+        stable = stable + 1 if host["available_physical_bytes"] >= floor else 0
         elapsed = time.monotonic() - started
         sample(host, elapsed, stable)
         if stable >= STABLE_SAMPLES:
@@ -106,13 +107,13 @@ def wait_ready(out: Path, expected, budget: float, sample) -> tuple[dict | None,
 
 
 def attempt(out: Path, session: str, index: int, config: dict, binary: Path,
-            pinned: str, expected) -> tuple[int, dict, float]:
+            pinned: str, expected, limit: int = owner.CHILD_LIMIT) -> tuple[int, dict, float]:
     if stop_snapshot(out / "STOP") != expected:
         raise Cancelled("operator STOP arrived before launch")
     if check.sha(binary) != pinned:
         raise ValueError("pinned binary changed during recovery")
     host = owner.memory_status()
-    if host["available_physical_bytes"] < owner.START_FLOOR:
+    if host["available_physical_bytes"] < owner.FLOOR + limit:
         raise MemoryUnavailable
     if expected is not None:
         archive_owned_stop(out, expected)
@@ -129,7 +130,7 @@ def attempt(out: Path, session: str, index: int, config: dict, binary: Path,
     if (out / "STOP").exists():
         raise Cancelled("operator STOP arrived before launch")
     started = time.monotonic()
-    code = owner.own(path, config, out, binary, host, attempt=tag)
+    code = owner.own(path, config, out, binary, host, attempt=tag, limit=limit)
     return code, check.read(out / f"owner-end-{tag}.json"), time.monotonic() - started
 
 
@@ -168,14 +169,14 @@ def drive(out: Path, session: str, state: dict, config: dict, clear_stop: bool, 
             return 0
     else:
         binary = owner.prepare(config, out, clear_stop, preserve_stop=True)
-    pinned = check.sha(binary)
+    pinned, floor = check.sha(binary), owner.FLOOR + policy.commit_limit
     while state["remaining_wall_seconds"] >= 1:
-        if need_wait or owner.memory_status()["available_physical_bytes"] < owner.START_FLOOR:
+        if need_wait or owner.memory_status()["available_physical_bytes"] < floor:
             waited = state["wait_seconds"]
             def sample(host, elapsed, stable):
                 publish(out, session, state, "waiting_for_memory", wait_seconds=waited + elapsed,
                         available_physical_bytes=host["available_physical_bytes"], stable_samples=stable)
-            host, elapsed = wait_ready(out, expected, policy.wait_seconds - waited, sample)
+            host, elapsed = wait_ready(out, expected, policy.wait_seconds - waited, sample, floor)
             state["wait_seconds"] = waited + elapsed
             if host is None:
                 publish(out, session, state, "finished", reason="recovery_wait_exhausted")
@@ -187,7 +188,7 @@ def drive(out: Path, session: str, state: dict, config: dict, clear_stop: bool, 
                            wall_seconds=int(state["remaining_wall_seconds"]))
         publish(out, session, state, "running", attempts=state["attempts"] + 1)
         try:
-            code, end, elapsed = attempt(out, session, state["attempts"], next_config, binary, pinned, expected)
+            code, end, elapsed = attempt(out, session, state["attempts"], next_config, binary, pinned, expected, policy.commit_limit)
         except MemoryUnavailable:
             state["attempts"] -= 1
             need_wait = True

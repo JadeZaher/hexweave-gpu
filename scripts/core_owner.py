@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 
@@ -15,6 +16,8 @@ from scripts.owner_resources import CHILD_LIMIT, Job, memory_status, process_mem
 ROOT = Path(__file__).resolve().parents[1]
 FLOOR = 256 * 1024**2
 START_FLOOR = FLOOR + CHILD_LIMIT
+MIB = 1024**2
+COMMIT_MIB_RANGE = (CHILD_LIMIT // MIB, 4096)
 FLOOR_SAMPLES = 10
 GRACE_SECONDS = 180
 BACKSTOP_SECONDS = 1800
@@ -203,19 +206,19 @@ def finish(out: Path, run_stamp: str, process, reason: str | None, peak: int, st
 
 
 def own(config_path: Path, config: dict, out: Path, binary: Path, host: dict,
-        attempt: str | None = None) -> int:
+        attempt: str | None = None, limit: int = CHILD_LIMIT) -> int:
     run_stamp = attempt or stamp()
     write(out / f"owner-start-{run_stamp}.json", {
         "schema": 1, "config": str(config_path), "config_sha256": digest(config_path),
         "binary_sha256": digest(binary), "git": git_state(), "host": host,
-        "child_commit_limit_bytes": CHILD_LIMIT, "floor_bytes": FLOOR, "started_utc": stamp(),
+        "child_commit_limit_bytes": limit, "floor_bytes": FLOOR, "started_utc": stamp(),
         **({"memory_stop_token": attempt} if attempt else {})})
     environment = os.environ.copy()
     environment.update({name: "1" for name in ("RAYON_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")})
     environment["CUDA_VISIBLE_DEVICES"] = ""
     job, process, started, reason, peak = None, None, time.monotonic(), None, 0
     try:
-        job = Job()
+        job = Job(limit)
         with (out / "stdout.log").open("ab") as stdout, (out / "stderr.log").open("ab") as stderr:
             process = subprocess.Popen(
                 [str(binary), "train", "--config", str(config_path)], cwd=ROOT, env=environment,
@@ -245,21 +248,31 @@ def own(config_path: Path, config: dict, out: Path, binary: Path, host: dict,
     return 0 if process is not None and process.returncode == 0 else 1
 
 
-def launch(config_path: Path, clear_stop: bool, recovery=None) -> int:
+def commit_limit_bytes(mebibytes: int) -> int:
+    """Validates `--child-commit-limit-mib` and returns the cap in bytes."""
+    low, high = COMMIT_MIB_RANGE
+    if not low <= mebibytes <= high:
+        raise SystemExit(f"--child-commit-limit-mib must be {low}..{high}, got {mebibytes}")
+    return mebibytes * MIB
+
+
+def launch(config_path: Path, clear_stop: bool, recovery=None, limit: int = CHILD_LIMIT) -> int:
     config = json.loads(config_path.read_text(encoding="utf-8"))
     out = run_directory(config)
     host = memory_status()
+    floor = FLOOR + limit
     if recovery is not None:
+        recovery = replace(recovery, commit_limit=limit)
         recovery.validate(config)
-    if recovery is None and host["available_physical_bytes"] < START_FLOOR:
-        raise SystemExit(f"available {host['available_physical_bytes']} below start floor {START_FLOOR}")
+    if recovery is None and host["available_physical_bytes"] < floor:
+        raise SystemExit(f"available {host['available_physical_bytes']} below start floor {floor}")
     out.mkdir(parents=True, exist_ok=True)
     held = lock(out)
     try:
         if recovery is not None:
             from scripts.core_owner_recovery import run
             return run(config_path, config, out, clear_stop, recovery)
-        return own(config_path, config, out, prepare(config, out, clear_stop), host)
+        return own(config_path, config, out, prepare(config, out, clear_stop), host, limit=limit)
     finally:
         held.unlink()
 
@@ -271,11 +284,14 @@ def main() -> int:
     parser.add_argument("--resume-on-memory", action="store_true", help="retry clean connected memory stops")
     parser.add_argument("--max-memory-restarts", type=int, default=3)
     parser.add_argument("--memory-recovery-wait-seconds", type=int, default=21600)
+    parser.add_argument("--child-commit-limit-mib", type=int, default=CHILD_LIMIT // MIB,
+                        help="trainer commit cap, 512..4096 MiB (default 512)")
     arguments = parser.parse_args()
+    limit = commit_limit_bytes(arguments.child_commit_limit_mib)
     from scripts.core_owner_recovery import Policy
     recovery = (Policy(arguments.max_memory_restarts, arguments.memory_recovery_wait_seconds)
                 if arguments.resume_on_memory else None)
-    return launch(arguments.config.resolve(strict=True), arguments.clear_stop, recovery)
+    return launch(arguments.config.resolve(strict=True), arguments.clear_stop, recovery, limit)
 
 
 if __name__ == "__main__":

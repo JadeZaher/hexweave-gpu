@@ -31,13 +31,14 @@ def settings():
     return json.loads((HERE / "queue.json").read_text(encoding="utf-8"))
 
 
-def launch(arm, binary=None):
+def launch(arm, binary=None, commit_mib=None):
     """Starts one owner for `arm`, pinning `binary` (a worktree build) when given."""
     environment = dict(os.environ)
     if binary:
         environment["HEXWEAVE_BINARY"] = str((ROOT / binary).resolve())
     return subprocess.Popen(
-        [sys.executable, "-B", "-m", "scripts.core_owner", "--config", f"work/core-runs/{arm}.json"],
+        [sys.executable, "-B", "-m", "scripts.core_owner", "--config", f"work/core-runs/{arm}.json",
+         *(["--child-commit-limit-mib", str(commit_mib)] if commit_mib else [])],
         cwd=ROOT, env=environment,
         stdout=open(HERE / f"{arm}.out", "w"), stderr=open(HERE / f"{arm}.err", "w"))
 
@@ -46,6 +47,12 @@ def entries(config):
     """Arms as {name: binary or None}; an arm is a name or {"name": ..., "binary": ...}."""
     return {(arm["name"] if isinstance(arm, dict) else arm):
             (arm.get("binary") if isinstance(arm, dict) else None) for arm in config["arms"]}
+
+
+def commit_mibs(config):
+    """Per-arm owner commit cap in MiB from an optional `"commit_mib"` key."""
+    return {arm["name"]: arm["commit_mib"] for arm in config["arms"]
+            if isinstance(arm, dict) and arm.get("commit_mib")}
 
 
 RETRIES, QUICK_SECONDS, RETRY_WAIT = 3, 120, 120
@@ -96,7 +103,7 @@ def main():
                   else f"available memory below {config['min_available_gb']} GiB"
                   if available_gb() < config["min_available_gb"] else None)
         if waiting and reason is None:
-            running[waiting[0]] = (launch(waiting[0], arms[waiting[0]]), time.time())
+            running[waiting[0]] = (launch(waiting[0], arms[waiting[0]], commit_mibs(config).get(waiting[0])), time.time())
             note(f"launch {waiting[0]} (available {available_gb():.1f} GiB, binary {arms[waiting[0]] or 'main'})")
         elif reason != blocked:
             note(f"waiting: {reason}")

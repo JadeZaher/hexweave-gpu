@@ -1,6 +1,8 @@
 """Core owner pre-launch safety: run-directory rule, refusals that must leave a run untouched, resume prep."""
 
+import json
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -83,6 +85,35 @@ class CoreOwnerPrepareTest(unittest.TestCase):
         self.assertEqual(core_owner.stop_reason(self.out), "owner_memory_stop")
         (self.out / "report.json").write_text('{"terminal": "stop', encoding="utf-8")
         self.assertEqual(core_owner.read_report(self.out / "report.json"), {"unparseable": True})
+
+    def test_child_commit_limit_option_reaches_start_floor_job_and_receipt(self):
+        mib = 1024**2
+        for argument, expected_mib in [(None, 512), ("2048", 2048), ("256", None), ("8192", None)]:
+            with self.subTest(limit=argument):
+                argv = ["core_owner", "--config", str(Path(__file__))] + (
+                    ["--child-commit-limit-mib", argument] if argument else [])
+                with mock.patch.object(sys, "argv", argv), mock.patch.object(core_owner, "launch") as launch:
+                    if expected_mib is None:
+                        with self.assertRaises(SystemExit) as refused:
+                            core_owner.main()
+                        self.assertIn("512..4096", str(refused.exception))
+                        continue
+                    core_owner.main()
+                self.assertEqual(launch.call_args.args[3], expected_mib * mib)
+        config = self.out.parent / "run.json"
+        config.write_text(json.dumps({"out": "work/core-runs/run", "wall_seconds": 5}), encoding="utf-8")
+        host = {"available_physical_bytes": core_owner.FLOOR + 512 * mib}
+        with mock.patch.object(core_owner, "memory_status", return_value=host):
+            with self.assertRaises(SystemExit) as refused:
+                core_owner.launch(config, False, limit=2048 * mib)
+            self.assertIn("below start floor", str(refused.exception))
+        (self.root / "bin.exe").write_bytes(b"x")
+        with (mock.patch.object(core_owner, "Job", side_effect=RuntimeError("stop here")) as job,
+              self.assertRaises(RuntimeError)):
+            core_owner.own(config, {"wall_seconds": 5}, self.out, self.root / "bin.exe", host, limit=2048 * mib)
+        job.assert_called_once_with(2048 * mib)
+        receipt = next(self.out.glob("owner-start-*.json"))
+        self.assertEqual(json.loads(receipt.read_text(encoding="utf-8"))["child_commit_limit_bytes"], 2048 * mib)
 
 
 if __name__ == "__main__":
