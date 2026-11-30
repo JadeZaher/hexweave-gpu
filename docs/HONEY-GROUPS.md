@@ -1738,3 +1738,55 @@ bench line; an arm that moves any mirrored family off 50% outranks one that only
 byte. A context ablation curve (`scripts/honey_reach.py`: bits on true text against the number
 of true context bytes kept) is being measured on I1 and t1s to find how far back predictions
 depend on the input.
+
+### 23.4 All six arms on story-360-v5: none moves a mirrored family (2026-11-29)
+Correct of 60 at 98,304 anchors (both-correct mirrored pairs of 30 in brackets):
+| Arm | bits/byte | word order | agreement | reference | cause-effect | contrast | completion |
+|---|---|---|---|---|---|---|---|
+| I1 reference | 2.516 | 49 | 30 (0) | 29 (0) | 31 (1) | 29 (0) | 29 (0) |
+| i1n seed 8 | 2.521 | 45 | 30 (0) | 30 (0) | 27 (1) | 33 (4) | 32 (2) |
+| d0 no history | 2.521 | 49 | 30 (0) | 30 (0) | 33 (3) | 28 (0) | 29 (0) |
+| de deep rows, credit | 2.519 | 49 | 30 (0) | 29 (0) | 32 (2) | 30 (0) | 30 (1) |
+| m0 full slice, no history | 2.448 | 48 | 30 (0) | 30 (0) | 31 (1) | 30 (1) | 29 (0) |
+| t1s rate scaling off | 2.408 | 50 | 30 (0) | 29 (0) | 29 (1) | 28 (0) | 30 (0) |
+Every mirrored family is at chance in every arm; at most 4 of 30 pairs are both correct (12 needed).
+A 0.11 gain in bits per byte changes nothing here.
+
+Further bench-line results: **m1** (records, full slice) 2.447, equal to m0 2.448, so the -0.068
+is the full slice and history contributes nothing measurable; **s1n** (rate scaling off, seed 8)
+2.408, equal to t1s, so the -0.108 replicates.
+
+### 23.5 Context ablation curve and the diagnosis (2026-11-29)
+`scripts/honey_reach.py` (branch `exp/pairs`): bits per byte on a fixed 24-byte true target when
+only the last k true context bytes are kept (fixed filler before them), 200 positions.
+| k | I1 @ 98,304 | I1 @ 32,768 | t1s @ 98,304 |
+|---|---|---|---|
+| 0 | 2.684 | 3.242 | 2.611 |
+| 2 | 2.631 | 3.217 | 2.555 |
+| 8 | 2.603 | 3.216 | 2.517 |
+| 16 | 2.594 | 3.214 | 2.504 |
+| 32 | 2.590 | 3.211 | 2.501 |
+| 64 to 1,024 | 2.587 to 2.591 | 3.211 to 3.215 | 2.500 to 2.503 |
+| full | 2.588 | 3.215 | 2.500 |
+Last k with a gain above two standard errors: 16 at 98,304 anchors, 2 at 32,768. The whole
+window is worth about 0.1 bits per byte over no context, nearly all of it from the last 16 bytes.
+Yardsticks on the same targets (fit on 10 MB of training text, positions outside the fit region):
+byte bigram 3.34; interpolated n-gram with 4 context bytes 1.60.
+Independent review: valid with caveats. Contexts can cross the story separator, so large k is
+diluted; power is 0.002 to 0.004, so the claim is "no gain above about 0.005 detected beyond 16
+bytes"; the n-gram comparison is not like for like (the model sees a mid-document window). A
+second version restricted to same-story context with more positions is being run (`reach2-*`).
+
+**Two facts from the design that line up with this** (section 11, `tail_queries` default 1, and
+`connected_landmark.rs` span pooling):
+1. One anchor is one supervised byte prediction. A run to the bench line has 98,304 supervised
+   predictions in total; the n-gram yardstick was fit on 10,000,000.
+2. Window rows are never transformed: byte embedding, prefix convolution, then `log_spans`
+   pooling with width `(dist/16).max(1)`. Rows more than 16 bytes back are means over two or
+   more positions. The measured reach is 16 bytes.
+
+**Working diagnosis:** what backpropagation through a causal transformer supplies and this model
+lacks is (i) every position supervised on every pass and (ii) every position's transformed state
+serving as context for later positions. Discriminating arms queued: t1s continued to 393,216
+anchors (does reach grow with supervised count: it went 2 to 16 bytes between 32,768 and 98,304)
+and r0 raw rows (no span pooling). Design under critique: dense waves (section 24 when settled).
