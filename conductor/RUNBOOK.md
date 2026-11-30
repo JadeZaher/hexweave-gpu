@@ -3,7 +3,7 @@ type: Runbook
 title: HONEY research loop runbook
 description: Live state and resume instructions for worktree-driven experimentation in hexweave-gpu.
 tags: [honey, runbook, honey-research-loop-20261129]
-timestamp: 2026-11-29T10:30:00-07:00
+timestamp: 2026-11-29T21:30:00-07:00
 resource: ./tracks/honey-research-loop-20261129/metadata.json
 ---
 
@@ -41,7 +41,7 @@ alone is not.
   `work/corpora/tinystories` until an arm passes the sentence-level reasoning gate; encyclopedia
   text returns afterwards as its own experiment (spec 20.4, 20.5). Run names start `honey-st-`.
   Reference: `honey-i1-stories-only-fp32-s7-20261129` (2.516 bits per byte, language 71.8).
-- **Candidate gate (owner confirmed 2026-11-29, spec 18.7).** 240 minimal pairs, same-style filler, two
+- **Candidate gate (owner confirmed 2026-11-29, spec 18.7).** story-360 pair set (v5), two
   seeds: overall >= 75%, every family >= 60%, agreement and cause-and-effect >= 65%, judged score
   agreeing, reached by 98,304, 196,608 or 393,216 anchors. Quantization starts only after an arm passes.
 - **No conventional-transformer ceiling baseline** (declined: different class of model).
@@ -86,22 +86,30 @@ Stop a run gracefully: create `work/core-runs/<run>/STOP`. A queue arm may be
   where the queue copies from (`work/target/release/hexweave.exe`).
 - Four CPU threads per run; residency cap; nothing pushed.
 
-## State at 2026-11-29 10:30 MST
-- **Results (held-out bits per byte, 98,304 anchors):** stage-A sweep 3.515, language 29.0;
-  T1 tile order 3.572, language 18.8 (graded repeat measure; ten samples per run, noise band pending T1n). Control (learned routes)
-  4.472 at 16,384 against the sweep's 4.039.
-- **Probes:** consecutive tiles related by near-rotation (rotation + scale explains 99.4% of the
-  next tile's output, linear 99.6%, identity 98.2%); depth curve shows the tiles carry nearly the
-  whole prediction cumulatively (6.19 nats with no tiles to 1.96 after 19 on the sweep).
-- **Built and committed on the baseline:** tile-order waves and evaluation, trace memory, deep
-  rows (mass gate, warm evaluation cache), rotation probe with depth curve, tooling.
-  Tests 230 passed, 0 failed on both builds at `64081a2`.
-- **Queue (all to the bench line):** T1 finishing -> T1n (seed 8) -> D0, Dd, De (deep rows) ->
-  T1s (rate scaling off) -> M0, M1, M3 (memory) -> T2 (N = 128, K = 8).
-- **Worktrees in progress:** `routing` (learned walk + Lambert inversion + rotation step; spec
-  15.6, 15.7); `gpu-forward` (finer clock, then host batching bitwise-identical; spec 19).
-- **Review debt:** the deep-row fix round (mass gate, warm-up) rests on its tests, not yet on a
-  second independent review.
+## State at 2026-11-29 21:30 MST
+Full record: `docs/HONEY-GROUPS.md` section 23 (23.1 to 23.6). Baseline HEAD `73c4bb7` or later.
+- **Bench line, stories, held-out bits per byte at 98,304 anchors:** reference I1 2.516; rate
+  scaling off (t1s) 2.408, replicated on seed 8; rates x2 on top (s2) 2.290, best so far; rates
+  x0.5 2.669; full slice 2.448, with rate scaling off 2.360; memory kind and history make no
+  difference; deep rows no gain (ledger F9).
+- **Gate:** every arm scores 50% on every mirrored family of story-360-v5 (context-blind).
+- **Diagnosis so far:** context beyond 16 bytes does not help (reach probe, corrected version
+  agrees); attention does reach far rows and gets gradient but is diffuse (about 55 of 116
+  effective rows per head), sharpening with training; the model learns a fixed-distance copy at
+  25 bytes within about 50,000 anchors but not a variable-distance copy; one anchor is one
+  supervised byte, so a bench-line run has 98,304 supervised predictions. Working reading: too
+  few supervised predictions and under-stepped training; throughput per supervised position is
+  the binding constraint (about 40 ms measured against about 1 ms of arithmetic).
+- **Probes:** `python -B scripts/honey_reach.py` (context ablation), `hexweave probe-attention
+  --config <run.json> --checkpoint <a...> --positions 256` (mass, gradient, focus by distance).
+- **Queue (parallel 3):** copy diagnostics and rates x4 running; then rates x2 with full slice,
+  wave 128 and wave 256 at rates x2, rates x8, t1s continued to 393,216 anchors, raw rows, walk
+  arms, old wave-128 arm, 7 and 37 tiles.
+- **Worktrees in progress:** `speed2` (bit-identical cuts to per-position time: observe, credit,
+  store traffic). `weight-mix` awaits review and merge.
+- **Open with the owner:** raise the gate's family floor from 60% to 63% and add the mirrored
+  both-correct measure (12 of 30).
+- **Review debt:** the fix rounds of the reach probe and the attention probe were not re-reviewed.
 
 ## Resuming in a fresh session
 1. Read this file, then `docs/HONEY-GROUPS.md` sections 16.5, 17, 18, and the track plan.
