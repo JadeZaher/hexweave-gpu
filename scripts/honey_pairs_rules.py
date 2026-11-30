@@ -1,6 +1,6 @@
-"""Set-level rules of story-360-v3 pairs: mirroring, context repetition, shortcut heuristics, cue distance.
+"""Set-level rules of story-360-v3/v4 pairs: mirroring, context repetition, shortcut heuristics, cue distance.
 
-Used by scripts/honey_pairs_check.py; rationale and bands in docs/pairs-v3-20261129.md.
+Used by scripts/honey_pairs_check.py; rationale and bands in docs/pairs-v3-20261129.md and docs/pairs-v4-20261129.md.
 """
 import collections, re, statistics
 
@@ -13,6 +13,9 @@ FUNCTION_WORDS = {"the", "a", "an", "with", "on", "in", "to", "of", "at", "by", 
                   "her", "its", "their", "my", "some", "all", "into", "under", "over", "from", "it", "him", "them",
                   "he", "she", "they", "was", "were", "is", "very", "each", "many", "up", "down", "off", "after",
                   "until", "inside", "there", "that", "this", "then", "out", "around", "near", "back"}
+CLAUSE_BREAKS = {"but", "so", "because", "when", "while", "as", "until", "or", "after", "before", "if", "since",
+                 "who"}   # "and"/"then" mostly join verb phrases of one subject, so they do not end a clause
+SENTIMENTS = ("good", "bad", "neutral")
 POSITIVE = {"happy", "fun", "good", "great", "kind", "love", "loved", "liked", "nice", "sunny", "warm", "safe",
             "proud", "smiled", "laughed", "glad", "best", "new", "helped", "shared", "found", "won", "gift", "party",
             "cake", "candy", "hug", "play", "played", "better", "well", "strong", "fine", "tasty", "ready",
@@ -57,6 +60,8 @@ def mirror_problems(items):
         if partner is None or partner.get("mirror") != name or partner["family"] != item["family"]:
             problems.append(f"{name}: unpaired (mirror {item.get('mirror')!r} must name a same-family partner naming it back)")
             continue
+        if partner["context"] == item["context"]:
+            problems.append(f"{name}: mirror {partner['id']} has the identical context (a context-blind pick)")
         if (partner["good"], partner["bad"]) != (item["bad"], item["good"]):
             problems.append(f"{name}: mirror {partner['id']} must have the continuations swapped")
         ending = shared_ending(item["context"], partner["context"])
@@ -102,17 +107,47 @@ def gender(word):
     return "m" if word in MALE else "f" if word in FEMALE else None
 
 
-def nearest_gender(item):
-    """True/False: whether matching the nearest preceding gendered word picks the good side; None when the sides
-    do not differ by gender or the context has no gendered word."""
+def gender_sides(item):
+    """The good side's and bad side's single gender ('m'/'f'), or None when the sides do not differ by gender."""
     only_good, only_bad = differing(item["good"], item["bad"])
     sides = ({gender(word) for word in only_good} - {None}, {gender(word) for word in only_bad} - {None})
     if len(sides[0]) != 1 or len(sides[1]) != 1 or sides[0] == sides[1]:
         return None
-    for word in reversed(words(item["context"])):
-        if gender(word):
-            return gender(word) in sides[0]
-    return None
+    return next(iter(sides[0])), next(iter(sides[1]))
+
+
+def gender_pick(item, order):
+    """True/False: whether matching the first gendered word of the context, read in `order`, picks the good side;
+    None without gendered sides or a gendered context word."""
+    sides = gender_sides(item)
+    found = [gender(word) for word in order(words(item["context"])) if gender(word)] if sides else []
+    return found[0] == sides[0] if found else None
+
+
+def nearest_gender(item):
+    """Nearest-gender heuristic: the gender of the last gendered context word picks the side."""
+    return gender_pick(item, reversed)
+
+
+def first_gender(item):
+    """First-gender heuristic: the gender of the first gendered context word picks the side."""
+    return gender_pick(item, list)
+
+
+def last_clause(text):
+    """The context's final clause: the words after its last comma or clause-joining word (`CLAUSE_BREAKS`)."""
+    tail = re.split(r"[,.;:!?]", text)[-1]
+    found = words(tail)
+    breaks = [index for index, word in enumerate(found) if word in CLAUSE_BREAKS]
+    return found[breaks[-1] + 1:] if breaks else found
+
+
+def last_clause_alone(item):
+    """True when the final clause's gendered words are all of the good side's gender (that clause alone
+    decides); None without gendered sides."""
+    sides = gender_sides(item)
+    found = {gender(word) for word in last_clause(item["context"])} - {None} if sides else set()
+    return None if not sides else found == {sides[0]}
 
 
 def most_recent(item):
@@ -156,10 +191,26 @@ def cue_distance(item):
     return len(rest.encode()), len(words(rest)) + 1
 
 
+def sentiment_problems(rows, limit):
+    """Each row needs `sentiment` in SENTIMENTS (the side a sentiment-matching reader picks, authored); the good-
+    and bad-favoured counts may differ by at most `limit`. Returns (counts, problems)."""
+    counts, problems = collections.Counter(item.get("sentiment") for item in rows), []
+    problems += [f"{item['id']}: sentiment {item.get('sentiment')!r} must be one of {SENTIMENTS}"
+                 for item in rows if item.get("sentiment") not in SENTIMENTS]
+    if abs(counts["good"] - counts["bad"]) > limit:
+        problems.append(f"family {rows[0]['family']}: sentiment favours good {counts['good']} against bad "
+                        f"{counts['bad']}, differing by more than {limit}")
+    return tuple(counts[name] for name in SENTIMENTS), problems
+
+
 def share(values):
     """Share of True among the decided values, None when none are decided."""
     decided = [value for value in values if value is not None]
     return sum(decided) / len(decided) if decided else None
+
+
+GENDER_READINGS = (("nearest_gender", nearest_gender, "gender_band"), ("first_gender", first_gender, "first_band"),
+                   ("last_clause", last_clause_alone, "last_clause_band"))
 
 
 def heuristic_stats(items, rules):
@@ -174,12 +225,15 @@ def heuristic_stats(items, rules):
             if abs(value["repetition"][0] - value["repetition"][1]) > rules["repetition_limit"]:
                 problems.append(f"family {family}: context repetition good {value['repetition'][0]} against bad "
                                 f"{value['repetition'][1]} differs by more than {rules['repetition_limit']}")
-        gendered = [nearest_gender(item) for item in rows]
-        if any(flag is not None for flag in gendered):
-            value["nearest_gender"] = (share(gendered), sum(flag is not None for flag in gendered))
-        band = rules["gender_band"].get(family)
-        if band and not (value.get("nearest_gender") and band[0] <= value["nearest_gender"][0] <= band[1]):
-            problems.append(f"family {family}: nearest-gender heuristic {value.get('nearest_gender')} outside {band}")
+        for key, reading, band_name in GENDER_READINGS:
+            gendered = [reading(item) for item in rows]
+            if any(flag is not None for flag in gendered):
+                value[key] = (share(gendered), sum(flag is not None for flag in gendered))
+            band = rules.get(band_name, {}).get(family)
+            if band and not (value.get(key) and band[0] <= value[key][0] <= band[1]):
+                problems.append(f"family {family}: {key.replace('_', '-')} heuristic {value.get(key)} outside {band}")
+        problems += [f"{item['id']}: candidate {name!r} does not occur in the context" for item in rows
+                     for name in item.get("candidates") or [] if name not in words(item["context"])]
         recent = [most_recent(item) for item in rows]
         if any(flag is not None for flag in recent):
             value["most_recent"] = (share(recent), sum(flag is not None for flag in recent))
@@ -188,6 +242,9 @@ def heuristic_stats(items, rules):
             problems.append(f"family {family}: most-recent heuristic {value.get('most_recent')} outside {band}")
         if family == "cause_effect":
             value["sentiment"] = sentiment_share(rows)
+        if family in rules.get("sentiment_limit", {}):
+            value["sentiment_counts"], found = sentiment_problems(rows, rules["sentiment_limit"][family])
+            problems += found
         problems += cue_problems(family, rows, value, rules)
     return stats, problems
 
@@ -208,6 +265,11 @@ def cue_problems(family, rows, value, rules):
     least = rules["cue_median"].get(family)
     if least is not None and value["cue_bytes"][0] < least:
         problems.append(f"family {family}: median cue distance {value['cue_bytes'][0]} bytes below {least}")
+    value["cue_near"] = sum(count <= rules["far_words"] for _, count in distances)
+    most = rules.get("near_items", {}).get(family)
+    if most is not None and value["cue_near"] > most:
+        problems.append(f"family {family}: {value['cue_near']} items with the cue in the final {rules['far_words']} "
+                        f"words, above {most}")
     least = rules["far_items"].get(family)
     if least is not None and value["cue_far"] < least:
         problems.append(f"family {family}: {value['cue_far']} items with the cue {rules['far_words']}+ words "

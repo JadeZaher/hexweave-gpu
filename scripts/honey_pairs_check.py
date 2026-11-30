@@ -1,8 +1,10 @@
-"""Checks a minimal-pair set against the rules of its version (docs/pairs-v3-20261129.md, HONEY-GROUPS.md 18.5).
+"""Checks a minimal-pair set against the rules of its version (docs/pairs-v4-20261129.md, HONEY-GROUPS.md 18.5).
 
 Usage (from the repository root):
-  python -B scripts/honey_pairs_check.py [--set story-360-v3|story-360-v2|mixed-240-v1] [pairs.jsonl] [--verbose]
-story-360-v3 (default): the v2 rules plus mirroring, context repetition balance, shortcut-heuristic bands and
+  python -B scripts/honey_pairs_check.py [--set story-360-v4|story-360-v3|story-360-v2|mixed-240-v1] [pairs.jsonl]
+story-360-v4 (default): the v3 rules plus first-gender and last-clause bands, an authored cause_effect sentiment
+balance, a completion near-cue limit, candidates present and mirrored contexts distinct (docs/pairs-v4-20261129.md).
+story-360-v3: the v2 rules plus mirroring, context repetition balance, shortcut-heuristic bands and
 cue distance (scripts/honey_pairs_rules.py); family `pronoun_agreement` replaces `agreement`.
 story-360-v2: 360 story items, 60 per family, good and bad of equal byte length, every word of the
 context and both sides in the training vocabulary of the stories corpus, differing-word frequency ratio within
@@ -36,6 +38,11 @@ RULES["story-360-v3"] = dict(
     gender_band={"pronoun_agreement": (0.35, 0.65), "reference": (0.35, 0.65)}, recent_band={"reference": (0.40, 0.60)},
     cue_median={family: 25 for family in ("pronoun_agreement", "reference", "cause_effect")},
     far_words=4, far_items={"completion": 40})
+RULES["story-360-v4"] = dict(
+    RULES["story-360-v3"], optional={"candidates", "sentiment"},
+    first_band={"pronoun_agreement": (0.35, 0.65), "reference": (0.35, 0.65)},
+    last_clause_band={"pronoun_agreement": (0.0, 0.30)}, sentiment_limit={"cause_effect": 6},
+    near_items={"completion": 20})
 
 
 def words(text):
@@ -173,6 +180,8 @@ def check(items, vocabulary, counts, rules, bits=None, families=None):
     stats = family_stats(complete, counts, bits) if bits else None
     if stats:
         problems += band_problems(stats, rules)
+    elif rules["floor_band"] or rules["unigram_band"]:
+        problems.append("bigram floor and unigram bands not checked: no bigram `bits` supplied")
     if rules.get("mirrored"):
         problems += honey_pairs_rules.mirror_problems(complete)
         problems += honey_pairs_rules.word_order_problems(complete, rules["function_limit"])
@@ -196,15 +205,19 @@ def print_stats(name, corpus, items, stats, counts):
     def percent(pair):
         return "-" if not pair else f"{pair[0]:.0%}/{pair[1]}"
     print(f"{name} on {corpus}: family  n  bigram-floor  mean-bits(bad-good)  unigram  ratio-max  repeat(good/bad)  "
-          "nearest-gender  most-recent  cue-bytes(median/max)  cue-4+words  sentiment")
+          "nearest-gender  first-gender  last-clause  most-recent  cue-bytes(median/max)  cue-4+words  cue-final-4  "
+          "sentiment(lexicon; authored good/bad/neutral)")
     for family, value in stats.items():
         ratios = [frequency_ratio(item["good"], item["bad"], counts) for item in items if item["family"] == family]
         share, repeat, cue = value["unigram_share"], value.get("repetition"), value.get("cue_bytes")
         print(f"{family:<17} {value['n']:>3}  {value['floor_correct']:>3} ({value['floor_correct'] / value['n']:.0%})  "
               f"{value['mean_difference']:>+8.3f}  {('-' if share is None else f'{share:.0%}'):>6}  {max(ratios):5.2f}  "
               f"{('-' if not repeat else f'{repeat[0]}/{repeat[1]}'):>7}  {percent(value.get('nearest_gender')):>8}  "
+              f"{percent(value.get('first_gender')):>8}  {percent(value.get('last_clause')):>8}  "
               f"{percent(value.get('most_recent')):>8}  {('-' if not cue else f'{cue[0]:g}/{cue[1]}'):>8}  "
-              f"{value.get('cue_far', '-'):>3}  {percent((value['sentiment'], value['n']) if 'sentiment' in value else None)}")
+              f"{value.get('cue_far', '-'):>3}  {value.get('cue_near', '-'):>3}  "
+              f"{percent((value['sentiment'], value['n']) if 'sentiment' in value else None)} "
+              f"{'/'.join(map(str, value.get('sentiment_counts', ())))}")
     if "word_order" in stats:
         rows = [item for item in items if item["family"] == "word_order"]
         print(f"word_order bad sides ending in a function word: {honey_pairs_rules.function_endings(rows)}")
@@ -215,7 +228,7 @@ def main():
     import honey_rubric
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("pairs", nargs="?", help="pair file (default: the set's own file)")
-    parser.add_argument("--set", choices=sorted(RULES), default="story-360-v3")
+    parser.add_argument("--set", choices=sorted(RULES), default="story-360-v4")
     parser.add_argument("--verbose", action="store_true", help="print every item's ratio and bigram difference")
     arguments = parser.parse_args()
     rules = RULES[arguments.set]

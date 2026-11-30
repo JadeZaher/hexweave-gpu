@@ -12,11 +12,11 @@ passage, and rows say which was used. --cross-register also runs each register a
 Reads only the public training text. See docs/HONEY-GROUPS.md section 18 and docs/rubric-judge.md.
 Runs, corpora and binaries are found in the main checkout when this is a worktree (HEXWEAVE_DATA_ROOT
 overrides); rubric rows go to work/rubric there (HEXWEAVE_RUBRIC_OUT overrides);
-Pair sets (docs/pairs-v3-20261129.md): a stories-only corpus scores `story-360-v3` by default, any other
-corpus `mixed-240-v1`; --pair-set picks one (`story-360-v2` stays loadable), and each row records its `pair_set`
-(never compare across). Per family a row carries the item accuracy with its 95% Wilson interval, the tie count
+Pair sets (docs/pairs-v4-20261129.md): a stories-only corpus scores `story-360-v4` by default, any other
+corpus `mixed-240-v1`; --pair-set picks one (`story-360-v2` and `story-360-v3` stay loadable), and each row
+records its `pair_set` (never compare across). Per family a row carries the item accuracy with its 95% Wilson interval, the tie count
 (ties count as wrong) and, for mirrored sets, the both-correct / one-correct / both-wrong rates of the pairs.
-v3 family `pronoun_agreement` is the one the gate's "agreement" threshold applies to.
+v3/v4 family `pronoun_agreement` is the one the gate's "agreement" threshold applies to.
 HEXWEAVE_PAIRS names another pair file (a subset for a quick check); the row's pair_set then says so.
 The vocabulary, floor, ceiling and preambles of a run come from its own training corpus (data.root of
 its config), cached under work/rubric/<corpus-name>-<path hash>/ with the corpus path, train.txt size and
@@ -46,7 +46,8 @@ DATA = data_root()
 OUT = pathlib.Path(os.environ.get("HEXWEAVE_RUBRIC_OUT") or DATA / "work/rubric")
 PAIR_SETS = {"mixed-240-v1": ROOT / "datasets/rubric/minimal_pairs.jsonl",
              "story-360-v2": ROOT / "datasets/rubric/story_pairs_v2.jsonl",
-             "story-360-v3": ROOT / "datasets/rubric/story_pairs_v3.jsonl"}
+             "story-360-v3": ROOT / "datasets/rubric/story_pairs_v3.jsonl",
+             "story-360-v4": ROOT / "datasets/rubric/story_pairs_v4.jsonl"}
 GATE_FAMILY = {"pronoun_agreement": "agreement"}   # gate thresholds named "agreement" apply to pronoun_agreement
 PAIRS = pathlib.Path(os.environ.get("HEXWEAVE_PAIRS") or PAIR_SETS["mixed-240-v1"])
 DEFAULT_CORPUS_NAME = "mixed-tiny-wiki"
@@ -225,8 +226,8 @@ def reference(fitted, corpus=None, registers=honey_preamble.REGISTERS):
 
 
 def pair_set_for(registers, chosen=None):
-    """The pair-set version: `chosen`, else story-360-v3 for a stories-only corpus, else mixed-240-v1."""
-    return chosen or ("story-360-v3" if list(registers) == ["story"] else "mixed-240-v1")
+    """The pair-set version: `chosen`, else story-360-v4 for a stories-only corpus, else mixed-240-v1."""
+    return chosen or ("story-360-v4" if list(registers) == ["story"] else "mixed-240-v1")
 
 
 def pair_set_label(name):
@@ -626,7 +627,7 @@ def main():
     scoring.add_argument("--all-registers", action="store_true",
                          help="also score the items of registers the corpus lacks, apart (fixed passage)")
     scoring.add_argument("--pair-set", choices=sorted(PAIR_SETS),
-                         help="pair set (default: story-360-v3 for a stories-only corpus, else mixed-240-v1)")
+                         help="pair set (default: story-360-v4 for a stories-only corpus, else mixed-240-v1)")
     scoring.add_argument("--score-binary", help="binary with `score` (default: newest work/bins/sentence-score-*.exe)")
     commands.add_parser("table")
     exporting = commands.add_parser("judge-export")
