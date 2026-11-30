@@ -46,6 +46,16 @@ fn the_dense_stream_keeps_its_order_and_mined_positions_carry_the_weight() -> Re
     assert!((f64::from(normal.weight_at(71)) - 1.0 / mean).abs() < 1e-6);
     let unit = Weights::load(&spec(path, 1.0, true), corpus.train_sha256(), corpus.length())?;
     assert!([70, 71, 1399].iter().all(|&offset| unit.weight_at(offset) == 1.0));
+    // Cross-language regression: the index's offsets name the predicted byte, weight w there and 1 beside it.
+    let train = std::fs::read(scratch.path().join("train.txt"))?;
+    for &offset in &OFFSETS {
+        let at = corpus.cursor(offset)?;
+        assert_eq!(corpus.anchor_target(&at)?.byte, train[offset as usize]);
+        assert_eq!(plain.weight_at(offset), 4.0);
+        for beside in [offset - 1, offset + 1].into_iter().filter(|n| !OFFSETS.contains(n)) {
+            assert_eq!(plain.weight_at(beside), 1.0);
+        }
+    }
     let weighted = corpus.with_mined(normal);
     let mut cursor = weighted.cursor(0)?;
     let mut mined = 0;

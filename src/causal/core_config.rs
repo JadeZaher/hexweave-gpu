@@ -179,6 +179,10 @@ impl Config {
                         .is_some_and(|o| o.credit_mode == super::connected_config::CreditMode::AnchorExact),
                     "mined_anchors requires connected credit_mode anchor_exact (other modes unit-clip the task gradient)"
                 );
+                ensure!(
+                    self.connected.is_some_and(|o| o.shared.is_none()),
+                    "mined_anchors refuses connected.shared (its write credit is built from unit-clipped adjoints)"
+                );
             }
             let max_window = if self
                 .connected

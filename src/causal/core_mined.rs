@@ -15,7 +15,7 @@ pub(super) struct Spec {
     pub path: PathBuf,
     /// Multiplier on a mined position's task gradient; every other position keeps 1.0 before normalisation.
     pub weight: f64,
-    /// Divide every weight by the stream's mean weight so the average anchor weighs 1.0.
+    /// Divide every weight by the stream's mean weight; the average anchor weighs 1.0 over a full epoch only.
     #[serde(default = "default_true")]
     pub normalise: bool,
 }
@@ -79,7 +79,7 @@ impl Weights {
             offsets.last().is_some_and(|&last| last < train_length),
             "mined anchor offset beyond train.txt"
         );
-        // Mean weight over one epoch of the dense stream: (N - M + w M) / N.
+        // Mean weight over one full epoch of the dense stream: (N - M + w M) / N (partial epochs differ).
         let share = offsets.len() as f64 / train_length as f64;
         let mean = if spec.normalise {
             1.0 + (spec.weight - 1.0) * share
@@ -106,6 +106,17 @@ impl Weights {
             self.ordinary
         }
     }
+}
+
+/// A weighted upstream adjoint's unit-clipped correction and norm as they would be unweighted: the weight
+/// scales only the task gradient that updates weights, never the predictor or memory inputs. Weight 1.0 is exact.
+pub(super) fn unweighted_adjoint(upstream: &[f32], weight: f32) -> anyhow::Result<(Vec<f32>, f64)> {
+    use super::{connected_signal::length, norm::unit_clip};
+    if weight == 1.0 {
+        return Ok((unit_clip(upstream)?, length(upstream)));
+    }
+    let plain: Vec<f32> = upstream.iter().map(|value| value / weight).collect();
+    Ok((unit_clip(&plain)?, length(&plain)))
 }
 
 fn sidecar_path(index: &Path) -> PathBuf {

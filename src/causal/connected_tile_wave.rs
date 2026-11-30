@@ -48,6 +48,8 @@ struct Adjoint {
     corrections: Vec<Vec<f32>>,
     norms: Vec<f64>,
     prefix: Vec<f32>,
+    /// The position's task-gradient weight, divided out of `corrections` and `norms` (`core_mined`).
+    weight: f32,
 }
 
 /// The five passes of a tile-order wave of `length` positions; returns the mean loss.

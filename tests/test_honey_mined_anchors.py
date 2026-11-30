@@ -10,7 +10,7 @@ EOS = b"\x03"
 
 
 def offsets_of(text, **options):
-    return mined.mine_anchors(np.frombuffer(text, np.uint8), context_bytes=4, common_count=0, **options)[0].tolist()
+    return mined.mine_anchors(np.frombuffer(text, np.uint8), context_bytes=4, common_count=0, **{"min_far": 0, **options})[0].tolist()
 
 
 class MinedAnchorsTest(unittest.TestCase):
@@ -24,6 +24,8 @@ class MinedAnchorsTest(unittest.TestCase):
             ("every decidable position, lamp is not", dict(min_depth=0, cap=4), target[:3]),
             ("cap keeps two of the three", dict(min_depth=0, cap=2), None),
             ("too shallow for the depth floor", dict(min_depth=14, cap=4), []),
+            ("earlier word ends exactly 9 bytes before", dict(min_depth=0, cap=4, min_far=9), target[:3]),
+            ("earlier word too close for a far case", dict(min_depth=0, cap=4, min_far=10), []),
         ]
         for name, options, expected in cases:
             with self.subTest(name):

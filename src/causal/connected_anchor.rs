@@ -195,8 +195,9 @@ pub(super) fn gather_weighted<S: TileStore>(
     let mut adjoint_norms = Vec::with_capacity(trace.frames.len());
     let mut prefix_adjoint = vec![0.0; prefix.memory.len()];
     for frame in trace.frames.iter().rev() {
-        corrections.push(norm::unit_clip(&upstream)?);
-        adjoint_norms.push(super::connected_signal::length(&upstream));
+        let (correction, length) = super::core_mined::unweighted_adjoint(&upstream, weight)?;
+        corrections.push(correction);
+        adjoint_norms.push(length);
         let mut gradient = TileGradients::zeros(shared.geometry, store.topology(), frame.tile)?;
         upstream = store.read(frame.tile, |tile| {
             ensure!(

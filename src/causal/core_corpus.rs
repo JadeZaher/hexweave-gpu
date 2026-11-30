@@ -175,7 +175,7 @@ impl Corpus {
         &self.identity.artifact_sha256
     }
 
-    /// Cursor at target n: train byte n mod length , epochs counted by wraps.
+    /// Cursor at target n: train byte n mod length, epochs counted by wraps.
     pub fn cursor(&self, n: u64) -> Result<Cursor> {
         Ok(Cursor {
             schema: 2,

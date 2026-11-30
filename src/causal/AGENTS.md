@@ -450,21 +450,23 @@ task gradient by `w`; every other position by 1.
   (`scripts/honey_mined_anchors.py`).
 - **Offset convention.** An offset is the index in `train.txt` of the predicted byte, the cursor's `completion_offset`.
 - **Where the weight acts.** `Shared::task_weighted` scales the logit gradient (softmax minus one-hot), so the tied-E,
-  bias and routed-state gradients, and through backward the exact tile gradients, scale linearly; nothing else does.
-  Reported loss, route advantage and the baseline stay unweighted, so bits per byte compare across runs. Callers:
-  `connected_step::complete`, `connected_wave::anchor` (also the tail-query path) and the tile-order wave
-  (`Window::weight`). Replay and evaluation use weight 1. Other credit modes unit-clip the corrections, which would
-  erase the weight, so admission refuses them.
-- **Emphasis after averaging and clipping.** A wave's tile gradient is the mean over its anchors, so a mined anchor
-  contributes `w / B` against `1 / B`; with 1.4% of positions mined and `w = 4` mined anchors carry about 5.4% of the
-  gradient mass instead of 1.4%. Tile steps go through Adam (`adam::propose`) and then the `max_update_norm` cap on
-  the proposed step: Adam divides out the common scale, so a uniform multiplier changes the step little, and the cap
-  bounds any wave that happens to hold several mined anchors. Only the relative emphasis survives.
-- **Normalisation.** `normalise` divides every weight by the stream's mean weight `1 + (w - 1) M / N` (`M` index size,
-  `N` train bytes), so the average anchor weighs 1.0 over an epoch. A per-wave mean would differ from it by about 1.5%
-  at a 512-anchor wave (about 7 mined anchors, standard deviation 2.6), which is below Adam's own gradient noise, so the
-  epoch constant is used and needs no plumbing through the wave paths. `w = 1` gives exactly 1.0 everywhere and is
-  bit-identical to the option being absent.
+  bias and routed-state gradients, and through backward the exact tile gradients, scale linearly. **Rule: the weight
+  scales only the task gradient that updates weights.** Reported loss, route advantage and baseline, the unit-clipped
+  corrections (predictor fit, gain mse/cosine, `memory.publish`, trace writes) and the adjoint norms are the
+  unweighted values: `core_mined::unweighted_adjoint` divides the weight out before clipping (weight 1.0 skips it, so
+  that path is bit-identical). Callers: `connected_step::complete`, `connected_wave::anchor` (also the tail path),
+  `connected_replay::replay_salted` (the replayed anchor's own weight) and the tile-order wave (`Window::weight`,
+  `Adjoint::weight`). Evaluation uses weight 1. Other credit modes unit-clip the corrections and `connected.shared`
+  builds its write credit from unit-clipped adjoints, so admission refuses both.
+- **Emphasis.** A wave's tile gradient is the mean over its anchors, so a mined anchor counts `w/B` against `1/B`.
+  With 1.4% of positions mined (the index is 285,078 of 21,006,506 bytes) and equal gradient magnitudes the mined
+  gradient share is about 5.4% / 18.6% / 47.7% at `w` = 4 / 16 / 64 (versus 1.4% unweighted). Tile steps go through Adam, which divides out a common scale, so the
+  global `1/mean` of `normalise` cancels there and `w` is a relative emphasis. Before the `max_update_norm` cap the
+  mined gradients are `w` times larger, so the cap is effectively looser for ordinary positions by the mean factor
+  (about 4% at `w = 4`) and binds first on waves holding several mined anchors.
+- **Normalisation.** `normalise` divides every weight by `1 + (w - 1) M / N` (`M` index size, `N` train bytes); that is
+  the mean weight only over a full epoch, a partial epoch differs. A per-wave mean would differ by about 1.5% at a
+  512-anchor wave, below Adam's gradient noise, so the epoch constant is used. `w = 1` gives exactly 1.0 everywhere.
 - **Refusals and identity.** The sidecar `.json` next to the `.bin` carries the sha256 of the verified `train.txt`;
   count, sort order and range are checked at load. Run identity = `data` (path, weight, normalise) plus the sha256
   of the index bytes.

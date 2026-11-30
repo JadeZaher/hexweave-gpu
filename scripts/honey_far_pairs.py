@@ -56,8 +56,8 @@ class PairJudge:
     def __init__(self, text, starts, common):
         self.text, self.starts, self.common = text, starts, common
 
-    def side(self, p, story):
-        """(token, earlier-token set) for position p; token is None if byte p is not a word byte."""
+    def side(self, p, story, min_gap=0):
+        """(token, earlier-token set) for position p; earlier tokens must end at least min_gap bytes before p."""
         lo, text = int(self.starts[story]), self.text
         a = b = p
         if WORD[text[p]]:
@@ -66,7 +66,7 @@ class PairJudge:
             while b < len(text) and WORD[text[b]]:
                 b += 1
         token = text[a:b].lower() if b > p else None
-        earlier = {m.group().lower() for m in TOKEN.finditer(text, lo, a)}
+        earlier = {m.group().lower() for m in TOKEN.finditer(text, lo, a) if m.end() <= p - min_gap}
         return token, earlier
 
     def strict(self, token):

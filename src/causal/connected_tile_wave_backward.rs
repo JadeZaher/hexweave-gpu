@@ -13,7 +13,6 @@ use super::super::connected_store::Store;
 use super::super::connected_trace::{train as train_traces, Read, Traces, Writes, COUNT};
 use super::super::connected_update::{apply, Mode, UpdateMetrics};
 use super::super::connected_walk::{route_step, RouteStep, WaveRoute};
-use super::super::norm;
 use super::super::shared::Task;
 use super::super::tile::{Cache, Reverse, Tile};
 use super::super::tile_gradients::TileGradients;
@@ -47,6 +46,7 @@ pub(super) fn backward(
             corrections: Vec::with_capacity(tiles),
             norms: Vec::with_capacity(tiles),
             prefix: vec![0.0; window.prefix.memory.len()],
+            weight: window.weight,
         })
         .collect();
     let deep_cache = rows.map_or(0, |(_, cache)| cache.bytes());
@@ -87,12 +87,12 @@ pub(super) fn backward(
                     frame.tile == tile_id && tile.version == frame.version,
                     "stale connected anchor frame"
                 );
-                adjoint
-                    .corrections
-                    .push(norm::unit_clip(&adjoint.upstream)?);
-                adjoint
-                    .norms
-                    .push(super::super::connected_signal::length(&adjoint.upstream));
+                let (correction, length) = super::super::core_mined::unweighted_adjoint(
+                    &adjoint.upstream,
+                    adjoint.weight,
+                )?;
+                adjoint.corrections.push(correction);
+                adjoint.norms.push(length);
                 let started = Instant::now();
                 let mut gradient = TileGradients::zeros(geometry, state.topology, tile_id)?;
                 tile_lap(phase_clock::GRAD_OBJECT, started);
@@ -202,12 +202,10 @@ fn batch_backward(
             frame.tile == tile.id && tile.version == frame.version,
             "stale connected anchor frame"
         );
-        adjoint
-            .corrections
-            .push(norm::unit_clip(&adjoint.upstream)?);
-        adjoint
-            .norms
-            .push(super::super::connected_signal::length(&adjoint.upstream));
+        let (correction, length) =
+            super::super::core_mined::unweighted_adjoint(&adjoint.upstream, adjoint.weight)?;
+        adjoint.corrections.push(correction);
+        adjoint.norms.push(length);
     }
     let mut sinks: Vec<Option<(Vec<f32>, f64)>> = (traces.iter())
         .map(|trace| {

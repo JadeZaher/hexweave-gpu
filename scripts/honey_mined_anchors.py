@@ -31,14 +31,14 @@ CONVENTION = (
 )
 
 
-def decidable_flags(text, starts, positions, stories, common_count):
-    """Per position: (true word occurs earlier in its story, same and a content word); case-insensitive."""
+def decidable_flags(text, starts, positions, stories, common_count, min_far):
+    """Per position: (true word ended at least min_far bytes earlier in its story, same and a content word); case-insensitive."""
     data = text.tobytes()
     common = {w for w, _ in Counter(m.group().lower() for m in TOKEN.finditer(data)).most_common(common_count)}
     judge = PairJudge(data, starts, common)
     loose, strict = np.zeros(len(positions), bool), np.zeros(len(positions), bool)
     for index, (position, story) in enumerate(zip(positions.tolist(), stories.tolist())):
-        token, earlier = judge.side(position, story)
+        token, earlier = judge.side(position, story, min_far)
         loose[index] = token is not None and token in earlier
         strict[index] = loose[index] and judge.strict(token)
     return loose, strict
@@ -54,7 +54,7 @@ def capped_per_context(group, passing, cap, seed):
     return order[rank < cap]
 
 
-def mine_anchors(text, context_bytes=CONTEXT_BYTES, min_depth=64, cap=4, seed=1, common_count=100, any_word=False):
+def mine_anchors(text, context_bytes=CONTEXT_BYTES, min_depth=64, cap=4, seed=1, common_count=100, any_word=False, min_far=33):
     """Sorted target offsets plus the counts at each filter stage; see the module docstring for the rules."""
     cs, starts = story_index(text)
     stats = ambiguity(text, cs, context_bytes, np.random.default_rng(seed), keep_extra=True)
@@ -70,7 +70,7 @@ def mine_anchors(text, context_bytes=CONTEXT_BYTES, min_depth=64, cap=4, seed=1,
     deep = partner & (pos - starts[stories] >= min_depth)
     counts["past_min_depth"] = int(deep.sum())
     keep = np.flatnonzero(deep)
-    flags = decidable_flags(text, starts, pos[keep], stories[keep], common_count)
+    flags = decidable_flags(text, starts, pos[keep], stories[keep], common_count, min_far)
     loose = np.zeros(len(pos), bool)
     strict = np.zeros(len(pos), bool)
     loose[keep], strict[keep] = flags
@@ -87,12 +87,12 @@ def write_index(corpus, args):
     raw = (corpus / "train.txt").read_bytes()
     text = np.frombuffer(raw, np.uint8)
     started = time.time()
-    offsets, counts = mine_anchors(text, args.context_bytes, args.min_depth, args.cap, args.seed, args.common_count, args.any_word)
+    offsets, counts = mine_anchors(text, args.context_bytes, args.min_depth, args.cap, args.seed, args.common_count, args.any_word, args.min_far)
     name = f"mined-anchors-n{args.context_bytes}"
     offsets.astype("<u8").tofile(corpus / f"{name}.bin")
     sidecar = {
         "schema": 1, "kind": "mined-anchors", "file": f"{name}.bin", "count": len(offsets), "dtype": "u64-le-sorted",
-        "context_bytes": args.context_bytes, "min_depth": args.min_depth, "per_context_cap": args.cap, "seed": args.seed,
+        "context_bytes": args.context_bytes, "min_depth": args.min_depth, "min_far": args.min_far, "per_context_cap": args.cap, "seed": args.seed,
         "variant": "any_word" if args.any_word else "content_word", "common_tokens_excluded": args.common_count,
         "train_sha256": hashlib.sha256(raw).hexdigest(), "train_bytes": len(raw), "stories": int((text == EOS).sum()),
         "convention": CONVENTION, "counts": counts, "seconds": round(time.time() - started), "peak_mb": peak_mb(),
@@ -106,6 +106,7 @@ def main():
     parser.add_argument("corpus", type=Path, help="corpus directory; only train.txt is read")
     parser.add_argument("--context-bytes", type=int, default=CONTEXT_BYTES)
     parser.add_argument("--min-depth", type=int, default=64)
+    parser.add_argument("--min-far", type=int, default=33, help="the continuation word must end this many bytes before the target")
     parser.add_argument("--cap", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--common-count", type=int, default=100)

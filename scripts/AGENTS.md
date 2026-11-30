@@ -158,3 +158,7 @@ Archived owner, study, pulse and text sections:
 index), `honey_far_pairs.py` (mined cross-story pairs and the decidability test) and `honey_far_copy.py` (count and
 copy baselines). `honey_mined_anchors.py` turns the same mined contexts into the anchor index the trainer samples
 (src/causal/AGENTS.md §Mined anchors). They read `train.txt` only.
+
+The miner's decidability test uses the label: it asks whether the true continuation word ended at least `--min-far`
+(default 33) bytes earlier in the same story, so a far case cannot be settled from the last 32 bytes. That is
+training-side selection only; the index is never an evaluation instrument, and held-out text is not read.
