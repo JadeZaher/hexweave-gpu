@@ -65,7 +65,7 @@ pub(super) fn attention(
 }
 
 /// A scratch copy of the loaded state at full windows: memory reads update its counters only.
-fn scratch(state: &State, store: &Store) -> Result<State> {
+pub(super) fn scratch(state: &State, store: &Store) -> Result<State> {
     let mut probe = State::restore(
         &state.payloads()?,
         state.geometry,

@@ -27,6 +27,9 @@ pub(super) use reach::reach_path;
 #[path = "connected_completion_attention.rs"]
 mod attention;
 pub(super) use attention::{attention_path, table as attention_table};
+#[path = "connected_completion_interference.rs"]
+mod interference;
+pub(super) use interference::{interference_path, table as interference_table};
 #[path = "connected_completion_probe.rs"]
 mod probe;
 #[path = "connected_completion_rotation.rs"]

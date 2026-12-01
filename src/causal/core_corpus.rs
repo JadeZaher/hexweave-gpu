@@ -45,6 +45,8 @@ pub(super) struct Corpus {
     /// Occurrences of each byte value in the train file, counted in its digest pass.
     counts: [u64; 256],
     pub heldout: Vec<u8>,
+    /// The manifest's held-out entry until `open` verifies the file; never read by `open_train`.
+    heldout_entry: Option<Entry>,
     pub window: usize,
     identity: DataIdentity,
     /// Loss weights of mined positions (`core_mined`); None weighs every anchor 1.0.
@@ -96,7 +98,26 @@ fn read_at(file: &File, start: u64, end: u64) -> Result<Vec<u8>> {
 }
 
 impl Corpus {
+    /// The corpus with its held-out bytes loaded and verified.
     pub fn open(root: &Path, manifest_sha256: &str, window: usize) -> Result<Self> {
+        let mut corpus = Self::open_train(root, manifest_sha256, window)?;
+        let entry = corpus.heldout_entry.take().context("held-out entry")?;
+        ensure!(
+            entry.bytes <= HELDOUT_CAP,
+            "held-out file too large to hold in memory"
+        );
+        let heldout = std::fs::read(root.join("heldout.txt"))?;
+        ensure!(
+            heldout.len() as u64 == entry.bytes && digest(&heldout) == entry.sha256,
+            "corpus held-out file does not match its manifest"
+        );
+        ensure!(!heldout.is_empty(), "empty corpus file");
+        corpus.heldout = heldout;
+        Ok(corpus)
+    }
+
+    /// The corpus with the train file verified and `heldout` left empty: the held-out file is never opened.
+    pub fn open_train(root: &Path, manifest_sha256: &str, window: usize) -> Result<Self> {
         let raw = std::fs::read(root.join("manifest.json"))?;
         ensure!(
             digest(&raw) == manifest_sha256,
@@ -125,19 +146,7 @@ impl Corpus {
             sha256 == train_entry.sha256,
             "corpus train file does not match its manifest"
         );
-        ensure!(
-            heldout_entry.bytes <= HELDOUT_CAP,
-            "held-out file too large to hold in memory"
-        );
-        let heldout = std::fs::read(root.join("heldout.txt"))?;
-        ensure!(
-            heldout.len() as u64 == heldout_entry.bytes && digest(&heldout) == heldout_entry.sha256,
-            "corpus held-out file does not match its manifest"
-        );
-        ensure!(
-            train_entry.bytes > 0 && !heldout.is_empty(),
-            "empty corpus file"
-        );
+        ensure!(train_entry.bytes > 0, "empty corpus file");
         ensure!(
             (32..=16383).contains(&window),
             "corpus window must be in 32..=16383"
@@ -157,7 +166,11 @@ impl Corpus {
             train,
             length: train_entry.bytes,
             counts,
-            heldout,
+            heldout: Vec::new(),
+            heldout_entry: Some(Entry {
+                bytes: heldout_entry.bytes,
+                sha256: heldout_entry.sha256.clone(),
+            }),
             window,
             identity,
             mined: None,
@@ -197,7 +210,7 @@ impl Corpus {
     }
 
     /// Train bytes `[start, end)`.
-    fn read(&self, start: u64, end: u64) -> Result<Vec<u8>> {
+    pub(super) fn read(&self, start: u64, end: u64) -> Result<Vec<u8>> {
         read_at(&self.train, start, end)
     }
 

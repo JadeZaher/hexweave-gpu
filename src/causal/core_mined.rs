@@ -93,6 +93,16 @@ impl Weights {
         })
     }
 
+    /// How many mined offsets the index holds.
+    pub fn count(&self) -> usize {
+        self.offsets.len()
+    }
+
+    /// The `index`-th mined offset (ascending).
+    pub fn at(&self, index: usize) -> u64 {
+        self.offsets[index]
+    }
+
     /// Whether the target at train `offset` is a mined position.
     pub fn is_mined(&self, offset: u64) -> bool {
         self.offsets.binary_search(&offset).is_ok()

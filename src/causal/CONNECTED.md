@@ -1445,6 +1445,29 @@ change to the state fingerprint or snapshot is refused.
 - Report: per-tile `summary` and mesh `summary` give mass and gradient share beyond 16 and
   beyond 32 bytes; the CLI prints a compact table.
 
+### Interference probe
+`hexweave probe-interference --config <run.json> --checkpoint <aNNNNNNNNNNNN> --mined <mined-anchors.bin>
+[--waves 64] [--seed 1] [--out f.json]` measures whether tile gradients of different contexts
+agree, before any interference-combined update is built. Read-only like the attention probe (same
+loader and state-fingerprint refusal) but its corpus is `Corpus::open_train`: the held-out file is
+never opened.
+- Gradient: per position and tile, the trainer's `backward_with_cache` into a fresh gradient
+  (`visit_tile`, the `frame_backward` call), from the unweighted task adjoint; a mined weight scales
+  a gradient linearly, so norms are raw. Plain `anchor_exact` checkpoints only (no deep rows, sweep
+  routes); others are refused. At a frozen checkpoint, not at training time.
+- Waves: 32 consecutive train targets, drawn in pairs of different stories (first target >= 256
+  bytes into the story, no story end inside the wave; even pairs at hashed starts, odd pairs start
+  up to 31 targets before a hashed mined offset). A pair runs forward as 64 positions and backward
+  tile by tile.
+- Memory: group sums, never 32 gradients per tile: 12 tile-sized sums (4 halves, 4 shuffled groups,
+  mined and ordinary per wave) + 1 transient + at most 3 kept mined gradients per wave = 19
+  tile-sized gradients at the peak, plus the 64 forward caches (released tile by tile).
+- Pairs: A halves of one wave, B halves of the two stories, C four shuffled groups of 16 over the
+  pair's 64 positions (null), E full waves, D mined sum vs ordinary sum and mined vs mined across
+  stories, plus the norm ratio, attention/FFN norm split and the share of kept mined gradients with
+  negative cosine to the same wave's ordinary sum. Sign agreement counts coordinates nonzero in both.
+  Samples within a pair share forward state; standard errors treat them as independent.
+
 ### Score probe
 `hexweave score --config <run.json> --checkpoint <aNNNNNNNNNNNN> --input <pairs.jsonl>`
 (`connected_completion_score.rs`) prints `score-v1` JSON: for each input line

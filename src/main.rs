@@ -8,6 +8,7 @@ mod causal_cli;
 const USAGE: &str = "hexweave plan --config <path>\nhexweave smoke [--steps 4] [--seed 7]\nhexweave causal plan\nhexweave train --config <core-run.json>\nhexweave complete --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --prompt <text>|--prompt-file <path> [--max-new-bytes 160] [--top-p P [--temperature 1.0] [--seed 0]] [--trace-bytes 0..16] [--feedback generated|prompt-only] [--quantize-audit]\nhexweave reach --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--spans 32]
 hexweave probe-rotation --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 4096]
 hexweave probe-attention --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 256] [--out <file.json>]
+hexweave probe-interference --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --mined <mined-anchors.bin> [--waves 64] [--seed 1] [--out <file.json>]
 hexweave score --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --input <pairs.jsonl> [--preamble-file <path>]";
 
 fn main() -> Result<()> {
@@ -25,6 +26,7 @@ fn main() -> Result<()> {
         Some("reach") => reach(&args[1..])?,
         Some("probe-rotation") => probe_rotation(&args[1..])?,
         Some("probe-attention") => return probe_attention(&args[1..]),
+        Some("probe-interference") => return probe_interference(&args[1..]),
         Some("score") => score(&args[1..])?,
         Some(command) => bail!("unknown command {command:?}\n{USAGE}"),
     };
@@ -199,6 +201,45 @@ fn probe_attention(args: &[String]) -> Result<()> {
         None => println!("{json}"),
     }
     println!("{}", hexweave::causal::attention_table(&report));
+    Ok(())
+}
+
+/// Runs the interference probe, writes its JSON to `--out` when given (else prints it) and
+/// prints the compact table.
+fn probe_interference(args: &[String]) -> Result<()> {
+    let (mut config, mut checkpoint, mut mined, mut out) = (None, None, None, None);
+    let (mut waves, mut seed) = (None, None);
+    for pair in args.chunks(2) {
+        match (pair[0].as_str(), pair.get(1)) {
+            ("--config", Some(value)) if config.is_none() => config = Some(value),
+            ("--checkpoint", Some(value)) if checkpoint.is_none() => checkpoint = Some(value),
+            ("--mined", Some(value)) if mined.is_none() => mined = Some(value),
+            ("--out", Some(value)) if out.is_none() => out = Some(value),
+            ("--waves", Some(value)) if waves.is_none() => {
+                waves = Some(value.parse().context("invalid waves")?)
+            }
+            ("--seed", Some(value)) if seed.is_none() => {
+                seed = Some(value.parse().context("invalid seed")?)
+            }
+            _ => bail!("expected probe-interference --config <path> --checkpoint <name> --mined <path> [--waves N] [--seed N] [--out <file.json>]"),
+        }
+    }
+    let config = config.context("probe-interference needs --config")?;
+    let checkpoint = checkpoint.context("probe-interference needs --checkpoint")?;
+    let mined = mined.context("probe-interference needs --mined")?;
+    let report = hexweave::causal::probe_interference(
+        Path::new(config),
+        checkpoint,
+        waves.unwrap_or(64),
+        seed.unwrap_or(1),
+        Path::new(mined),
+    )?;
+    let json = serde_json::to_string_pretty(&report)?;
+    match out {
+        Some(path) => std::fs::write(path, json).with_context(|| format!("write {path}"))?,
+        None => println!("{json}"),
+    }
+    println!("{}", hexweave::causal::interference_table(&report));
     Ok(())
 }
 

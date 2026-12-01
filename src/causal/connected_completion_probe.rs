@@ -30,6 +30,17 @@ pub(super) fn open(
     geometry: Geometry,
     label: &'static str,
 ) -> Result<Opened> {
+    open_with(config, checkpoint, geometry, label, false)
+}
+
+/// `open`, optionally with a train-only corpus whose held-out file is never read.
+pub(super) fn open_with(
+    config: &Config,
+    checkpoint: &str,
+    geometry: Geometry,
+    label: &'static str,
+    train_only: bool,
+) -> Result<Opened> {
     let options = config
         .connected
         .with_context(|| format!("{label} requires connected options"))?;
@@ -67,7 +78,11 @@ pub(super) fn open(
         &state.cursor.data.manifest_sha256 == manifest,
         "{label} corpus mismatch"
     );
-    let corpus = Corpus::open(root, manifest, (*window).max(32))?;
+    let window = (*window).max(32);
+    let corpus = match train_only {
+        true => Corpus::open_train(root, manifest, window)?,
+        false => Corpus::open(root, manifest, window)?,
+    };
     Ok(Opened {
         state,
         store: loaded.store,

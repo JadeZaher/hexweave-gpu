@@ -281,6 +281,29 @@ pub fn attention_table(report: &serde_json::Value) -> String {
     connected_completion::attention_table(report)
 }
 
+/// Read-only gradient-interference probe of a plain connected checkpoint (CONNECTED.md §Interference probe).
+pub fn probe_interference(
+    config: &std::path::Path,
+    checkpoint: &str,
+    waves: usize,
+    seed: u64,
+    mined: &std::path::Path,
+) -> anyhow::Result<serde_json::Value> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                connected_completion::interference_path(config, checkpoint, (waves, seed), mined)
+            })
+            .join()
+            .map_err(|_| anyhow::anyhow!("interference probe thread panicked"))?
+    })
+}
+
+/// A compact text table of a `probe_interference` report.
+pub fn interference_table(report: &serde_json::Value) -> String {
+    connected_completion::interference_table(report)
+}
+
 /// Read-only teacher-forced scores of paired continuations (CONNECTED.md §Score probe).
 pub fn score_pairs(
     config: &std::path::Path,
