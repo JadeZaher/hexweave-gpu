@@ -141,6 +141,35 @@ pub(super) struct Visit<'a> {
     pub far_bins: &'a [usize],
 }
 
+/// Forward-only warm-up of a final-state deep cache over the `lead` positions from the cursor,
+/// in batches of at most `FINAL_MAX_BATCH`; leaves the cursor `lead` positions on.
+fn warm_final(probe: &mut State, store: &mut Store, corpus: &Corpus, lead: usize) -> Result<()> {
+    let options = probe.options;
+    let (first, tiles) = (probe.cursor.supervised_targets, probe.topology.tiles());
+    let mut held = probe.deep.take().context("final-state probe needs the deep cache")?;
+    for at in (0..lead).step_by(deep::FINAL_MAX_BATCH) {
+        let count = deep::FINAL_MAX_BATCH.min(lead - at);
+        probe.cursor = corpus.cursor(first + at as u64)?;
+        let windows = build(probe, corpus, &options, count as u64)?;
+        let keys = (0..count as u64).map(|i| probe.anchors + at as u64 + i).collect();
+        let starts = windows.iter().map(|window| window.start).collect();
+        let lengths: Vec<usize> = windows.iter().map(|w| w.prefix.bytes.len()).collect();
+        let batch = Batch::windowed(&held, keys, starts, &lengths)?;
+        let revisions = store.revisions();
+        let sweep = (revisions.as_slice(), Walker::new(probe.topology, None, None), None);
+        let rows = Some((&batch, &held));
+        let (traces, _, _) = forward(probe, store, &options, sweep, (&windows, rows))?;
+        let outputs: Vec<Vec<&[f32]>> = traces
+            .iter()
+            .map(|t| t.frames[..tiles].iter().map(|f| &f.output[..]).collect())
+            .collect();
+        batch.push(&mut held, &outputs);
+    }
+    probe.cursor = corpus.cursor(first + lead as u64)?;
+    probe.deep = Some(held);
+    Ok(())
+}
+
 /// One batch tile-major: `lead` warm-up positions (forward only, they fill the deep rows) then
 /// `size` probed ones; forward the sweep path, then walk the probed positions backward from the
 /// readout's adjoint, handing `observe` each one's visit at every tile (the adjoint passes on as
@@ -149,18 +178,25 @@ fn collect(
     probe: &mut State,
     store: &mut Store,
     corpus: &Corpus,
-    (lead, size): (usize, usize),
+    (mut lead, size): (usize, usize),
     observe: &mut impl FnMut(&Visit<'_>),
 ) -> Result<()> {
     let options = probe.options;
     let (tiles, width) = (probe.topology.tiles(), probe.geometry.width);
+    // Final-state rows read only earlier batches, so the warm-up runs as small batches that fill
+    // the cache one after another, as waves do.
+    let mut key_base = probe.anchors;
+    if options.deep_source.is_final() && lead > 0 {
+        warm_final(probe, store, corpus, lead)?;
+        (key_base, lead) = (key_base + lead as u64, 0);
+    }
     let all = build(probe, corpus, &options, (lead + size) as u64)?;
     let held = probe.deep.take();
     let batch = held
         .as_ref()
         .map(|cache| {
             let keys = (0..(lead + size) as u64)
-                .map(|i| probe.anchors + i)
+                .map(|i| key_base + i)
                 .collect();
             let starts = all.iter().map(|window| window.start).collect();
             let lengths: Vec<usize> = all.iter().map(|window| window.prefix.bytes.len()).collect();

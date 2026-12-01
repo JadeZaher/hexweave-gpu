@@ -199,7 +199,7 @@ impl Replay<'_> {
                         input,
                         memory: &prefix.memory,
                         deep: match rows {
-                            Some((batch, held)) if depth > 0 => {
+                            Some((batch, held)) if held.reads(depth) => {
                                 batch.rows(held, &previous, (index, depth), gate)
                             }
                             _ => (Vec::new(), 0.0),
@@ -209,7 +209,7 @@ impl Replay<'_> {
                     tile.forward_batch(visits.collect())?
                 } else {
                     jobs.map(|(index, ((prefix, input), history))| match rows {
-                        Some((batch, held)) if depth > 0 && !batch.sources[index].is_empty() => {
+                        Some((batch, held)) if held.reads(depth) && !batch.sources[index].is_empty() => {
                             let deep = batch.rows(held, &previous, (index, depth), gate);
                             tile.forward_deep(input, &prefix.memory, deep, history)
                         }
@@ -248,7 +248,7 @@ impl Replay<'_> {
         if let (Some(batch), Some(cache)) = (&batch, self.deep.as_mut()) {
             let outputs: Vec<Vec<&[f32]>> = frames
                 .iter()
-                .map(|f| f[..tiles - 1].iter().map(|f| &f.output[..]).collect())
+                .map(|f| f[..tiles].iter().map(|f| &f.output[..]).collect())
                 .collect();
             batch.push(cache, &outputs);
         }

@@ -17,7 +17,9 @@ pub(super) use telemetry::{observe_loss, observe_presence, observe_rows, observe
 
 #[path = "connected_deep_far.rs"]
 mod far;
-pub(super) use far::{offset, reach, reach_of, MAX_FAR_ROWS};
+pub(super) use far::{
+    offset, reach, reach_of, window_far_rows, DeepSource, FINAL_MAX_BATCH, MAX_FAR_ROWS,
+};
 #[cfg(test)]
 pub(super) use far::FAR_FROM;
 
@@ -108,9 +110,10 @@ pub(super) enum Source {
     Cached(usize),
 }
 
-/// Rolling session cache: per path depth below the last, the outputs of the last `reach` (the
-/// farthest row's offset) positions, newest at the back. Detached; cleared at stream start and
-/// on any key gap.
+/// Rolling session cache: per path depth below the last (or, `last`, one vector per position:
+/// the final state), the outputs of the last `reach` (the farthest row's offset) positions,
+/// newest at the back, each written once when its position is processed. Detached; cleared at
+/// stream start and on any key gap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Cache {
@@ -118,6 +121,9 @@ pub(super) struct Cache {
     /// Rows read the nearest log-span rows 33+ bytes back (`deep_far`); omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     far: bool,
+    /// Rows hold each position's final routed state (`deep_source: final`); omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    last: bool,
     newest: Option<u64>,
     depths: Vec<VecDeque<Vec<f32>>>,
 }
@@ -135,14 +141,35 @@ impl Cache {
 
     /// A cache of `rows` near or `far` deep rows.
     pub fn with(rows: usize, far: bool, tiles: usize) -> Self {
+        Self::sourced(rows, (far, false), tiles)
+    }
+
+    /// A cache of `rows` rows, `(far, last)`: far offsets, final-state source.
+    pub fn sourced(rows: usize, (far, last): (bool, bool), tiles: usize) -> Self {
         Self {
             rows,
             far,
+            last,
             newest: None,
-            depths: (0..tiles - 1)
+            depths: (0..Self::depth_count(last, tiles))
                 .map(|_| VecDeque::with_capacity(reach(far, rows)))
                 .collect(),
         }
+    }
+
+    /// Vectors kept per position: one per path depth below the last, or one final state.
+    pub fn depth_count(last: bool, tiles: usize) -> usize {
+        if last {
+            1
+        } else {
+            tiles - 1
+        }
+    }
+
+    /// Whether the tile at path `depth` reads rows: all of them for final-state rows (they come
+    /// from earlier waves), those below the first for previous-tile rows.
+    pub fn reads(&self, depth: usize) -> bool {
+        depth > 0 || self.last
     }
 
     /// Positions retained (R near; the farthest row's offset far).
@@ -161,6 +188,12 @@ impl Cache {
         if start || self.newest.and_then(|newest| newest.checked_add(1)) != Some(key) {
             self.depths.iter_mut().for_each(VecDeque::clear);
         }
+        // Final-state rows keep only the position's last output.
+        let outputs: Vec<&[f32]> = if self.last {
+            outputs.last().into_iter().collect()
+        } else {
+            outputs.collect()
+        };
         for (deque, output) in self.depths.iter_mut().zip(outputs) {
             deque.push_back(output.to_vec());
             if deque.len() > reach(self.far, self.rows) {
@@ -172,7 +205,7 @@ impl Cache {
 
     /// The output of path depth `depth` held `back` positions before the newest.
     pub fn output(&self, depth: usize, back: usize) -> &[f32] {
-        let deque = &self.depths[depth];
+        let deque = &self.depths[if self.last { 0 } else { depth }];
         &deque[deque.len() - 1 - back]
     }
 
@@ -215,7 +248,8 @@ impl Cache {
         ensure!(
             self.rows == options.deep_rows as usize
                 && self.far == options.deep_far
-                && self.depths.len() == tiles - 1
+                && self.last == options.deep_source.is_final()
+                && self.depths.len() == Self::depth_count(self.last, tiles)
                 && length <= self.reach()
                 && (length == 0) == self.newest.is_none(),
             "deep-row cache shape mismatch"
@@ -241,8 +275,8 @@ impl Cache {
 
 /// A fresh empty cache exactly when `options.deep_rows` is set.
 pub(super) fn fresh(options: &Options, tiles: usize) -> Option<Cache> {
-    (options.deep_rows > 0)
-        .then(|| Cache::with(options.deep_rows as usize, options.deep_far, tiles))
+    let flags = (options.deep_far, options.deep_source.is_final());
+    (options.deep_rows > 0).then(|| Cache::sourced(options.deep_rows as usize, flags, tiles))
 }
 
 #[cfg(test)]
@@ -256,3 +290,7 @@ mod math_contracts;
 #[cfg(test)]
 #[path = "connected_deep_far_contracts.rs"]
 mod far_contracts;
+
+#[cfg(test)]
+#[path = "connected_deep_final_contracts.rs"]
+mod final_contracts;

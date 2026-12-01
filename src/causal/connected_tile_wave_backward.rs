@@ -64,7 +64,7 @@ pub(super) fn backward(
         let mut sum = Accumulator::default();
         let mut gates = [0.0f64; COUNT];
         let mut credit = rows
-            .filter(|_| depth > 0)
+            .filter(|(_, held)| held.reads(depth))
             .map(|_| deep::Credit::new(geometry.width));
         store.read(tile_id, |tile| {
             let zero = deep::Gate::new(geometry.width);

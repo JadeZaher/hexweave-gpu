@@ -103,7 +103,7 @@ fn forward_step(
             input,
             memory: &prefix.memory,
             deep: match rows {
-                Some((batch, held)) if depth > 0 => batch.rows(held, &previous, (index, depth), gate),
+                Some((batch, held)) if held.reads(depth) => batch.rows(held, &previous, (index, depth), gate),
                 _ => (Vec::new(), 0.0),
             },
             history,
@@ -111,7 +111,7 @@ fn forward_step(
         tile.forward_batch(visits.collect())?
     } else {
         jobs.map(|(index, ((prefix, input), history))| match rows {
-            Some((batch, held)) if depth > 0 && !batch.sources[index].is_empty() => {
+            Some((batch, held)) if held.reads(depth) && !batch.sources[index].is_empty() => {
                 let deep = batch.rows(held, &previous, (index, depth), gate);
                 tile.forward_deep(input, &prefix.memory, deep, history)
             }
@@ -155,7 +155,7 @@ pub(super) fn finish_forward(chunk: &mut Chunk, lane: &mut Lane, facts: &Facts) 
         let outputs: Vec<Vec<&[f32]>> = chunk
             .frames
             .iter()
-            .map(|f| f[..lane.state.topology.tiles() - 1].iter().map(|f| &f.output[..]).collect())
+            .map(|f| f[..lane.state.topology.tiles()].iter().map(|f| &f.output[..]).collect())
             .collect();
         batch.push(cache, &outputs);
     }

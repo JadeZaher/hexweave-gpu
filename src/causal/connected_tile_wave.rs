@@ -125,7 +125,7 @@ pub(super) fn wave<S: TrainingSource>(
         let outputs: Vec<Vec<&[f32]>> = traces
             .iter()
             .map(|t| {
-                t.frames[..state.topology.tiles() - 1]
+                t.frames[..state.topology.tiles()]
                     .iter()
                     .map(|f| &f.output[..])
                     .collect()

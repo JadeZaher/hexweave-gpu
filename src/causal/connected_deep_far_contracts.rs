@@ -15,7 +15,7 @@ use super::*;
 use serde_json::json;
 
 /// Connected rope knobs with far deep rows; tile-level tests run the ternary tiles directly.
-fn far_knobs(fp32: bool) -> tuning::Scoped {
+pub(super) fn far_knobs(fp32: bool) -> tuning::Scoped {
     tuning::scoped(Knobs {
         connected: true,
         connected_fp32: fp32,
@@ -26,7 +26,7 @@ fn far_knobs(fp32: bool) -> tuning::Scoped {
 }
 
 /// A deterministic vector in [-1, 1).
-fn vector(seed: u64, width: usize) -> Vec<f32> {
+pub(super) fn vector(seed: u64, width: usize) -> Vec<f32> {
     (0..width as u64)
         .map(|i| ((seed * 31 + i * 17) % 13) as f32 / 6.5 - 1.0)
         .collect()

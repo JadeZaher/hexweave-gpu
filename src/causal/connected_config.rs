@@ -111,6 +111,9 @@ pub(super) struct Options {
     /// Deep rows read the nearest R log-span rows 33+ bytes back, not the R newest positions.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deep_far: bool,
+    /// Where far deep rows read their vector: tile k-1's output or the final routed state.
+    #[serde(skip_serializing_if = "super::connected_deep::DeepSource::is_default")]
+    pub deep_source: super::connected_deep::DeepSource,
     /// Deep-row adjoints reach earlier same-wave positions (false: detached rows).
     #[serde(skip_serializing_if = "is_true")]
     pub deep_rows_credit: bool,
@@ -198,6 +201,7 @@ impl Default for Options {
             wave_rate_scale: true,
             deep_rows: 0,
             deep_far: false,
+            deep_source: super::connected_deep::DeepSource::Previous,
             deep_rows_credit: true,
             batch_visits: true,
             sync_tiles: true,

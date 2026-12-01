@@ -278,6 +278,13 @@ fn deep_rows_admission() -> Result<()> {
         (json!({"deep_rows":48,"deep_far":true,"window_curriculum":true}), true),
         (json!({"deep_rows":49,"deep_far":true}), false),
         (json!({"deep_rows":0,"deep_far":true}), false),
+        // Final-state rows: far, detached, waves of at most 34, R up to the window's 83 spans.
+        (json!({"deep_rows":83,"deep_far":true,"deep_source":"final","deep_rows_credit":false}), true),
+        (json!({"deep_rows":84,"deep_far":true,"deep_source":"final","deep_rows_credit":false}), false),
+        (json!({"deep_far":true,"deep_source":"final"}), false),
+        (json!({"deep_source":"final","deep_rows_credit":false}), false),
+        (json!({"deep_far":true,"deep_source":"final","deep_rows_credit":false,"anchor_batch":35}), false),
+        (json!({"deep_rows":0,"deep_source":"final"}), false),
         (json!({"deep_far":true,"wave_order":"position"}), false),
         (json!({"deep_far":true,"log_spans":false}), false),
         (json!({"deep_rows":0,"deep_rows_credit":false}), false),
@@ -300,6 +307,9 @@ fn deep_rows_admission() -> Result<()> {
     let refusal = options(json!({"deep_rows":49,"deep_far":true}))?.validate().unwrap_err();
     assert!(refusal.to_string().contains("1..=48 with deep_far"), "{refusal}");
     assert!(options(json!({"deep_rows":0,"deep_far":true}))?.validate().is_err());
+    let refusal = options(json!({"deep_far":true,"deep_source":"final"}))?.validate().unwrap_err();
+    assert!(refusal.to_string().contains("deep_rows_credit false"), "{refusal}");
+    assert_eq!(off.get("deep_source"), None);
     let near_cache = serde_json::to_value(Cache::new(4, TILES))?;
     assert_eq!(near_cache.get("far"), None);
     // The activation estimate counts the deep rows, their probabilities and the cache.

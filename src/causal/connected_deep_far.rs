@@ -3,6 +3,7 @@
 
 use super::super::connected_config::Options;
 use super::super::connected_landmark::log_spans;
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 /// First rope distance a far row may take; positions 1..=32 are single-byte window rows.
@@ -29,6 +30,37 @@ fn far_table() -> &'static [usize] {
         distances
     })
 }
+
+/// Where a far deep row's vector comes from at its source position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::causal) enum DeepSource {
+    /// The output of the tile before the reader on the path (one vector per path depth).
+    #[default]
+    Previous,
+    /// The final routed state of the position, what the readout sees (one vector per position).
+    Final,
+}
+
+impl DeepSource {
+    /// Serialization skip: `previous` keeps every earlier options identity.
+    pub fn is_default(&self) -> bool {
+        *self == Self::Previous
+    }
+
+    pub fn is_final(self) -> bool {
+        self == Self::Final
+    }
+}
+
+/// Far rows available in a 4095-byte window (log spans 33 or more bytes back): the final-source cap.
+pub(in crate::causal) fn window_far_rows() -> usize {
+    far_table().len()
+}
+
+/// Largest batch a final-source cache serves: offsets start at `FAR_FROM`, so a position of a
+/// batch of at most this many has every far source in an earlier batch (its final state exists).
+pub(in crate::causal) const FINAL_MAX_BATCH: usize = FAR_FROM + 1;
 
 /// How many positions back deep row `row` (newest first) reads, which is also its rope distance.
 pub(in crate::causal) fn offset(far: bool, row: usize) -> usize {

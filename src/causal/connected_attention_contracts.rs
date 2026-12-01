@@ -159,6 +159,16 @@ fn probe_walk_equals_the_trainers_sweep_backward_and_leaves_the_checkpoint_uncha
 
 #[test]
 fn open_gate_far_rows_fill_the_deep_bin_and_the_far_bins_sum_to_it() -> Result<()> {
+    open_gate_far_probe("previous")
+}
+
+#[test]
+fn open_gate_final_state_rows_are_probed_after_a_batched_warm_up() -> Result<()> {
+    open_gate_far_probe("final")
+}
+
+/// The probe on a fresh far run (`source` rows) with every gate forced open.
+fn open_gate_far_probe(source: &str) -> Result<()> {
     let _guard = tuning::scoped(tuning::Knobs {
         connected: true,
         connected_fp32: true,
@@ -168,14 +178,15 @@ fn open_gate_far_rows_fill_the_deep_bin_and_the_far_bins_sum_to_it() -> Result<(
     });
     // A 64-byte window holds far offsets 34..=63, so R = 4 far rows exist after 34 bytes.
     let geometry = Geometry { context: 64, ..Geometry::fixture() };
-    let out = fresh("attention-probe-far")?;
+    let out = fresh(&format!("attention-probe-far-{source}"))?;
     let text: Vec<u8> = b"the cat sat on the mat. a dog ran by; ".iter().cycle().take(512).copied().collect();
     let mut trained = corpus(&out.join("corpus"), &text)?;
     trained.window = 64;
     let options: Options = serde_json::from_value(json!({"precision":"fp32","lanes":2,
         "workers":2,"credit_mode":"anchor_exact","route_training":"sweep","wave_order":"tile",
         "anchor_batch":8,"memory_lag":8,"history":false,"prefix_conv":true,"rope":true,
-        "log_spans":true,"deep_rows":4,"deep_far":true}))?;
+        "log_spans":true,"deep_rows":4,"deep_far":true,"deep_source":source,
+        "deep_rows_credit":source == "previous"}))?;
     let state = State::new(geometry, Topology::built(), 7, trained.cursor(0)?, &options)?;
     let mut store = Store::new_precision(&out.join("tiles"), geometry, Topology::built(), 7, 2, options.precision)?;
     store.set_paging(2, 0)?;

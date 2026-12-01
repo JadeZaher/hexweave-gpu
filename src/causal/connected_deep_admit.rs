@@ -3,7 +3,7 @@
 use super::super::connected_config::Options;
 use super::super::connected_route::RouteTraining;
 use super::super::connected_tile_wave::WaveOrder;
-use super::{MAX_FAR_ROWS, MAX_ROWS};
+use super::{window_far_rows, FINAL_MAX_BATCH, MAX_FAR_ROWS, MAX_ROWS};
 use anyhow::{ensure, Result};
 
 /// Serialization skip: `deep_rows: 0` keeps every earlier options identity.
@@ -20,13 +20,21 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
             "connected deep_rows_credit false requires deep_rows"
         );
         ensure!(!options.deep_far, "connected deep_far requires deep_rows");
+        ensure!(
+            !options.deep_source.is_final(),
+            "connected deep_source final requires deep_rows"
+        );
         return Ok(());
     }
-    // Far rows reach hundreds of positions back, so the cache (not the window) bounds R.
-    let limit = if options.deep_far {
-        MAX_FAR_ROWS
-    } else {
-        MAX_ROWS
+    if options.deep_source.is_final() {
+        validate_final(options)?;
+    }
+    // Far rows reach hundreds of positions back, so the cache (not the window) bounds R; a
+    // final-state cache is one vector per position, so the window's far spans bound it.
+    let limit = match (options.deep_far, options.deep_source.is_final()) {
+        (_, true) => window_far_rows() as u32,
+        (true, false) => MAX_FAR_ROWS,
+        (false, false) => MAX_ROWS,
     };
     ensure!(
         options.deep_rows <= limit,
@@ -54,6 +62,26 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
     ensure!(
         options.replay.is_none() && options.restart.is_none_or(|restart| restart.replay == 0),
         "connected deep_rows refuses anchor replay and restart replay"
+    );
+    Ok(())
+}
+
+/// `deep_source: final`: far rows, detached, and waves short enough that every source is old.
+fn validate_final(options: &Options) -> Result<()> {
+    ensure!(
+        options.deep_far,
+        "connected deep_source final requires deep_far (near positions have no final state yet)"
+    );
+    ensure!(
+        !options.deep_rows_credit,
+        "connected deep_source final requires deep_rows_credit false: a cached final state is \
+         detached (its writer has already stepped); see AGENTS.md §Final-state deep rows"
+    );
+    ensure!(
+        options.anchor_batch as usize <= FINAL_MAX_BATCH,
+        "connected deep_source final requires anchor_batch <= {FINAL_MAX_BATCH}: a position's \
+         final state exists only after its wave, and far offsets start at {}",
+        FINAL_MAX_BATCH
     );
     Ok(())
 }

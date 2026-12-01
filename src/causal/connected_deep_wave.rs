@@ -13,6 +13,8 @@ pub(in crate::causal) struct Batch {
     pub keys: Vec<u64>,
     pub starts: Vec<bool>,
     pub sources: Vec<Vec<Source>>,
+    /// Rows sit at the far offsets (their ages read the offset table).
+    far: bool,
 }
 
 impl Batch {
@@ -30,6 +32,13 @@ impl Batch {
         starts: Vec<bool>,
         lengths: &[usize],
     ) -> Result<Self> {
+        // A position's final state does not exist while its wave runs, so a final-source batch
+        // must end before the first far offset (admission bounds `anchor_batch` the same way).
+        ensure!(
+            !cache.last || keys.len() <= super::FINAL_MAX_BATCH,
+            "final-state deep rows need batches of at most {} positions",
+            super::FINAL_MAX_BATCH
+        );
         ensure!(
             !keys.is_empty()
                 && keys.len() == starts.len()
@@ -46,6 +55,7 @@ impl Batch {
             keys,
             starts,
             sources,
+            far: cache.far,
         })
     }
 
@@ -74,9 +84,18 @@ impl Batch {
         let sources = &self.sources[index];
         let mut rows = Vec::with_capacity(sources.len() * gate.kind.len());
         for source in sources {
-            rows.extend(gate.row(Self::output(cache, batch, depth - 1, *source)));
+            rows.extend(gate.row(Self::output(cache, batch, depth.saturating_sub(1), *source)));
         }
         (rows, gate.gate)
+    }
+
+    /// Sum over position `index`'s rows of how many waves of `wave` positions ago each source
+    /// was written (waves are aligned to multiples of `wave`).
+    pub fn age_sum(&self, index: usize, wave: u32) -> u64 {
+        let (key, wave) = (self.keys[index], u64::from(wave.max(1)));
+        (0..self.sources[index].len())
+            .map(|row| key / wave - (key - super::offset(self.far, row) as u64) / wave)
+            .sum()
     }
 
     /// Pushes every position's outputs (path depths below the last) in batch order.

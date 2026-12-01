@@ -184,6 +184,49 @@ so rows and spans cannot drift), `Cache::sources`, `attention::deep_distance`.
   (walk admission refuses deep rows), far rows beyond the 48-row cache bound (a checkpoint holds
   the cache as JSON floats, about 10 times its bytes).
 
+## Final-state deep rows
+
+`connected.deep_source: "final"` (default `"previous"`, omitted from the identity) makes a far
+deep row the position's final routed state, the vector the readout sees, instead of the output
+of the tile before the reader. It needs `deep_far`, `deep_rows_credit: false` and
+`anchor_batch` <= 34 (admission, `connected_deep_admit.rs` `validate_final`).
+
+- **Availability under tile order.** A wave runs tile 0 for all its positions before tile 1, so
+  no position of the current wave has a final state while any lower tile of a later position
+  runs; the cache is pushed after pass 4 (`connected_tile_wave.rs`). Final rows therefore come
+  only from earlier waves, and an offset j inside the wave (j <= index) would be absent, which
+  breaks the prefix property rows rely on for their rope distance. Far offsets start at 34 and a
+  position's index is at most `anchor_batch - 1`, so at `anchor_batch` <= 34 every far offset is
+  an earlier wave: nothing is ever absent for being in-wave, and nothing is faked fresh.
+  `Batch::windowed` refuses larger batches (training, evaluation, the probe's warm-up chunks)
+  and admission refuses `anchor_batch` > 34. All final rows are detached, hence
+  `deep_rows_credit: false` is required.
+- **Tile 0 reads rows.** Final states are older than the wave, so reading them is causal for
+  every tile including the first (`Cache::reads`); the first path tile trains a gate and type
+  vector like the others (its bundle becomes `HWCONN05`).
+- **Cache.** One vector per position (`last`, omitted when false): reach x width x 4 bytes, 18
+  times smaller than previous-tile rows. R may reach 83, every far log span of a 4095 window
+  (`window_far_rows`), at reach 3877 positions: 1.9 MiB at width 128 (R = 32: 94 KiB, R = 48:
+  241 KiB); the JSON checkpoint is about 11 bytes per float (about 5.5 MB at R = 83), so it
+  stays JSON. A key is written once, when its position is processed, and never rewritten until
+  the stream wraps and revisits it (the cache is cleared at the stream start).
+- **Staleness.** A row is as old as its source's wave: `row_age_waves_mean` in the `deep_rows`
+  log record (waves between source and reader; at B = 32 and offsets 34..183 that is 1 to 6). No
+  training-time recompute path exists, so the cosine between cached and fresh final states is not
+  logged; evaluation replays recompute with current weights, which is the documented train/eval
+  freshness difference.
+- **Evaluation and probe.** Replays warm `reach - 2` positions per scored span, which at R = 83
+  is about 3875 forwards per span: choose R with the evaluation budget in mind (the `heldout_*`
+  target fields show a shortfall). The probe warms in batches of 34 and pushes each into the
+  cache as waves do (`warm_final`); bins are unchanged.
+- **Delayed key credit (sketch, not built).** Store beside each cached key its reader adjoint
+  (width floats, summed over its readers), accumulated in pass 4 where `Credit::add` runs, and
+  deliver it when the writer's anchor is revisited or through the correction predictor
+  (`connected_predictor*.rs`, `connected_correction*.rs`) as an extra target for the writer's
+  final state. Cost: width x 4 bytes per cached position (equal to the key). Touches
+  `connected_deep.rs` (cache), `connected_deep_wave.rs` (`Credit`), `connected_tile_wave_backward.rs`
+  and the predictor's training input.
+
 ## Core v2
 
 Configurations without `connected` select `causal-latent-v2`. The v1 description
