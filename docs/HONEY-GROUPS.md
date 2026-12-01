@@ -1940,3 +1940,43 @@ held-out text is not read):
   words cost 5.3 bits each.
 Next arm: a fraction of each wave's anchors drawn from decidable mined contexts (at most a few
 per context, so common contexts do not dominate), on top of far deep rows.
+
+### 23.9 Far deep rows and mined-anchor weighting: first arms (2026-11-30 to 2026-12-01)
+Builds: far deep rows (`exp/farkeys`: `deep_rows: R, deep_far: true`, previous-tile outputs at the
+log-span positions 34 to 183 bytes back for R = 32; reviewed, fixes applied); mined-anchor loss
+weight (`exp/faranchors`: `data.mined_anchors {path, weight, normalise}`, 285,078 positions =
+1.357% of the stream; reviewed, fixes applied); both merged in `exp/farcombo` (251 library tests
+pass). Owner commit cap is a per-run option (`--child-commit-limit-mib`, queue key `commit_mib`).
+All arms on rates x2 + full slice unless noted; held-out bits per byte at 98,304 anchors;
+story-360-v5 mirrored families of 60.
+| Arm | Bits per byte | Mirrored families | Word order |
+|---|---|---|---|
+| s6 seed 7 / seed 8 (reference) | 2.260 / 2.273 | 28 to 31 | 54 / 47 |
+| rates x8 (s7) | 2.476 | not scored | |
+| far rows detached, wave 32 | 2.348 (partial evaluation) | 29 to 30 | 55 |
+| far rows with credit, wave 64 (10.7% credited) | 2.332 | 29 to 31 | 50 |
+| plain wave 128 | 2.419 | not scored | |
+| far rows with credit, wave 128 (36.4% credited) | 2.421 | not scored | |
+| mined weight 16 | 2.601 | 29 to 31 | 43 |
+| far rows + mined weight 16 | 2.619 | 30 (all five) | 43 |
+- **Far deep rows: failed experiment in this form.** Gates opened (0.0 to 0.5 per tile), all 32
+  rows present, 4% to 7% of attention mass on 19% to 20% of the rows; no gain against the matched
+  baseline at wave 128 (2.421 against 2.419); mirrored families at chance. Training loss on
+  mined positions is the same with and without far rows (2.702 against 2.703), so the far keys
+  bought nothing on the bytes they were built for. *Failure hypotheses:* the rows are tile k-1's
+  outputs, which R0 showed are 98% the input embedding, so a far row is close to the raw byte at
+  that position and carries no summary of its neighbourhood; one row per span samples a single
+  byte of a 2 to 64 byte span; credit reaches at most 36% of rows under the 256 MiB wave bound.
+  *Tuning arms:* far rows taken from the last path tile at that position (the deepest state);
+  far rows that are a pooled mean of outputs over the span; R = 48.
+- **Mined-anchor weighting: failed experiment at weight 16.** Costs 0.34 bits per byte and word
+  order (43 against 47 to 54); mirrored families at chance. Mined positions remain much harder
+  (train loss 2.70 against 2.03) and did not become learnable by being weighted. *Failure
+  hypothesis:* weighting raises the reward for a lookup the model has no way to express; the
+  missing piece is on the input or attention side, and the signal cannot create it. Weight 4 and
+  64 arms are running to complete the curve.
+- **Larger waves cost bits per byte at equal anchors** on this setting: 2.260 (wave 32), 2.419
+  (wave 128). Wave 256 with far rows is not admissible: activation estimate 346 MiB against the
+  256 MiB wave bound, with either slice mode. Wave 128 is the largest credited far-rows arm the
+  memory rule allows.
+- Rates x8: failed experiment (2.476); x2 stays the best rate.
