@@ -5,7 +5,7 @@ use std::path::Path;
 
 mod causal_cli;
 
-const USAGE: &str = "hexweave plan --config <path>\nhexweave smoke [--steps 4] [--seed 7]\nhexweave causal plan\nhexweave train --config <core-run.json>\nhexweave complete --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --prompt <text>|--prompt-file <path> [--max-new-bytes 160] [--top-p P [--temperature 1.0] [--seed 0]] [--trace-bytes 0..16] [--feedback generated|prompt-only] [--quantize-audit]\nhexweave reach --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--spans 32]
+const USAGE: &str = "hexweave admit --config <core-run.json>\nhexweave plan --config <path>\nhexweave smoke [--steps 4] [--seed 7]\nhexweave causal plan\nhexweave train --config <core-run.json>\nhexweave complete --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --prompt <text>|--prompt-file <path> [--max-new-bytes 160] [--top-p P [--temperature 1.0] [--seed 0]] [--trace-bytes 0..16] [--feedback generated|prompt-only] [--quantize-audit]\nhexweave reach --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--spans 32]
 hexweave probe-rotation --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 4096]
 hexweave probe-attention --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> [--positions 256] [--out <file.json>]
 hexweave score --config <core-run.json> --checkpoint <aNNNNNNNNNNNN> --input <pairs.jsonl> [--preamble-file <path>]";
@@ -20,6 +20,15 @@ fn main() -> Result<()> {
             println!("{USAGE}");
             return Ok(());
         }
+        Some("admit") => {
+            // One line, no side effects: `train`'s own admission errors on failure.
+            let [flag, path] = &args[1..] else {
+                bail!("expected admit --config <path>");
+            };
+            ensure_flag(flag)?;
+            println!("{}", hexweave::causal::admit(Path::new(path))?);
+            return Ok(());
+        }
         Some("train") => train(&args[1..])?,
         Some("complete") => complete(&args[1..])?,
         Some("reach") => reach(&args[1..])?,
@@ -29,6 +38,13 @@ fn main() -> Result<()> {
         Some(command) => bail!("unknown command {command:?}\n{USAGE}"),
     };
     println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+fn ensure_flag(flag: &str) -> Result<()> {
+    if flag != "--config" {
+        bail!("expected admit --config <path>");
+    }
     Ok(())
 }
 

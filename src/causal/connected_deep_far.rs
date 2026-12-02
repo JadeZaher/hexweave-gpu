@@ -40,6 +40,8 @@ pub(in crate::causal) enum DeepSource {
     Previous,
     /// The final routed state of the position, what the readout sees (one vector per position).
     Final,
+    /// Diagnostic, not a model feature: a fixed code of the text (`connected_deep_oracle.rs`).
+    Oracle,
 }
 
 impl DeepSource {
@@ -48,8 +50,13 @@ impl DeepSource {
         *self == Self::Previous
     }
 
+    /// Whether the cache holds one vector per position (a final state or an oracle code).
     pub fn is_final(self) -> bool {
-        self == Self::Final
+        matches!(self, Self::Final | Self::Oracle)
+    }
+
+    pub fn is_oracle(self) -> bool {
+        self == Self::Oracle
     }
 }
 

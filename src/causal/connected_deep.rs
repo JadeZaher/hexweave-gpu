@@ -23,6 +23,12 @@ pub(super) use far::{
 #[cfg(test)]
 pub(super) use far::FAR_FROM;
 
+#[path = "connected_deep_keys.rs"]
+pub(super) mod keys;
+
+#[path = "connected_deep_oracle.rs"]
+pub(super) mod oracle;
+
 #[path = "connected_deep_wave.rs"]
 mod wave;
 pub(super) use wave::{train, Batch, Credit};
@@ -124,6 +130,9 @@ pub(super) struct Cache {
     /// Rows hold each position's final routed state (`deep_source: final`); omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     last: bool,
+    /// Oracle rows (diagnostic): the context length in bytes, 0 for real states; omitted when 0.
+    #[serde(default, skip_serializing_if = "is_zero_bytes")]
+    oracle: u8,
     newest: Option<u64>,
     depths: Vec<VecDeque<Vec<f32>>>,
 }
@@ -150,6 +159,7 @@ impl Cache {
             rows,
             far,
             last,
+            oracle: 0,
             newest: None,
             depths: (0..Self::depth_count(last, tiles))
                 .map(|_| VecDeque::with_capacity(reach(far, rows)))
@@ -249,6 +259,7 @@ impl Cache {
             self.rows == options.deep_rows as usize
                 && self.far == options.deep_far
                 && self.last == options.deep_source.is_final()
+                && self.oracle == oracle_bytes(options)
                 && self.depths.len() == Self::depth_count(self.last, tiles)
                 && length <= self.reach()
                 && (length == 0) == self.newest.is_none(),
@@ -273,10 +284,28 @@ impl Cache {
     }
 }
 
+/// Serde skip for the cache's oracle context length.
+fn is_zero_bytes(value: &u8) -> bool {
+    *value == 0
+}
+
+/// The oracle context length of a run (0 unless `deep_source` is oracle).
+pub(super) fn oracle_bytes(options: &Options) -> u8 {
+    if options.deep_source.is_oracle() {
+        options.deep_oracle_bytes
+    } else {
+        0
+    }
+}
+
 /// A fresh empty cache exactly when `options.deep_rows` is set.
 pub(super) fn fresh(options: &Options, tiles: usize) -> Option<Cache> {
     let flags = (options.deep_far, options.deep_source.is_final());
-    (options.deep_rows > 0).then(|| Cache::sourced(options.deep_rows as usize, flags, tiles))
+    (options.deep_rows > 0).then(|| {
+        let mut cache = Cache::sourced(options.deep_rows as usize, flags, tiles);
+        cache.oracle = oracle_bytes(options);
+        cache
+    })
 }
 
 #[cfg(test)]
@@ -294,3 +323,7 @@ mod far_contracts;
 #[cfg(test)]
 #[path = "connected_deep_final_contracts.rs"]
 mod final_contracts;
+
+#[cfg(test)]
+#[path = "connected_deep_oracle_contracts.rs"]
+mod oracle_contracts;

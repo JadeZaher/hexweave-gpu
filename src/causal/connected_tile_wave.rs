@@ -20,7 +20,6 @@ use std::time::Instant;
 
 #[path = "connected_tile_wave_admit.rs"]
 mod admit;
-#[cfg(test)]
 pub(super) use admit::estimate_bytes;
 use admit::rate_scale;
 #[cfg(test)]
@@ -79,7 +78,11 @@ pub(super) fn wave<S: TrainingSource>(
             let keys = (0..length).map(|i| state.anchors + i).collect();
             let starts = windows.iter().map(|w| w.start).collect();
             let lengths: Vec<usize> = windows.iter().map(|w| w.prefix.bytes.len()).collect();
-            Batch::windowed(cache, keys, starts, &lengths)
+            let bytes: Vec<&[u8]> = windows.iter().map(|w| &w.prefix.bytes[..]).collect();
+            let targets: Vec<u8> = windows.iter().map(|w| w.target).collect();
+            let seed_width = (state.seed, state.geometry.width);
+            Batch::windowed(cache, keys, starts, &lengths)?
+                .coded(cache, seed_width, (&bytes, Some(&targets)))
         })
         .transpose()?;
     let rows = batch.as_ref().zip(held.as_ref());

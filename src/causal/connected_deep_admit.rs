@@ -22,7 +22,11 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
         ensure!(!options.deep_far, "connected deep_far requires deep_rows");
         ensure!(
             !options.deep_source.is_final(),
-            "connected deep_source final requires deep_rows"
+            "connected deep_source final or oracle requires deep_rows"
+        );
+        ensure!(
+            options.deep_oracle_bytes == super::oracle::DEFAULT_BYTES,
+            "connected deep_oracle_bytes needs deep_source oracle"
         );
         return Ok(());
     }
@@ -68,6 +72,14 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
 
 /// `deep_source: final`: far rows, detached, and waves short enough that every source is old.
 fn validate_final(options: &Options) -> Result<()> {
+    ensure!(
+        options.deep_source.is_oracle() || options.deep_oracle_bytes == super::oracle::DEFAULT_BYTES,
+        "connected deep_oracle_bytes needs deep_source oracle"
+    );
+    ensure!(
+        (1..=16).contains(&options.deep_oracle_bytes),
+        "connected deep_oracle_bytes must be 1..=16"
+    );
     ensure!(
         options.deep_far,
         "connected deep_source final requires deep_far (near positions have no final state yet)"

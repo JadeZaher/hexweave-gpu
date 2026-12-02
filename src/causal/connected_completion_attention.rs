@@ -7,7 +7,7 @@ use super::super::connected_config::CreditMode;
 use super::super::connected_deep::{self as deep, Batch};
 use super::super::connected_state::State;
 use super::super::connected_store::Store;
-use super::super::connected_tile_wave::{build, forward};
+use super::super::connected_tile_wave::{build, forward, Window};
 use super::super::connected_walk::Walker;
 use super::super::core_config::Config;
 use super::super::core_corpus::Corpus;
@@ -141,6 +141,15 @@ pub(super) struct Visit<'a> {
     pub far_bins: &'a [usize],
 }
 
+/// Each window's bytes and target, for oracle rows.
+fn window_bytes(windows: &[Window]) -> Vec<&[u8]> {
+    windows.iter().map(|w| &w.prefix.bytes[..]).collect()
+}
+
+fn targets(windows: &[Window]) -> Vec<u8> {
+    windows.iter().map(|w| w.target).collect()
+}
+
 /// Forward-only warm-up of a final-state deep cache over the `lead` positions from the cursor,
 /// in batches of at most `FINAL_MAX_BATCH`; leaves the cursor `lead` positions on.
 fn warm_final(probe: &mut State, store: &mut Store, corpus: &Corpus, lead: usize) -> Result<()> {
@@ -154,7 +163,10 @@ fn warm_final(probe: &mut State, store: &mut Store, corpus: &Corpus, lead: usize
         let keys = (0..count as u64).map(|i| probe.anchors + at as u64 + i).collect();
         let starts = windows.iter().map(|window| window.start).collect();
         let lengths: Vec<usize> = windows.iter().map(|w| w.prefix.bytes.len()).collect();
-        let batch = Batch::windowed(&held, keys, starts, &lengths)?;
+        let (bytes, targets) = (window_bytes(&windows), targets(&windows));
+        let seed_width = (probe.seed, probe.geometry.width);
+        let batch = Batch::windowed(&held, keys, starts, &lengths)?
+            .coded(&held, seed_width, (&bytes, Some(&targets)))?;
         let revisions = store.revisions();
         let sweep = (revisions.as_slice(), Walker::new(probe.topology, None, None), None);
         let rows = Some((&batch, &held));
@@ -200,7 +212,10 @@ fn collect(
                 .collect();
             let starts = all.iter().map(|window| window.start).collect();
             let lengths: Vec<usize> = all.iter().map(|window| window.prefix.bytes.len()).collect();
-            Batch::windowed(cache, keys, starts, &lengths)
+            let (bytes, targets) = (window_bytes(&all), targets(&all));
+            let seed_width = (probe.seed, probe.geometry.width);
+            Batch::windowed(cache, keys, starts, &lengths)?
+                .coded(cache, seed_width, (&bytes, Some(&targets)))
         })
         .transpose()?;
     let revisions = store.revisions();

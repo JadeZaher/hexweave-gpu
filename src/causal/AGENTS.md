@@ -227,6 +227,42 @@ of the tile before the reader. It needs `deep_far`, `deep_rows_credit: false` an
   `connected_deep.rs` (cache), `connected_deep_wave.rs` (`Credit`), `connected_tile_wave_backward.rs`
   and the predictor's training input.
 
+## Oracle deep rows and key diagnostics
+
+`connected.deep_source: "oracle"` is a DIAGNOSTIC, not a model feature: the far row of source
+position q is a fixed code of the text, `C_ctx[fnv1a(n bytes before q's target) mod 4096] +
+C_byte[q's target]` (`connected_deep_oracle.rs`), `n = deep_oracle_bytes` (1..=16, default 6,
+only valid with oracle). It answers whether a reader can learn "match my last n bytes against a
+key's context, then read the byte that followed" from ideal keys; if not, the blocker is the
+reader, gate or attention, not key content. Same offsets, reach, one-vector cache, wave cap (<= 34),
+detachment and admission as `final` (credit refused); `deep_source` and the context length are in
+the run identity, and the cache carries `oracle` (the length) so mismatches are refused.
+
+- **Byte-index convention.** Anchor n has target byte `text[t]` and window `[START] + text[..t]`
+  (`core_corpus.rs` `pending_prefix`). The row for source q (target index t_q) is computed from
+  `text[t_q - n .. t_q]` (the last n bytes of q's window) and `text[t_q]`. A reader at target t_r
+  reads offsets j >= 34, so t_q = t_r - j <= t_r - 34: no byte at or after the reader's target is
+  used, and the byte q's context is matched against is the reader's own `text[t_r - n .. t_r]`.
+  `[START]` reads as 0 and short windows are left-padded with 0, so a window with or without
+  `[START]` (training, evaluation) gives the same row. Training takes the window and target from
+  `Window`, evaluation and the probe from the scored `(bytes, target)`, and every scored byte is
+  teacher-forced; generation has no target when it pushes, so it is refused.
+- **Scale.** Table entries are uniform with RMS 1/sqrt(2) from `tuning::hash(seed, ..)`, so a
+  context plus byte code has RMS 1, the scale a post-visit-normalized final state is expected to
+  have (not measured on a checkpoint).
+- **Key-adjoint telemetry** (`connected_deep_keys.rs`, any source, cached rows only, process
+  lifetime, nothing checkpointed): per log interval, `deep_rows.key_adjoint.all` and
+  `.top_decile` (the top tenth of a visit's rows by attention weight, at least one): mean row
+  adjoint norm and its ratio to the reader's next-byte output adjoint, sampled (reader, key)
+  pairs and readers per key, mean pairwise cosine between readers' total adjoints at one key and
+  between tiles' adjoints at one reader. One key in 8 is sampled, at most 8192 pairs per view
+  (about 1 KiB each at width 128 per view, so at most 16 MiB); norms are taken over every
+  attended cached row. Cost per position and tile with an open gate: a sort of R weights, R
+  row norms and about R/8 vector adds, well under 1% of a position's 20 ms.
+- **`hexweave admit --config <run.json>`** runs `Config::validate` (anchor multiples, the wave
+  activation bound, deep-row admission), corpus and manifest checks, the mined index and the
+  fresh-run checkpoint rule `train` runs, prints one JSON line, and writes nothing.
+
 ## Core v2
 
 Configurations without `connected` select `causal-latent-v2`. The v1 description

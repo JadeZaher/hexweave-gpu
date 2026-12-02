@@ -44,6 +44,16 @@ impl Tile {
         &cache.attention.deep
     }
 
+    /// Each open deep row's attention probability, averaged over heads (empty at gate 0).
+    pub(in crate::causal) fn deep_weights(&self, cache: &Cache, shallow: usize) -> Vec<f32> {
+        let probabilities = &cache.attention.probabilities;
+        let heads = self.geometry.heads.max(1);
+        let length = probabilities.len() / heads;
+        (shallow..length)
+            .map(|row| (0..heads).map(|h| probabilities[h * length + row]).sum::<f32>() / heads as f32)
+            .collect()
+    }
+
     /// Share of the attention probability mass on the deep rows, averaged over heads.
     pub(in crate::causal) fn deep_mass(&self, cache: &Cache, shallow: usize) -> f64 {
         let probabilities = &cache.attention.probabilities;

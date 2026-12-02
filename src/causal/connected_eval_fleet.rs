@@ -251,7 +251,11 @@ fn begin(job: &mut Job, index: usize, window: usize) -> Result<Chunk> {
         .as_ref()
         .map(|cache| {
             let lengths: Vec<usize> = prefixes.iter().map(|p| p.bytes.len()).collect();
-            Batch::windowed(cache, keys.clone(), vec![false; keys.len()], &lengths)
+            let bytes: Vec<&[u8]> = prefixes.iter().map(|p| &p.bytes[..]).collect();
+            let targets: Vec<u8> = range.clone().map(|t| job.text[t]).collect();
+            let seed_width = (lane.state.seed, lane.state.geometry.width);
+            Batch::windowed(cache, keys.clone(), vec![false; keys.len()], &lengths)?
+                .coded(cache, seed_width, (&bytes, Some(&targets)))
         })
         .transpose()?;
     // Walk runs: the block's route, decided once from this replay's own previous block.

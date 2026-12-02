@@ -167,6 +167,11 @@ fn frame_backward(
                 Some(gradient),
             )?;
             credit.add(batch, (index, gate), &rows_adjoint, gate_gradient, upstream);
+            if gate.gate > 0.0 {
+                let weights = tile.deep_weights(&frame.cache, memory.len() / tile.geometry.width);
+                let reader_norm = adjoint.norms.first().copied().unwrap_or(0.0);
+                deep::keys::observe(batch, index, (&rows_adjoint, &weights), reader_norm);
+            }
             Ok(result)
         }
         _ => tile.backward_with_cache(
@@ -244,6 +249,12 @@ fn batch_backward(
     for (index, ((adjoint, (upstream, history_adjoint)), rows)) in positions.enumerate() {
         if let (Some((rows, gate_gradient)), Some((credit, batch, gate))) = (rows, deep.as_mut()) {
             credit.add(batch, (index, gate), &rows, gate_gradient, upstream_credit);
+            if gate.gate > 0.0 {
+                let shallow = windows[index].prefix.memory.len() / tile.geometry.width;
+                let weights = tile.deep_weights(&traces[index].frames[depth].cache, shallow);
+                let reader_norm = adjoint.norms.first().copied().unwrap_or(0.0);
+                deep::keys::observe(batch, index, (&rows, &weights), reader_norm);
+            }
         }
         adjoint.upstream = upstream;
         if let Some(read) = reads.get(index).and_then(|reads| reads.get(depth)) {

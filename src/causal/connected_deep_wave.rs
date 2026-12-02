@@ -2,7 +2,7 @@
 //! completion position) and their pass-4 credit; see CONNECTED.md §Deep rows.
 
 use super::{Cache, Gate, Source};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 
 /// Same-wave adjoints owed to earlier positions' upstream: `(position, adjoint)` in the order
 /// they were produced (reading position ascending, then row newest first).
@@ -15,9 +15,29 @@ pub(in crate::causal) struct Batch {
     pub sources: Vec<Vec<Source>>,
     /// Rows sit at the far offsets (their ages read the offset table).
     far: bool,
+    /// Oracle code of each position (replaces its tile outputs when the cache holds oracle rows).
+    codes: Option<Vec<Vec<f32>>>,
 }
 
 impl Batch {
+    /// For an oracle cache, the code of each position from `(window bytes, target)`; otherwise
+    /// the batch unchanged. `seed` and `width` are the run's.
+    pub fn coded(
+        mut self,
+        cache: &Cache,
+        (seed, width): (u64, usize),
+        (windows, targets): (&[&[u8]], Option<&[u8]>),
+    ) -> Result<Self> {
+        if cache.oracle > 0 {
+            let targets = targets.context("oracle deep rows need each position's target (generation is refused)")?;
+            ensure!(windows.len() == targets.len(), "oracle rows need one target per position");
+            let n = usize::from(cache.oracle);
+            let code = |(window, target): (&&[u8], &u8)| super::oracle::code(seed, width, n, window, *target);
+            self.codes = Some(windows.iter().zip(targets).map(code).collect());
+        }
+        Ok(self)
+    }
+
     /// `windowed` for near rows, which ignore window lengths.
     pub fn new(cache: &Cache, keys: Vec<u64>, starts: Vec<bool>) -> Result<Self> {
         let lengths = vec![usize::MAX; keys.len()];
@@ -56,6 +76,7 @@ impl Batch {
             starts,
             sources,
             far: cache.far,
+            codes: None,
         })
     }
 
@@ -100,8 +121,12 @@ impl Batch {
 
     /// Pushes every position's outputs (path depths below the last) in batch order.
     pub fn push(&self, cache: &mut Cache, outputs: &[Vec<&[f32]>]) {
-        for ((key, start), outputs) in self.keys.iter().zip(&self.starts).zip(outputs) {
-            cache.push(*key, *start, outputs.iter().copied());
+        let positions = self.keys.iter().zip(&self.starts).zip(outputs);
+        for (index, ((key, start), outputs)) in positions.enumerate() {
+            match &self.codes {
+                Some(codes) => cache.push(*key, *start, std::iter::once(&codes[index][..])),
+                None => cache.push(*key, *start, outputs.iter().copied()),
+            }
         }
     }
 }

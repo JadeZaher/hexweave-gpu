@@ -298,7 +298,7 @@ impl<'a> Replay<'a> {
             let prefix = self.prefix(recent_window(&text, window), key, 0)?;
             let trace = match self.deep.is_some() || self.walk.is_some() {
                 true => self
-                    .forward_batch(std::slice::from_ref(&prefix), &[key])?
+                    .forward_batch(std::slice::from_ref(&prefix), &[key], None)?
                     .remove(0),
                 false => frozen_forward(
                     &self.state,

@@ -114,6 +114,9 @@ pub(super) struct Options {
     /// Where far deep rows read their vector: tile k-1's output or the final routed state.
     #[serde(skip_serializing_if = "super::connected_deep::DeepSource::is_default")]
     pub deep_source: super::connected_deep::DeepSource,
+    /// Oracle rows (`deep_source: oracle`): bytes of context hashed into a row's code.
+    #[serde(skip_serializing_if = "super::connected_deep::oracle::is_default_bytes")]
+    pub deep_oracle_bytes: u8,
     /// Deep-row adjoints reach earlier same-wave positions (false: detached rows).
     #[serde(skip_serializing_if = "is_true")]
     pub deep_rows_credit: bool,
@@ -201,6 +204,7 @@ impl Default for Options {
             wave_rate_scale: true,
             deep_rows: 0,
             deep_far: false,
+            deep_oracle_bytes: super::connected_deep::oracle::DEFAULT_BYTES,
             deep_source: super::connected_deep::DeepSource::Previous,
             deep_rows_credit: true,
             batch_visits: true,

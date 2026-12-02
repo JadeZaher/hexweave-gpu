@@ -124,6 +124,7 @@ pub(in crate::causal) fn report(
         "rows_present_mean": mean(interval.present as f64, interval.positions),
         "row_age_waves_mean": mean(interval.age as f64, interval.present),
         "source": options.deep_source,
+        "key_adjoint": super::keys::report(),
         "loss_by_wave_quarter": losses,
     });
     let gates = std::mem::take(&mut interval.gates);

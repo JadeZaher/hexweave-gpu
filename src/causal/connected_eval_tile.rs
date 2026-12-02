@@ -64,7 +64,8 @@ impl Replay<'_> {
             .map(|(bytes, _, key)| self.prefix(bytes, *key, 0))
             .collect::<Result<Vec<_>>>()?;
         let keys: Vec<u64> = items.iter().map(|(_, _, key)| *key).collect();
-        let mut traces = self.forward_batch(&prefixes, &keys)?;
+        let targets: Vec<u8> = items.iter().map(|(_, target, _)| *target).collect();
+        let mut traces = self.forward_batch(&prefixes, &keys, Some(&targets))?;
         let shared = &self.state.shared;
         let tasks = traces
             .iter()
@@ -140,6 +141,7 @@ impl Replay<'_> {
         &mut self,
         prefixes: &[super::Prefix],
         keys: &[u64],
+        targets: Option<&[u8]>,
     ) -> Result<Vec<Trace>> {
         let (state, overlay) = (&self.state, self.overlay.as_ref());
         let batch = self
@@ -147,7 +149,10 @@ impl Replay<'_> {
             .as_ref()
             .map(|cache| {
                 let lengths: Vec<usize> = prefixes.iter().map(|p| p.bytes.len()).collect();
-                Batch::windowed(cache, keys.to_vec(), vec![false; keys.len()], &lengths)
+                let bytes: Vec<&[u8]> = prefixes.iter().map(|p| &p.bytes[..]).collect();
+                let seed_width = (state.seed, state.geometry.width);
+                Batch::windowed(cache, keys.to_vec(), vec![false; keys.len()], &lengths)?
+                    .coded(cache, seed_width, (&bytes, targets))
             })
             .transpose()?;
         let rows = batch.as_ref().zip(self.deep.as_ref());

@@ -97,6 +97,7 @@ mod core_route;
 mod core_schedule;
 mod core_stream;
 mod core_stream_read;
+mod core_admit;
 mod core_train;
 mod credit;
 mod cursor;
@@ -215,6 +216,11 @@ pub fn plan() -> anyhow::Result<serde_json::Value> {
 }
 
 /// Core training path: `hexweave train --config <json>`; see AGENTS.md §core.
+/// The checks `train` runs before its first wave, read-only; see `core_admit.rs`.
+pub fn admit(config: &std::path::Path) -> anyhow::Result<serde_json::Value> {
+    core_admit::run(config)
+}
+
 pub fn train(config: &std::path::Path) -> anyhow::Result<serde_json::Value> {
     core_train::run(config)
 }
