@@ -73,6 +73,9 @@ pub(super) struct Options {
     /// Adam second-moment decay (default 0.999); omitted from identity when default.
     #[serde(skip_serializing_if = "super::connected_adam::is_default_beta2")]
     pub adam_beta2: f64,
+    /// Scale every Adam step by `rate_match_factor(adam_beta1)`; omitted from identity when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub adam_rate_match: bool,
     pub local_rate: f64,
     pub local_decay: Decay,
     #[serde(default, skip_serializing_if = "CreditMode::is_default")]
@@ -189,6 +192,7 @@ impl Default for Options {
             master_rms_cap: 1.5,
             adam_beta1: super::connected_adam::Betas::DEFAULT.first,
             adam_beta2: super::connected_adam::Betas::DEFAULT.second,
+            adam_rate_match: false,
             local_rate: 3e-4,
             local_decay: Decay::Constant,
             credit_mode: CreditMode::Lanes,
@@ -238,10 +242,7 @@ impl Default for Options {
 impl Options {
     /// The run's Adam moment decay rates.
     pub(super) fn adam_betas(&self) -> super::connected_adam::Betas {
-        super::connected_adam::Betas {
-            first: self.adam_beta1,
-            second: self.adam_beta2,
-        }
+        super::connected_adam::Betas::new(self.adam_beta1, self.adam_beta2, self.adam_rate_match)
     }
 
     pub fn validate(&self) -> Result<()> {

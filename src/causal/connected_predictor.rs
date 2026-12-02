@@ -204,6 +204,7 @@ impl Predictor {
         let f = feature_count(self.geometry);
         let scale = (f as f64).sqrt().recip();
         let (b1, b2) = betas.corrections(self.steps());
+        let rate = rate * betas.rate_scale;
         norm::vector(features, f)?;
         ensure!(
             upstream.len() * f == self.weights.len(),

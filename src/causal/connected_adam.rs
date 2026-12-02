@@ -36,6 +36,8 @@ pub(super) fn validate(latent: &Latent, length: usize) -> Result<()> {
 pub(in crate::causal) struct Betas {
     pub first: f64,
     pub second: f64,
+    /// Multiplier on every Adam step: 1, or the `adam_rate_match` factor for `first`.
+    pub rate_scale: f64,
 }
 
 impl Betas {
@@ -43,7 +45,30 @@ impl Betas {
     pub const DEFAULT: Self = Self {
         first: 0.9,
         second: 0.999,
+        rate_scale: 1.0,
     };
+
+    /// Betas with the rate-match step multiplier when `matched` (`adam_rate_match`).
+    pub fn new(first: f64, second: f64, matched: bool) -> Self {
+        let rate_scale = if matched {
+            Self::rate_match_factor(first)
+        } else {
+            1.0
+        };
+        Self {
+            first,
+            second,
+            rate_scale,
+        }
+    }
+
+    /// `sqrt(r(beta1) / r(0.9))` with `r(b) = (1 + b) / (1 - b)`: the steady-state RMS Adam step
+    /// on zero-mean noise grows like `sqrt((1 - b) / (1 + b))`, so this holds it at the beta1 =
+    /// 0.9 value. The same `r` on both sides makes the factor exactly 1.0 at 0.9.
+    pub fn rate_match_factor(first: f64) -> f64 {
+        let ratio = |b: f64| (1.0 + b) / Self::complement(b);
+        (ratio(first) / ratio(Self::DEFAULT.first)).sqrt()
+    }
 
     /// `1 - beta` rounded to 12 decimals, so the defaults give exactly the old literals 0.1 and
     /// 0.001 (`1.0 - 0.9` is 0.09999999999999998) and default runs stay bit-identical.
@@ -105,7 +130,7 @@ pub(super) fn propose(
         &mut latent.moments,
         gradient,
         &mut delta,
-        (rate, b1, b2),
+        (rate * betas.rate_scale, b1, b2),
         betas,
     );
     norm::finite(&delta)?;
@@ -193,10 +218,7 @@ mod contracts {
             ((0.5, 0.9), [-0.0999999995, -0.0856912777]),
             ((0.0, 0.99), [-0.0999999995, -0.0633411140]),
         ] {
-            let betas = Betas {
-                first: betas.0,
-                second: betas.1,
-            };
+            let betas = Betas::new(betas.0, betas.1, false);
             let mut latent = Latent {
                 weights: vec![0.0],
                 moments: vec![0.0; 2],
@@ -217,7 +239,7 @@ mod contracts {
             .map(|i| ((i as f32 * 0.11).cos()).abs() * 0.05)
             .collect();
         for (first, second) in [(0.9, 0.999), (0.5, 0.9), (0.0, 0.99), (0.9999, 0.99999)] {
-            let betas = Betas { first, second };
+            let betas = Betas::new(first, second, false);
             let knobs = (0.01, 1.0 - 0.7f64.powi(3), 1.0 - 0.9f64.powi(3));
             let (mut a, mut b) = (moments.clone(), moments.clone());
             let (mut delta_a, mut delta_b) = (vec![0.0; 37], vec![0.0; 37]);
@@ -236,5 +258,20 @@ mod contracts {
     fn default_complements_equal_the_former_literals() {
         assert_eq!(Betas::complement(0.9), 0.1);
         assert_eq!(Betas::complement(0.999), 0.001);
+    }
+}
+
+#[cfg(test)]
+mod rate_match_contracts {
+    use super::*;
+
+    #[test]
+    fn rate_match_factor_is_one_at_default_and_the_documented_value_at_099() {
+        assert_eq!(Betas::rate_match_factor(0.9), 1.0);
+        assert_eq!(Betas::new(0.9, 0.999, true), Betas::DEFAULT);
+        let documented = ((1.99f64 / 0.01) / (1.9 / 0.1)).sqrt();
+        assert!((Betas::rate_match_factor(0.99) - documented).abs() < 1e-12);
+        assert!((documented - 3.2363).abs() < 1e-3);
+        assert_eq!(Betas::new(0.99, 0.999, false).rate_scale, 1.0);
     }
 }

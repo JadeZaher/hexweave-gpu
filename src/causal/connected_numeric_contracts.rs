@@ -303,3 +303,29 @@ fn coherent_local_drift_stays_under_the_master_rms_cap_with_bounded_output() -> 
     assert!((loud / 1000.0 - 1.0).abs() < 0.1, "scaled raw RMS {loud}");
     Ok(())
 }
+
+#[test]
+fn adam_beta1_changes_a_multi_wave_tile_trajectory_and_default_is_unchanged() -> Result<()> {
+    let geometry = Geometry::fixture();
+    let first = gradients(geometry)?;
+    let mut flipped = gradients(geometry)?;
+    for values in &mut flipped.values {
+        values.iter_mut().for_each(|value| *value *= -0.5);
+    }
+    let run = |options: Options| -> Result<Latents> {
+        let mut tile = Tile::new(geometry, Topology::built(), 3, 7)?;
+        let mut latents = Vec::new();
+        for gradient in [&first, &flipped, &first] {
+            let mode = Mode::Local;
+            update::apply(&mut tile, &mut latents, gradient, 0.01, 1.0, &options, mode)?;
+        }
+        Ok(latents)
+    };
+    let beta = |adam_beta1| Options {
+        adam_beta1,
+        ..Options::default()
+    };
+    assert_eq!(run(beta(0.9))?, run(Options::default())?);
+    assert_ne!(run(beta(0.99))?, run(beta(0.9))?);
+    Ok(())
+}

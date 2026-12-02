@@ -291,7 +291,7 @@ fn step_tile(
         let (tile_ref, latents) = lease.parts_mut()?;
         let update = apply(tile_ref, latents, &mean, rate, 1.0, &options, Mode::Local)?;
         if let Some(writes) = &writes {
-            train_traces(tile_ref, writes, rate)?;
+            train_traces(tile_ref, writes, rate, options.adam_betas())?;
         }
         if let Some(gradient) = &deep_gradient {
             deep::train(tile_ref, gradient, rate, options.adam_betas());

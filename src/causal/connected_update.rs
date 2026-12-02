@@ -149,6 +149,7 @@ fn proposals(
         };
         let region_gradient = &gradients.values[matrix][start..start + count];
         if mode == Mode::Local {
+            forecast.step = forecast.step.max(latents[index].1.step + 1);
             forecast.add(&latents[index].1.moments, region_gradient);
             sketch.add(matrix, region_gradient);
         }

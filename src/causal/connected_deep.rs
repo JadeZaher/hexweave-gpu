@@ -80,6 +80,7 @@ impl Gate {
             super::connected_adam::Betas::complement(decay1),
             super::connected_adam::Betas::complement(decay2),
         );
+        let rate = rate * betas.rate_scale;
         self.step += 1;
         let (count, step) = (self.kind.len() + 1, self.step as i32);
         for (index, gradient) in gradient.iter().enumerate().take(count) {

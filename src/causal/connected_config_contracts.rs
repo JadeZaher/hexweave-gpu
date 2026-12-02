@@ -60,6 +60,7 @@ fn connected_identity_and_admission_cover_execution_policy() -> Result<()> {
         // Explicit defaults equal absent keys, so earlier checkpoints keep resuming.
         ("adam_beta1", json!(0.9)),
         ("adam_beta2", json!(0.999)),
+        ("adam_rate_match", json!(false)),
     ] {
         let mut same = base.clone();
         same["connected"][key] = value;
@@ -116,6 +117,7 @@ fn connected_identity_and_admission_cover_execution_policy() -> Result<()> {
         // Other Adam moments change the numerics, so resume under them is refused by identity.
         ("adam_beta1", json!(0.5)),
         ("adam_beta2", json!(0.99)),
+        ("adam_rate_match", json!(true)),
     ] {
         let mut changed = base.clone();
         changed["connected"][key] = value;
