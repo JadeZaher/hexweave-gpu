@@ -2047,3 +2047,48 @@ Mined positions: gradient norm 1.13x ordinary; opposing the ordinary sum 43% of 
 - *Implication to test:* with this little shared signal per step, averaging matters. Arms:
   evaluate an average of recent weights (no training change); accumulate several waves per
   step with the rate raised in proportion (wave 128 and 256 were run at the wave-32 rate).
+
+### 23.12 Forecast probe, two literature strands, and the first proxy arms (2026-12-01 to 2026-12-02)
+**Forecast probe** (`scripts/honey_forecast.py`, greedy 32-byte continuations, s6 at 98,304
+anchors, 60 mined and 60 ordinary positions, full window against the last 16 bytes only):
+| Set | First-word accuracy, full / short | Mean exact-match length, full / short |
+|---|---|---|
+| Mined (far-determined) | 0% / 0% | 0.08 / 0.12 bytes |
+| Ordinary | 10% / 8% | 0.50 / 0.37 bytes |
+- **The greedy forecast is wrong at the first word almost always** (first-word mismatches are 56
+  of 60 mined, 52 of 60 ordinary) and full context does not beat 16 bytes (paired z = 1.3 at
+  best). Forecasts collapse into repeated words. A forecast-driven training signal built on
+  this checkpoint would train on wrong text; first-word accuracy is kept as a standing readout.
+- Owner correction (2026-12-01): read "forecast" as the optimizer's projection (Adam's first
+  moment, or a projection through other tiles and groups), not as decoded text. Built, unrun:
+  `connected.adam_beta1` / `adam_beta2` with forecast telemetry (`exp/adamk`).
+
+**Literature** (raw notes in the sibling repo, `.omc/research/far-lookup-literature-20261201.md`
+and `biology-and-metric-literature-20261201.md`; the second file read no paper verbatim and
+its items are unverified):
+- Best-supported explanation of the pattern: keys lack composition. Content lookup needs a key
+  that encodes "what preceded this token", built by an earlier layer and trained end to end
+  (Bietti 2023: about 55% recall with one layer against over 99% with two). Our window rows
+  are a byte embedding plus a three-byte mix, and far-row keys are detached.
+- Long plateaus before lookup forms are expected (Edelman 2024; Reddy; Singh 2024), and
+  next-token loss is a poor readout of context use (Khandelwal 2018; Sun 2021).
+- Biology strand: conductance with a floor reinforced by flux (Physarum), bounded pheromone
+  (MAX-MIN), synaptic caching (Li and van Rossum 2020). Candidates for routing far gain as a
+  resource once a working lookup exists; none tested.
+
+**Proxy tasks** (`scripts/honey_proxy_corpus.py`; `work/corpora/copyfar`, `work/corpora/bind`;
+7 tiles; held-out bits per byte; context-blind level and generator optimum in the header):
+| Arm | copyfar (blind 4.593, optimum 4.331) | bind (blind 0.423, optimum 0.373) |
+|---|---|---|
+| Baseline | 4.703 at 49,152 | 0.524 at 196,608 |
+| Far rows, previous tile (R = 32) | 4.667 at 196,608 | 0.584 at 196,608 (0.556 at 163,840) |
+| Far rows, deepest state (R = 32) | 4.703 at 49,152 | 0.533 at 196,608 |
+- **No arm has reached the context-blind level on either task**, so none has been asked the
+  lookup question yet and the arms cannot be ranked. Bits per byte is the wrong readout here
+  (about 3% of bytes are far-determined); answer-span accuracy against a same-length
+  distractor is being added (`scripts/honey_proxy_score.py`).
+- Deepest-state gates opened (0.08 to 0.20 on bind) with no gain in bits per byte, the same
+  signature as the stories far-row arms.
+- Next: copyfar baseline and deepest-state at 196,608; oracle-key and final-plus-next-byte key
+  arms (`exp/keycheck`) on both tasks, read by answer-span accuracy. Oracle keys decide
+  whether the reader or the keys are the limit.
