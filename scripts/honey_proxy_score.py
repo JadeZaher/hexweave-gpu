@@ -100,7 +100,7 @@ def run_probe(run, kind, checkpoint, binary, count, out):
         path = work / "preamble.txt"
         path.write_bytes(preamble)
         scorer_items = [{key: value for key, value in item.items() if key != "distance"} for item in items]
-        report = honey_rubric.run_score(run, checkpoint, binary, scorer_items, path)
+        report = honey_rubric.run_score(run, checkpoint, pathlib.Path(binary).resolve(), scorer_items, path)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     result = {"run": run, "kind": kind, "checkpoint": checkpoint, "seed": PROBE_SEED, "binary": pathlib.Path(binary).name,
