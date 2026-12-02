@@ -1980,3 +1980,43 @@ story-360-v5 mirrored families of 60.
   256 MiB wave bound, with either slice mode. Wave 128 is the largest credited far-rows arm the
   memory rule allows.
 - Rates x8: failed experiment (2.476); x2 stays the best rate.
+
+### 23.10 Remaining arms, deepest-state keys, and the reflection (2026-12-01)
+| Arm (rates x2; 98,304 anchors) | Bits per byte | Note |
+|---|---|---|
+| far rows + mined weight 4 | 2.306 | pairs not scored |
+| far rows + mined weight 16 | 2.619 | pairs at chance, word order 43 |
+| far rows + mined weight 64 | 3.144 (partial evaluation) | pairs not scored |
+| plain wave 256, windowed slice, cap 4,096 MiB | 2.625 | against 2.290 at wave 32; about twice the anchors per second |
+- Mined-weight curve complete: cost in bits per byte rises with the weight (0.04, 0.34, 0.88); no
+  scored arm moved a mirrored family. Wave 256: failed experiment at equal anchors.
+- **Deepest-state keys** (`exp/deepkeys`, `deep_source: "final"`: the far row at offset j is the
+  final routed state of position p-j, one vector per position, detached, written once; every
+  tile including the first reads them; R up to 83 rows = reach 3,877; waves above 34 refused;
+  reviewed and approved). Arms at R = 32 and R = 48 reached only about 10,900 anchors before
+  their wall limit: the machine was saturated by other work (0.2 to 1.1 anchors per second).
+  Gates had opened to 0.01 to 0.28 by then. No result yet.
+- **Interference probe** (`exp/interfere`, `probe-interference`): written, not yet built or run.
+- **Critique of two opposing waves with agreement filtering:** agreement between unrelated
+  stories favours local statistics and would damp context-specific far-lookup gradients; only
+  per-coordinate masks or projections survive Adam; two cursors need a second cache, anchor
+  counter and restart bookkeeping. Measure first with the probe; if mined gradients conflict
+  with the ordinary mean, test protecting that component in one stream.
+
+**Reflection.** Nine interventions (anchors, rates, wave size, deep rows, trace memory, raw
+rows, far rows detached and partly credited, mined weighting) changed bits per byte and none
+moved a mirrored family. Each added an input or re-weighted the signal; none gave the writer of
+a key credit from the reader that later used it. That cross-position credit is how lookup forms
+under end-to-end training, and tile-major waves make it unreachable even within a wave for a
+final-state key. **Delayed key credit** (the reader's adjoint stored beside the key, delivered
+to its writer later through the correction predictor) is the component that addresses it.
+
+**Process changes (owner accepted 2026-12-01):**
+1. The variable-distance copy task is the inner loop: an idea must improve it before it gets a
+   stories arm. Run on 7 tiles; add a small binding task shaped like the pair families.
+2. Deepest-state keys on that task first; stories arms resume only if lookup shows.
+3. Build delayed key credit; test on the same task.
+4. Run the interference probe when the machine is quiet.
+5. Dry admission check for every config before queueing; one arm at a time on a shared machine.
+The earlier pre-set test (far rows on the copy task) was skipped; four queue halts were config
+errors an admission dry run would have caught.
