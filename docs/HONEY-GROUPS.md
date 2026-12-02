@@ -2020,3 +2020,30 @@ to its writer later through the correction predictor) is the component that addr
 5. Dry admission check for every config before queueing; one arm at a time on a shared machine.
 The earlier pre-set test (far rows on the copy task) was skipped; four queue halts were config
 errors an admission dry run would have caught.
+
+### 23.11 Interference probe: wave gradients are almost orthogonal (2026-12-01)
+`probe-interference` (`exp/interfere`, binary `interfere-6f53e4214238`; probe tests not yet run)
+on s6 at 98,304 anchors, 64 waves, exact per-position tile gradients folded into group sums;
+cosine and sign agreement averaged over the 19 tiles:
+| Pair of gradient sums | Cosine | Sign agreement |
+|---|---|---|
+| A: two halves (16 + 16) of one wave, same story | +0.053 ± 0.015 | 0.515 |
+| B: half-waves from different stories | +0.021 ± 0.007 | 0.506 |
+| C: shuffled split (noise baseline at 16) | +0.032 ± 0.009 | 0.508 |
+| E: full waves (32) from different stories | +0.039 ± 0.011 | 0.510 |
+| D: mined positions against ordinary, same wave | +0.021 ± 0.010 | 0.507 |
+| D: mined against mined, two stories | +0.019 ± 0.006 | 0.503 |
+Mined positions: gradient norm 1.13x ordinary; opposing the ordinary sum 43% of the time.
+- **Two independent waves agree on about 4% of their gradient.** Each wave-32 step is dominated
+  by per-position noise; the shared direction is a small fraction. Same-story halves are barely
+  above the shuffled baseline.
+- **Agreement filtering has nothing to act on at this wave size:** sign agreement is a coin flip
+  (0.50 to 0.52), so a sign mask would zero about half the coordinates at random; mined
+  gradients neither align with nor oppose the ordinary direction, and mined positions in two
+  stories share no direction. The two-wave interference update is a failed idea at wave 32 by
+  the pre-set reading. *What could change it:* the same probe on sums over many waves (does a
+  shared direction appear at 256 to 1,024 positions), and on a checkpoint that has a working
+  lookup (proxy task with oracle keys).
+- *Implication to test:* with this little shared signal per step, averaging matters. Arms:
+  evaluate an average of recent weights (no training change); accumulate several waves per
+  step with the rate raised in proportion (wave 128 and 256 were run at the wave-32 rate).
