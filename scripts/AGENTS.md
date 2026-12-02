@@ -111,27 +111,31 @@ first-word accuracy, byte accuracy at horizons 1-32, `full`/`short` agreement,
 mismatch categories and the paired full-minus-short differences with z scores;
 `recoverable_divergences` counts positions where only `full` recovered a word the
 story had already used. Calls are cached under
-`work/probes/forecast-cache-<run>-<checkpoint>-<key>/` (key = config bytes, binary,
-horizon, seed), so an interrupted run resumes; `--jobs` is capped at 2 and
-`--max-hours` cuts the run. Result: `work/probes/forecast-s6-<checkpoint tail>.json`.
+`work/probes/forecast-cache-<run>-<checkpoint>-<key>/`; the key hashes the run,
+checkpoint, config bytes, the binary FILE NAME (not its contents), horizon, window
+and short-K, so an interrupted run resumes. `--jobs` above 2 is refused. After
+timing the first uncached call, `--max-hours` aborts before launching the rest
+and writes no result. Result: `work/probes/forecast-s6-<checkpoint tail>.json`.
 
 `honey_proxy_score.py` measures far lookup on the synthetic `copyfar` and `bind`
 proxies (`honey_proxy_corpus.py`), where bits per byte hides it because only a few
 percent of bytes are far-determined. It generates fresh records in-process from
 seed 3 (train is 1, held-out 2; seeds 1 and 2 are refused and no `heldout.txt` is
 read), turns each into a `hexweave score` item with `context` = record up to the
-answer span, `good` = the answer and `bad` = a same-length distractor, and scores
-them behind one preamble of other seed-3 records (`--preamble-file`, so the
-window holds in-register text). It calls `honey_rubric.run_score` and reports
-accuracy overall, per family and per 32-byte distance bucket, plus mean bits of
-both sides. `copyfar` distractors are fresh uniform payloads of equal length: good
-and bad are exchangeable for a model that cannot read the record. `bind`
-distractors are another name's object of equal length (`bind-in-record`, same
-exchangeability, 50 percent for a model that knows the objects but not the
-binding) or, when the record has none, an unused vocabulary object
-(`bind-vocab`; a model that copies any in-context object beats 50 percent there,
-so read the families apart). The thread and memory limits are whatever the binary
-and caller impose; this script sets none.
+answer span, `good` = the answer (it occurs once in the context) and `bad` = a
+same-length distractor, and scores them behind one preamble of other seed-3
+records (`--preamble-file`, so the window holds in-register text). It calls
+`honey_rubric.run_score`; this script sets no thread or memory limits. `distance`
+is len(context) minus the index of the answer's source, bucketed by 32.
+Headline families are `copyfar-in-record` (another cell's payload) and
+`bind-in-record` (another name's object), each occurring once in the context, so
+truth and distractor are symmetric and a model that cannot bind key to value
+scores about 50 percent; top-level `accuracy` is that family only, and
+`accuracy_all` pools every family. `copyfar-fresh` and `bind-vocab` (distractor
+absent from the context) are reported apart and are beatable by copying any
+string seen in context. `truth_nearer_rate` per family is the share of items where
+the answer is the later occurrence, so a recency bias is visible; `skipped` counts
+records that yielded no item.
 
 ## Windows resource helpers
 

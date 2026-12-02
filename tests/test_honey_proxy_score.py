@@ -1,5 +1,6 @@
-"""Proxy far-lookup probe items: answer spans, distractors and seeds (the binary is never run here)."""
+"""Proxy far-lookup probe items: answer, distractors, distance, preamble and seeds (the binary is never run here)."""
 
+import re
 import unittest
 
 from scripts import honey_proxy_score as score
@@ -11,29 +12,48 @@ def stream_texts(kind: str, seed: int) -> set[str]:
     return {data[i["record_start"]:i["record_end"] - len(score.proxy.END)].decode() for i in infos}
 
 
+def queried_answer(kind: str, text: str) -> str:
+    """The payload/object bound to the queried key, read from the record structure alone."""
+    if kind == "copyfar":
+        key = text[text.rindex("[") + 1:].split(":")[0]
+        return dict(re.findall(r"\[([a-z]+):([a-z]+)\]", text))[key]
+    name = re.search(r"([a-z]+) has [a-z]+\.$", text).group(1)
+    return re.search(rf"(?:^|\. ){name} has ([a-z]+)\. ", text).group(1)
+
+
 class ProxyScoreItemsTest(unittest.TestCase):
     def test_items_for_both_kinds(self):
         for kind in ("copyfar", "bind"):
             with self.subTest(kind=kind):
-                items, preamble = score.build_items(kind, 60)
-                records, _ = score.stream_records(kind, score.PROBE_SEED, 60, score.PREAMBLE_BYTES)
-                self.assertEqual(score.PROBE_SEED, 3)
-                self.assertGreaterEqual(len(items), 55)
-                self.assertGreater(len(preamble), 10_000)
+                items, preamble, skipped = score.build_items(kind, 80)
+                records, _ = score.stream_records(kind, score.PROBE_SEED, 80, score.PREAMBLE_BYTES)
+                texts = [record["text"] for record in records]
+                self.assertEqual(len(items) + skipped, 80)
+                self.assertGreaterEqual(len(items), 70)
                 for item in items:
                     record = records[int(item["id"].rsplit("-", 1)[1])]
-                    self.assertEqual(item["context"] + item["good"], record["text"][:record["end"]])
-                    self.assertEqual(len(item["bad"]), len(item["good"]))
-                    self.assertNotEqual(item["bad"], item["good"])
-                    if item["family"] == "bind-in-record":
-                        self.assertIn(item["bad"], score.bound_objects(record["text"]).values())
-                    if item["family"] == "bind-vocab":
-                        self.assertNotIn(item["bad"], score.bound_objects(record["text"]).values())
-                        self.assertFalse(any(len(o) == len(item["good"]) and o != item["good"]
-                                             for o in score.bound_objects(record["text"]).values()))
-                self.assertTrue({r["text"] for r in records}.isdisjoint(stream_texts(kind, 1) | stream_texts(kind, 2)))
-                self.assertRaises(ValueError, score.build_items, kind, 5, 1)
-                self.assertRaises(ValueError, score.build_items, kind, 5, 2)
+                    context, good, bad = item["context"], item["good"], item["bad"]
+                    self.assertEqual(good, queried_answer(kind, record["text"]))
+                    self.assertEqual(context + good, record["text"][:record["end"]])
+                    self.assertEqual(len(bad), len(good))
+                    self.assertNotEqual(bad, good)
+                    self.assertEqual(item["distance"], len(context) - context.index(good))
+                    self.assertEqual(context.count(good), 1)
+                    if item["family"].endswith("in-record"):
+                        self.assertEqual(context.count(bad), 1)
+                        self.assertIsNotNone(item["nearer"])
+                    else:
+                        self.assertNotIn(bad, context)
+                        self.assertIsNone(item["nearer"])
+                self.assertIn(score.HEADLINE[kind], {item["family"] for item in items})
+                data, infos, _ = score.proxy.generate(kind, 3 * 1000003 + len(kind), 80 * 700 + score.PREAMBLE_BYTES)
+                self.assertIn(data.find(preamble), {info["record_start"] for info in infos})
+                self.assertTrue(preamble.endswith(score.proxy.END))
+                preamble_texts = {chunk.decode() for chunk in preamble.split(score.proxy.END)[:-1]}
+                self.assertTrue(preamble_texts.isdisjoint(texts))
+                self.assertTrue(set(texts).isdisjoint(stream_texts(kind, 1) | stream_texts(kind, 2)))
+                for seed in (1, 2):
+                    self.assertRaises(ValueError, score.build_items, kind, 5, seed)
 
 
 if __name__ == "__main__":
