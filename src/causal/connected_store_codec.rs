@@ -67,7 +67,8 @@ pub(super) fn cap(geometry: Geometry, topology: &'static Topology, id: usize) ->
         + shapes.iter().map(|(r, c)| r * c).sum::<usize>()
         + super::connected_trace::bytes(geometry.width)
         + 8
-        + super::connected_deep::bytes(geometry.width)) as u64)
+        + super::connected_deep::bytes(geometry.width)
+        + 12 * 256 * geometry.width) as u64)
 }
 
 pub(super) fn latent_length(
@@ -141,7 +142,8 @@ fn encode(
         out.write_all(&buffer[..chunk.len()])?;
     }
     if tile.deep.is_some() {
-        let flags = u64::from(tile.traces.is_some()) | 2;
+        let table = if tile.deep.as_ref().is_some_and(|deep| !deep.table.is_empty()) { 4 } else { 0 };
+        let flags = u64::from(tile.traces.is_some()) | 2 | table;
         out.write_all(&flags.to_le_bytes())?;
     }
     if let Some(traces) = &tile.traces {
@@ -150,7 +152,7 @@ fn encode(
     if let Some(deep) = &tile.deep {
         deep.validate(tile.geometry.width)?;
         out.write_all(&(tile.geometry.width as u64).to_le_bytes())?;
-        let floats_in = std::iter::once(&deep.gate).chain(&deep.kind);
+        let floats_in = std::iter::once(&deep.gate).chain(&deep.kind).chain(&deep.table);
         floats(out, floats_in.chain(&deep.moments))?;
         out.write_all(&deep.step.to_le_bytes())?;
     }

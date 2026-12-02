@@ -106,3 +106,42 @@ fn oracle_run_builds_the_same_rows_in_training_and_evaluation_and_round_trips() 
     assert!(State::restore(&forged, geometry, Topology::built(), SEED).is_err());
     Ok(())
 }
+
+#[test]
+fn final_next_rows_hold_the_state_plus_the_embedding_of_the_byte_that_followed_it() -> Result<()> {
+    use super::super::geometry::TILES;
+    let _guard = far_knobs(false);
+    let width = Geometry::fixture().width;
+    let text = b"the cat sat on the mat. a dog ran by; a bird sang on a wire; ".repeat(4);
+    // Source q's cached state came from the window ending at text[q - 1]; its row adds the
+    // embedding of text[q], the byte that followed. Readers at targets 40 and 100 read offsets
+    // 34, 36, ...: sources at least 34 back, so no byte at or after the reader's target.
+    for reader in [40usize, 100] {
+        let outputs: Vec<Vec<f32>> = (0..reader)
+            .map(|p| (0..width).map(|c| (p * 31 + c) as f32 / 50.0).collect())
+            .collect();
+        let mut cache = Cache::sourced(4, (true, true), TILES);
+        cache.next = true;
+        for (key, state) in outputs.iter().enumerate() {
+            let per_depth = std::iter::repeat_n(&state[..], TILES);
+            cache.push_next(key as u64, key == 0, per_depth, Some(text[key]));
+        }
+        let mut gate = Gate::with_table(width);
+        gate.gate = 0.5;
+        gate.kind = (0..width).map(|c| c as f32 / 100.0).collect();
+        gate.table = (0..256 * width).map(|i| ((i * 7) % 13) as f32 / 13.0).collect();
+        let batch = Batch::windowed(&cache, vec![reader as u64], vec![false], &[500])?;
+        let rows = batch.rows(&cache, &[], (0, 5), &gate).0;
+        assert_eq!(rows.len(), 4 * width);
+        for (row, offset) in [34usize, 36, 38, 40].iter().enumerate() {
+            let source = reader - offset;
+            assert!(source + 34 <= reader, "the source target precedes the reader's by 34 or more");
+            let byte = usize::from(text[source]);
+            for c in 0..width {
+                let want = outputs[source][c] + gate.kind[c] + gate.table[byte * width + c];
+                assert_eq!(rows[row * width + c], want, "reader {reader} offset {offset} column {c}");
+            }
+        }
+    }
+    Ok(())
+}

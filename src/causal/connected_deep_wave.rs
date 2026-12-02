@@ -17,6 +17,10 @@ pub(in crate::causal) struct Batch {
     far: bool,
     /// Oracle code of each position (replaces its tile outputs when the cache holds oracle rows).
     codes: Option<Vec<Vec<f32>>>,
+    /// Each batch position's own target byte, recorded with its outputs in a `next` cache.
+    targets: Option<Vec<u8>>,
+    /// Per position and row, the target byte of the row's source (`next` caches only).
+    row_bytes: Vec<Vec<u8>>,
 }
 
 impl Batch {
@@ -28,12 +32,16 @@ impl Batch {
         (seed, width): (u64, usize),
         (windows, targets): (&[&[u8]], Option<&[u8]>),
     ) -> Result<Self> {
+        if cache.oracle > 0 || cache.next {
+            let targets = targets.context("oracle and next-byte deep rows need each position's target (generation is refused)")?;
+            ensure!(windows.len() == targets.len(), "oracle and next-byte rows need one target per position");
+            self.targets = Some(targets.to_vec());
+        }
         if cache.oracle > 0 {
-            let targets = targets.context("oracle deep rows need each position's target (generation is refused)")?;
-            ensure!(windows.len() == targets.len(), "oracle rows need one target per position");
+            let targets = self.targets.clone().unwrap_or_default();
             let n = usize::from(cache.oracle);
             let code = |(window, target): (&&[u8], &u8)| super::oracle::code(seed, width, n, window, *target);
-            self.codes = Some(windows.iter().zip(targets).map(code).collect());
+            self.codes = Some(windows.iter().zip(&targets).map(code).collect());
         }
         Ok(self)
     }
@@ -68,8 +76,14 @@ impl Batch {
                     .all(|pair| pair[0].checked_add(1) == Some(pair[1])),
             "deep rows need a batch of consecutive positions"
         );
-        let sources = (0..keys.len())
+        let sources: Vec<Vec<Source>> = (0..keys.len())
             .map(|index| cache.sources((&keys, &starts, lengths), index))
+            .collect();
+        let row_bytes = (sources.iter())
+            .map(|row| match cache.next {
+                true => row.iter().map(|s| cache_byte(cache, *s)).collect(),
+                false => Vec::new(),
+            })
             .collect();
         Ok(Self {
             keys,
@@ -77,6 +91,8 @@ impl Batch {
             sources,
             far: cache.far,
             codes: None,
+            targets: None,
+            row_bytes,
         })
     }
 
@@ -104,8 +120,12 @@ impl Batch {
     ) -> (Vec<f32>, f32) {
         let sources = &self.sources[index];
         let mut rows = Vec::with_capacity(sources.len() * gate.kind.len());
-        for source in sources {
-            rows.extend(gate.row(Self::output(cache, batch, depth.saturating_sub(1), *source)));
+        for (row, source) in sources.iter().enumerate() {
+            let output = Self::output(cache, batch, depth.saturating_sub(1), *source);
+            match self.row_bytes[index].get(row) {
+                Some(byte) => rows.extend(gate.row_with(output, *byte)),
+                None => rows.extend(gate.row(output)),
+            }
         }
         (rows, gate.gate)
     }
@@ -123,9 +143,12 @@ impl Batch {
     pub fn push(&self, cache: &mut Cache, outputs: &[Vec<&[f32]>]) {
         let positions = self.keys.iter().zip(&self.starts).zip(outputs);
         for (index, ((key, start), outputs)) in positions.enumerate() {
+            let byte = self.targets.as_ref().map(|targets| targets[index]);
             match &self.codes {
-                Some(codes) => cache.push(*key, *start, std::iter::once(&codes[index][..])),
-                None => cache.push(*key, *start, outputs.iter().copied()),
+                Some(codes) => {
+                    cache.push_next(*key, *start, std::iter::once(&codes[index][..]), byte)
+                }
+                None => cache.push_next(*key, *start, outputs.iter().copied(), byte),
             }
         }
     }
@@ -141,8 +164,13 @@ pub(in crate::causal) struct Credit {
 
 impl Credit {
     pub fn new(width: usize) -> Self {
+        Self::for_source(width, false)
+    }
+
+    /// Credit for a tile whose gate holds the byte table when `next` (`final_next`).
+    pub fn for_source(width: usize, next: bool) -> Self {
         Self {
-            gradient: vec![0.0; width + 1],
+            gradient: vec![0.0; width + 1 + if next { 256 * width } else { 0 }],
             pending: Vec::new(),
         }
     }
@@ -165,9 +193,17 @@ impl Credit {
             return;
         }
         let width = gate.kind.len();
-        for (source, row) in batch.sources[index].iter().zip(adjoint.chunks_exact(width)) {
-            for (sum, a) in self.gradient[1..].iter_mut().zip(row) {
+        let rows = batch.sources[index].iter().zip(adjoint.chunks_exact(width));
+        for (at, (source, row)) in rows.enumerate() {
+            for (sum, a) in self.gradient[1..=width].iter_mut().zip(row) {
                 *sum += f64::from(*a);
+            }
+            // The byte table's gradient: `dL/dE[byte] = a` for the row that added it.
+            if self.gradient.len() > width + 1 {
+                let start = 1 + width + usize::from(batch.row_bytes[index][at]) * width;
+                for (sum, a) in self.gradient[start..start + width].iter_mut().zip(row) {
+                    *sum += f64::from(*a);
+                }
             }
             if let (Source::Batch(position), true) = (source, upstream) {
                 self.pending.push((*position, row.to_vec()));
@@ -194,7 +230,18 @@ impl Credit {
 /// tile's gate is created at 0 on its first deep step.
 pub(in crate::causal) fn train(tile: &mut super::super::tile::Tile, gradient: &[f64], rate: f64) {
     let width = tile.geometry.width;
-    let gate = tile.deep.get_or_insert_with(|| Box::new(Gate::new(width)));
+    let table = gradient.len() > width + 1;
+    let gate = tile.deep.get_or_insert_with(|| {
+        Box::new(if table { Gate::with_table(width) } else { Gate::new(width) })
+    });
     gate.step(gradient, rate);
     super::observe_tile(tile.id, gate.gate);
+}
+
+/// The target byte of a cached source (0 for a same-wave source, which `final_next` never has).
+fn cache_byte(cache: &Cache, source: Source) -> u8 {
+    match source {
+        Source::Cached(back) => cache.byte(back),
+        Source::Batch(_) => 0,
+    }
 }

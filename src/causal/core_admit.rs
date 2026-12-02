@@ -69,11 +69,13 @@ mod tests {
         for (key, value) in changes.as_object().into_iter().flatten() {
             options[key] = value.clone();
         }
-        let out = root.join("run");
+        // `out` must be work/core-runs/<name>; the name is unique and nothing creates it.
+        let tag = root.file_name().and_then(|n| n.to_str()).unwrap_or("x");
+        let out = std::path::PathBuf::from(format!("work/core-runs/admit-test-{tag}-{anchors}"));
         let mut config: Config = serde_json::from_value(json!({"schema":1,"out":out,
             "data":{"kind":"corpus","root":data,"manifest_sha256":manifest,"window":64},
-            "seed":7,"rate":0.003,"anchors":anchors,"wall_seconds":60,"checkpoint_every":8,
-            "eval_every":8,"eval_cases":1,"resume":false,"connected":options,"tiles":TILES}))?;
+            "seed":7,"rate":0.003,"anchors":anchors,"wall_seconds":60,"checkpoint_every":anchors,
+            "eval_every":anchors,"eval_cases":1,"resume":false,"connected":options,"tiles":TILES}))?;
         config.geometry = Some(Geometry { context: 64, ..Geometry::fixture() }.into());
         let path = root.join("run.json");
         std::fs::write(&path, serde_json::to_vec(&config)?)?;
@@ -91,8 +93,8 @@ mod tests {
         assert!(!out.exists());
         // A wave that is not a divisor of the anchor count, and a wave over the activation bound
         // (candidate shape, 4095-byte windows): the trainer's own refusal, before any write.
-        let big = json!({"anchor_batch": 1024, "memory_lag": 1024});
-        let (over, over_out) = write(&root.join("over"), 1024, big)?;
+        let big = json!({"anchor_batch": 512, "memory_lag": 512, "deep_rows": 48, "deep_far": true});
+        let (over, over_out) = write(&root.join("over"), 512, big)?;
         let mut candidate: Config = serde_json::from_slice(&std::fs::read(&over)?)?;
         candidate.geometry = None;
         if let Data::Corpus { window, .. } = &mut candidate.data {

@@ -293,6 +293,11 @@ fn deep_rows_admission() -> Result<()> {
         (json!({"deep_far":true,"deep_source":"oracle"}), false),
         (json!({"deep_far":true,"deep_source":"final","deep_rows_credit":false,"deep_oracle_bytes":5}), false),
         (json!({"deep_source":"oracle","deep_rows_credit":false}), false),
+        // Final state plus the followed byte's embedding: as final.
+        (json!({"deep_far":true,"deep_source":"final_next","deep_rows_credit":false}), true),
+        (json!({"deep_far":true,"deep_source":"final_next"}), false),
+        (json!({"deep_far":true,"deep_source":"final_next","deep_rows_credit":false,"anchor_batch":35}), false),
+        (json!({"deep_far":true,"deep_source":"final_next","deep_rows_credit":false,"deep_oracle_bytes":4}), false),
         (json!({"deep_far":true,"wave_order":"position"}), false),
         (json!({"deep_far":true,"log_spans":false}), false),
         (json!({"deep_rows":0,"deep_rows_credit":false}), false),

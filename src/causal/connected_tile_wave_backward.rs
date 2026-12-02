@@ -65,7 +65,7 @@ pub(super) fn backward(
         let mut gates = [0.0f64; COUNT];
         let mut credit = rows
             .filter(|(_, held)| held.reads(depth))
-            .map(|_| deep::Credit::new(geometry.width));
+            .map(|_| deep::Credit::for_source(geometry.width, options.deep_source.is_next()));
         store.read(tile_id, |tile| {
             let zero = deep::Gate::new(geometry.width);
             let gate = tile.deep.as_deref().unwrap_or(&zero);

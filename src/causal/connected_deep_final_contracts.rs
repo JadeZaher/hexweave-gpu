@@ -173,3 +173,95 @@ fn final_run_trains_with_a_depth_zero_gate_round_trips_and_refuses_a_mismatch() 
     }
     Ok(())
 }
+
+#[test]
+fn final_next_table_gradient_and_checkpoint_bundle_round_trip() -> Result<()> {
+    let guard = far_knobs(true);
+    let geometry = Geometry {
+        context: 64,
+        ..Geometry::fixture()
+    };
+    let width = geometry.width;
+    let out = super::super::connected_storage_contracts::fresh("deep-next-run")?;
+    let mut corpus = text_corpus(&out)?;
+    corpus.window = 64;
+    let text = b"the cat sat on the mat. a dog ran by; ".repeat(14)[..512].to_vec();
+    let change = json!({"deep_rows": 4, "deep_far": true, "deep_source": "final_next",
+        "deep_rows_credit": false});
+    let options = options(change)?;
+    options.validate()?;
+    let mut state = State::new(geometry, Topology::built(), 7, corpus.cursor(0)?, &options)?;
+    let mut store = Store::new_precision(&out.join("tiles"), geometry, Topology::built(), 7, 2, options.precision)?;
+    store.set_paging(2, 0)?;
+    train(&mut state, &mut store, &corpus, 8)?;
+    // The cache records each position's target byte beside its state.
+    let cache = state.deep.as_ref().expect("deep cache");
+    assert_eq!((cache.len(), cache.newest), (40, Some(63)));
+    for back in 0..40 {
+        assert_eq!(cache.byte(back), text[63 - back], "back {back}");
+    }
+    // Every reading tile (depth 0 included) trains the 256 x width table; it survives a
+    // checkpoint (tile bundle flags word 4) and the state payload round trip.
+    let first = path()[0].tile;
+    let table = |store: &mut Store| store.read(first, |tile| Ok(tile.deep.as_ref().map(|gate| gate.table.clone())));
+    let trained = table(&mut store)?;
+    assert_eq!(trained.as_ref().map(Vec::len), Some(256 * width));
+    let run = out.join("run");
+    let payloads = state.payloads()?;
+    super::super::connected_checkpoint::save(&run, &mut store, "identity", 64, &payloads)?;
+    let mut loaded = super::super::connected_checkpoint::resume(&run, geometry, Topology::built(), "identity", 2)?
+        .expect("checkpoint");
+    assert_eq!(table(&mut loaded.store)?, trained);
+    assert_eq!(State::restore(&payloads, geometry, Topology::built(), 7)?.payloads()?, payloads);
+    // A next-byte cache under final options is refused.
+    let mut record: serde_json::Value = serde_json::from_slice(&payloads["connected.json"])?;
+    record["options"]["deep_source"] = json!("final");
+    let mut forged = payloads.clone();
+    forged.insert("connected.json".into(), serde_json::to_vec(&record)?);
+    assert!(State::restore(&forged, geometry, Topology::built(), 7).is_err());
+
+    // The table gradient: dL/dE[byte] is the adjoint of the rows holding that byte (ternary
+    // tile, so the FP32 training view is dropped).
+    drop(guard);
+    let _guard = far_knobs(false);
+    let tile = Tile::new(Geometry::fixture(), Topology::built(), 0, 7)?;
+    let mut cache = Cache::sourced(4, (true, true), TILES);
+    cache.next = true;
+    for key in 0..40u64 {
+        let state = vector(500 + key, 16);
+        cache.push_next(key, key == 0, std::iter::repeat_n(&state[..], TILES), Some((key % 5) as u8));
+    }
+    let batch = Batch::windowed(&cache, vec![40], vec![false], &[500])?;
+    let memory: Vec<f32> = (1..4).flat_map(|seed| vector(seed, 16)).collect();
+    let (input, history, upstream) = (vector(9, 16), vec![0.0; 16], vector(11, 16));
+    let mut gate = Gate::with_table(16);
+    gate.gate = 0.5;
+    gate.table = vector(3, 256 * 16).iter().map(|v| 0.1 * v).collect();
+    let loss = |gate: &Gate| -> Result<f64> {
+        let rows = batch.rows(&cache, &[], (0, 0), gate);
+        let output = tile.forward_deep(&input, &memory, rows, &history)?.0.output;
+        Ok(output.iter().zip(&upstream).map(|(o, u)| f64::from(o * u)).sum())
+    };
+    let rows = batch.rows(&cache, &[], (0, 0), &gate);
+    let mut sink = (vec![0.0; rows.0.len()], 0.0);
+    let (_, frame) = tile.forward_deep(&input, &memory, rows, &history)?;
+    let sinks = (&mut sink.0[..], &mut sink.1);
+    tile.backward_deep(&frame, &memory, &history, &upstream, None, sinks, None)?;
+    let mut credit = Credit::for_source(16, true);
+    credit.add(&batch, (0, &gate), &sink.0, sink.1, false);
+    // Source positions 6, 4, 2, 0 carry bytes 1, 4, 2, 0.
+    let eps = 1e-3f32;
+    for (byte, column) in [(1usize, 0usize), (4, 5), (2, 9)] {
+        let at = byte * 16 + column;
+        let shifted = |d: f32| {
+            let mut moved = gate.clone();
+            moved.table[at] += d;
+            moved
+        };
+        let numeric = (loss(&shifted(eps))? - loss(&shifted(-eps))?) / f64::from(2.0 * eps);
+        let analytic = credit.gradient[1 + 16 + at];
+        assert!((analytic - numeric).abs() <= 2e-3 + 2e-2 * numeric.abs(), "{analytic} vs {numeric}");
+        assert!(analytic != 0.0);
+    }
+    Ok(())
+}

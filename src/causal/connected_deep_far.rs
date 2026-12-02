@@ -42,6 +42,8 @@ pub(in crate::causal) enum DeepSource {
     Final,
     /// Diagnostic, not a model feature: a fixed code of the text (`connected_deep_oracle.rs`).
     Oracle,
+    /// The final state plus a learned embedding of the byte that followed it (q's target).
+    FinalNext,
 }
 
 impl DeepSource {
@@ -52,7 +54,12 @@ impl DeepSource {
 
     /// Whether the cache holds one vector per position (a final state or an oracle code).
     pub fn is_final(self) -> bool {
-        matches!(self, Self::Final | Self::Oracle)
+        matches!(self, Self::Final | Self::Oracle | Self::FinalNext)
+    }
+
+    /// Whether each row also adds a learned embedding of its source's target byte.
+    pub fn is_next(self) -> bool {
+        self == Self::FinalNext
     }
 
     pub fn is_oracle(self) -> bool {

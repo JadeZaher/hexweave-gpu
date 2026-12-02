@@ -259,6 +259,18 @@ the run identity, and the cache carries `oracle` (the length) so mismatches are 
   (about 1 KiB each at width 128 per view, so at most 16 MiB); norms are taken over every
   attended cached row. Cost per position and tile with an open gate: a sort of R weights, R
   row norms and about R/8 vector adds, well under 1% of a position's 20 ms.
+- **`deep_source: "final_next"`.** The far row of source q is q's cached final state (as `final`)
+  plus a learned embedding of q's target byte, the byte that followed that state: an induction
+  key needs both what preceded it and what came next, and a final state only predicts the next
+  byte. The table (256 x width, per reading tile, in its `Gate`, bundle flags word bit 4) is
+  zero-initialised like the type vector, so a fresh run matches `final` exactly until the reader's
+  exact gradient (`dL/dE[byte] = a` summed over rows holding the byte, `Credit`) moves it; a small
+  random init would add noise before any gradient exists and is not needed because the gradient
+  at a zero table is already non-zero once the gate opens. The cache keeps one byte per position
+  (`bytes`, `next`); byte index convention as the oracle: q's target `text[t_q]` with
+  `t_q <= t_r - 34`. Cost: 256 x width x 3 floats per tile (about 390 KB at width 128, 7.4 MB
+  for 19 tiles). Admission, wave cap, evaluation, probe and generation refusal as `final` and
+  the oracle (`Batch::coded` needs each position's target).
 - **`hexweave admit --config <run.json>`** runs `Config::validate` (anchor multiples, the wave
   activation bound, deep-row admission), corpus and manifest checks, the mined index and the
   fresh-run checkpoint rule `train` runs, prints one JSON line, and writes nothing.

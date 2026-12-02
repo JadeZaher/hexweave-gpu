@@ -45,7 +45,10 @@ pub(super) const GATE_LIMIT: f32 = 1.0;
 pub(super) struct Gate {
     pub gate: f32,
     pub kind: Vec<f32>,
-    /// First moments (gate, then type), then second moments in the same order.
+    /// `deep_source: final_next`: a learned 256 x width embedding of the source's target byte,
+    /// zero-initialised like the type vector (empty otherwise).
+    pub table: Vec<f32>,
+    /// First moments (gate, type, table), then second moments in the same order.
     pub moments: Vec<f32>,
     pub step: u64,
 }
@@ -56,18 +59,29 @@ impl Gate {
         Self {
             gate: 0.0,
             kind: vec![0.0; width],
+            table: Vec::new(),
             moments: vec![0.0; 2 * (width + 1)],
             step: 0,
+        }
+    }
+
+    /// A gate that also holds the byte embedding table, all zero.
+    pub fn with_table(width: usize) -> Self {
+        Self {
+            table: vec![0.0; 256 * width],
+            moments: vec![0.0; 2 * (width + 1 + 256 * width)],
+            ..Self::new(width)
         }
     }
 
     pub fn validate(&self, width: usize) -> Result<()> {
         ensure!(
             self.kind.len() == width
-                && self.moments.len() == 2 * (width + 1)
+                && (self.table.is_empty() || self.table.len() == 256 * width)
+                && self.moments.len() == 2 * (width + 1 + self.table.len())
                 && (0.0..=GATE_LIMIT).contains(&self.gate)
-                && self.kind.iter().chain(&self.moments).all(|v| v.is_finite())
-                && self.moments[width + 1..].iter().all(|v| *v >= 0.0),
+                && self.kind.iter().chain(&self.table).chain(&self.moments).all(|v| v.is_finite())
+                && self.moments[width + 1 + self.table.len()..].iter().all(|v| *v >= 0.0),
             "invalid deep-row gate"
         );
         Ok(())
@@ -78,12 +92,21 @@ impl Gate {
         output.iter().zip(&self.kind).map(|(o, t)| o + t)
     }
 
+    /// `row` plus the embedding of `byte` when the gate holds a table.
+    pub fn row_with<'a>(&'a self, output: &'a [f32], byte: u8) -> impl Iterator<Item = f32> + 'a {
+        let width = self.kind.len();
+        let embedding = (!self.table.is_empty()).then(|| &self.table[usize::from(byte) * width..][..width]);
+        self.row(output)
+            .enumerate()
+            .map(move |(i, value)| value + embedding.map_or(0.0, |e| e[i]))
+    }
+
     /// One Adam step (Kingma & Ba 2014, arXiv:1412.6980) of gate and type; the gate is clamped
     /// to [0, GATE_LIMIT], so a step against it at 0 leaves the forward exactly off.
     pub fn step(&mut self, gradient: &[f64], rate: f64) {
         const BETAS: (f64, f64) = (0.9, 0.999);
         self.step += 1;
-        let (count, step) = (self.kind.len() + 1, self.step as i32);
+        let (count, step) = (1 + self.kind.len() + self.table.len(), self.step as i32);
         for (index, gradient) in gradient.iter().enumerate().take(count) {
             let m = BETAS.0 * f64::from(self.moments[index]) + (1.0 - BETAS.0) * gradient;
             let v = BETAS.1 * f64::from(self.moments[count + index])
@@ -96,8 +119,11 @@ impl Gate {
                 let gate = f64::from(self.gate) - rate * corrected;
                 let limit = f64::from(GATE_LIMIT);
                 self.gate = gate.clamp(0.0, limit) as f32;
-            } else {
+            } else if index <= self.kind.len() {
                 self.kind[index - 1] = (f64::from(self.kind[index - 1]) - rate * corrected) as f32;
+            } else {
+                let at = index - 1 - self.kind.len();
+                self.table[at] = (f64::from(self.table[at]) - rate * corrected) as f32;
             }
         }
     }
@@ -130,6 +156,12 @@ pub(super) struct Cache {
     /// Rows hold each position's final routed state (`deep_source: final`); omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     last: bool,
+    /// Rows add an embedding of their source's target byte (`final_next`); omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    next: bool,
+    /// The target byte of each cached position (`next` only), newest at the back.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    bytes: VecDeque<u8>,
     /// Oracle rows (diagnostic): the context length in bytes, 0 for real states; omitted when 0.
     #[serde(default, skip_serializing_if = "is_zero_bytes")]
     oracle: u8,
@@ -159,6 +191,8 @@ impl Cache {
             rows,
             far,
             last,
+            next: false,
+            bytes: VecDeque::new(),
             oracle: 0,
             newest: None,
             depths: (0..Self::depth_count(last, tiles))
@@ -195,8 +229,31 @@ impl Cache {
     /// Appends position `key`'s per-depth outputs; a stream `start` or a key that does not follow
     /// the newest empties the cache first.
     pub fn push<'a>(&mut self, key: u64, start: bool, outputs: impl Iterator<Item = &'a [f32]>) {
+        self.push_next(key, start, outputs, None);
+    }
+
+    /// The target byte of the cached position `back` before the newest (`next` caches).
+    pub fn byte(&self, back: usize) -> u8 {
+        self.bytes[self.bytes.len() - 1 - back]
+    }
+
+    /// `push` that also records the position's target `byte` in a `next` cache.
+    pub fn push_next<'a>(
+        &mut self,
+        key: u64,
+        start: bool,
+        outputs: impl Iterator<Item = &'a [f32]>,
+        byte: Option<u8>,
+    ) {
         if start || self.newest.and_then(|newest| newest.checked_add(1)) != Some(key) {
             self.depths.iter_mut().for_each(VecDeque::clear);
+            self.bytes.clear();
+        }
+        if self.next {
+            self.bytes.push_back(byte.unwrap_or(0));
+            if self.bytes.len() > reach(self.far, self.rows) {
+                self.bytes.pop_front();
+            }
         }
         // Final-state rows keep only the position's last output.
         let outputs: Vec<&[f32]> = if self.last {
@@ -260,6 +317,8 @@ impl Cache {
                 && self.far == options.deep_far
                 && self.last == options.deep_source.is_final()
                 && self.oracle == oracle_bytes(options)
+                && self.next == options.deep_source.is_next()
+                && self.bytes.len() == if self.next { length } else { 0 }
                 && self.depths.len() == Self::depth_count(self.last, tiles)
                 && length <= self.reach()
                 && (length == 0) == self.newest.is_none(),
@@ -304,6 +363,7 @@ pub(super) fn fresh(options: &Options, tiles: usize) -> Option<Cache> {
     (options.deep_rows > 0).then(|| {
         let mut cache = Cache::sourced(options.deep_rows as usize, flags, tiles);
         cache.oracle = oracle_bytes(options);
+        cache.next = options.deep_source.is_next();
         cache
     })
 }

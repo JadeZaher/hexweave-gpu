@@ -158,7 +158,7 @@ fn decode(
     let last_direction = read_directions(&mut reader, geometry.tile_coefficients(topology, id)?)?;
     let flags = if &magic == DEEP_MAGIC {
         let flags = reader.number()?;
-        ensure!(flags == 2 || flags == 3, "connected tile flags mismatch");
+        ensure!(matches!(flags, 2 | 3 | 6 | 7), "connected tile flags mismatch");
         flags
     } else {
         u64::from(&magic == TRACE_MAGIC)
@@ -167,7 +167,8 @@ fn decode(
         tile.traces = Some(Box::new(read_traces(&mut reader, geometry.width)?));
     }
     if flags & 2 == 2 {
-        tile.deep = Some(Box::new(read_deep(&mut reader, geometry.width)?));
+        let table = flags & 4 == 4;
+        tile.deep = Some(Box::new(read_deep(&mut reader, geometry.width, table)?));
     }
     ensure!(reader.remaining == 0, "trailing connected tile bytes");
     let mut trailing = [0];
@@ -199,16 +200,26 @@ fn decode(
 }
 
 /// A deep-row gate: width, gate, type vector, moments and step, refused on any mismatch.
-fn read_deep(reader: &mut Reader<impl Read>, width: usize) -> Result<super::connected_deep::Gate> {
+fn read_deep(
+    reader: &mut Reader<impl Read>,
+    width: usize,
+    table: bool,
+) -> Result<super::connected_deep::Gate> {
     ensure!(
         reader.number()? == width as u64,
         "deep-row gate width mismatch"
     );
-    let mut gate = super::connected_deep::Gate::new(width);
-    let values = reader.floats(1 + width + 2 * (width + 1))?;
+    let mut gate = if table {
+        super::connected_deep::Gate::with_table(width)
+    } else {
+        super::connected_deep::Gate::new(width)
+    };
+    let length = gate.table.len();
+    let values = reader.floats(1 + width + length + 2 * (width + 1 + length))?;
     gate.gate = values[0];
     gate.kind.copy_from_slice(&values[1..=width]);
-    gate.moments.copy_from_slice(&values[width + 1..]);
+    gate.table.copy_from_slice(&values[width + 1..width + 1 + length]);
+    gate.moments.copy_from_slice(&values[width + 1 + length..]);
     gate.step = reader.number()?;
     gate.validate(width)?;
     Ok(gate)
