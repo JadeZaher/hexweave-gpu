@@ -99,6 +99,40 @@ meaning. The owner does not quantize, migrate, or reinterpret its payloads.
 files' sizes and SHA-256s and the source path, size and SHA-256. The leading
 fragment before the first separator is dropped. Output goes under `work/`.
 
+## Honey far-context probes
+
+`honey_forecast.py` asks whether the stored story changes what a checkpoint
+predicts. At word starts of the run corpus's public `train.txt` (`mined`: offsets
+in `mined-anchors-n16.bin`; `ordinary`: other word starts) it runs greedy
+`hexweave complete` for `--horizon` bytes twice from a 4,095-byte prompt: `full`
+(the whole story so far) and `short` (only its last 16 bytes), each behind the
+same train filler (`honey_reach.contexts`). Reported per set: exact-match length,
+first-word accuracy, byte accuracy at horizons 1-32, `full`/`short` agreement,
+mismatch categories and the paired full-minus-short differences with z scores;
+`recoverable_divergences` counts positions where only `full` recovered a word the
+story had already used. Calls are cached under
+`work/probes/forecast-cache-<run>-<checkpoint>-<key>/` (key = config bytes, binary,
+horizon, seed), so an interrupted run resumes; `--jobs` is capped at 2 and
+`--max-hours` cuts the run. Result: `work/probes/forecast-s6-<checkpoint tail>.json`.
+
+`honey_proxy_score.py` measures far lookup on the synthetic `copyfar` and `bind`
+proxies (`honey_proxy_corpus.py`), where bits per byte hides it because only a few
+percent of bytes are far-determined. It generates fresh records in-process from
+seed 3 (train is 1, held-out 2; seeds 1 and 2 are refused and no `heldout.txt` is
+read), turns each into a `hexweave score` item with `context` = record up to the
+answer span, `good` = the answer and `bad` = a same-length distractor, and scores
+them behind one preamble of other seed-3 records (`--preamble-file`, so the
+window holds in-register text). It calls `honey_rubric.run_score` and reports
+accuracy overall, per family and per 32-byte distance bucket, plus mean bits of
+both sides. `copyfar` distractors are fresh uniform payloads of equal length: good
+and bad are exchangeable for a model that cannot read the record. `bind`
+distractors are another name's object of equal length (`bind-in-record`, same
+exchangeability, 50 percent for a model that knows the objects but not the
+binding) or, when the record has none, an unused vocabulary object
+(`bind-vocab`; a model that copies any in-context object beats 50 percent there,
+so read the families apart). The thread and memory limits are whatever the binary
+and caller impose; this script sets none.
+
 ## Windows resource helpers
 
 `owner_resources.py` samples host memory and the child's working set and builds
