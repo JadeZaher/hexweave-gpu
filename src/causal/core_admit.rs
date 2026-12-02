@@ -37,6 +37,10 @@ pub(super) fn run(path: &Path) -> Result<Value> {
         "anchors": config.anchors, "anchors_per_wave": batch, "waves": config.anchors / batch,
         "deep_reach": connected_deep::reach_of(&options), "resume": config.resume,
         "run_identity": preflight.identity, "not_checked": NOT_CHECKED,
+        "evaluation_samples": match options.deep_source.is_oracle() || options.deep_source.is_next() {
+            true => "none: oracle and next-byte deep rows refuse generation",
+            false => "generated",
+        },
     }))
 }
 

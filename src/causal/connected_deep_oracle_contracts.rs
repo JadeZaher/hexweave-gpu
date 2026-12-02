@@ -104,6 +104,50 @@ fn oracle_run_builds_the_same_rows_in_training_and_evaluation_and_round_trips() 
     let mut forged = payloads.clone();
     forged.insert("connected.json".into(), serde_json::to_vec(&record)?);
     assert!(State::restore(&forged, geometry, Topology::built(), SEED).is_err());
+    for source in ["oracle", "final_next"] {
+        run_through_the_public_entry(source)?;
+    }
+    Ok(())
+}
+
+/// `hexweave train` on a tiny corpus: initial evaluation, two waves each followed by a
+/// checkpoint and an evaluation, and the final evaluation. Evaluation's story samples are free
+/// generation, which has no target for an oracle or next-byte row, so they are skipped.
+fn run_through_the_public_entry(source: &str) -> Result<()> {
+    use super::super::core_config::Config;
+    use super::super::geometry::TILES;
+    use super::super::storage_paths::digest;
+    let scratch = super::super::connected_storage_contracts::fresh("deep-source-run")?;
+    let (train_text, window) = (b"the cat sat on the mat. a dog ran by; ".repeat(14)[..512].to_vec(), 64);
+    // A held-out story boundary (END = 3) a full window deep, so non-oracle samples could run.
+    let heldout = [b"a small story about a cat on a mat, and a dog that ran by it. ".repeat(2), vec![3]].concat();
+    let entry = |bytes: &[u8]| json!({"bytes": bytes.len(), "sha256": digest(bytes)});
+    let manifest = serde_json::to_vec(&json!({"schema":1,"kind":"byte-corpus",
+        "files":{"train.txt":entry(&train_text),"heldout.txt":entry(&heldout)}}))?;
+    let data = scratch.join("corpus");
+    std::fs::create_dir_all(&data)?;
+    std::fs::write(data.join("train.txt"), &train_text)?;
+    std::fs::write(data.join("heldout.txt"), &heldout)?;
+    std::fs::write(data.join("manifest.json"), &manifest)?;
+    let out = std::path::PathBuf::from(format!("work/core-runs/oracle-run-test-{source}"));
+    let _ = std::fs::remove_dir_all(&out);
+    let mut config: Config = serde_json::from_value(json!({"schema":1,"out":out,
+        "data":{"kind":"corpus","root":data,"manifest_sha256":digest(&manifest),"window":window},
+        "seed":7,"rate":0.003,"anchors":16,"wall_seconds":120,"checkpoint_every":8,
+        "eval_every":8,"eval_cases":1,"resume":false,"tiles":TILES,
+        "connected":{"precision":"fp32","lanes":2,"workers":2,"credit_mode":"anchor_exact",
+            "route_training":"sweep","wave_order":"tile","anchor_batch":8,"memory_lag":8,
+            "history":false,"prefix_conv":true,"rope":true,"log_spans":true,"deep_rows":4,
+            "deep_far":true,"deep_source":source,"deep_rows_credit":false}}))?;
+    config.geometry = Some(Geometry { context: window, ..Geometry::fixture() }.into());
+    let report = super::super::connected_train::run(&config);
+    let _ = std::fs::remove_dir_all(&out);
+    let report = report?;
+    assert_eq!((report["terminal"].as_str(), report["anchors"].as_u64()), (Some("completed"), Some(16)));
+    let eval = &report["eval"];
+    assert_eq!(eval["requested_samples"].as_u64(), Some(0), "{source}");
+    assert_eq!(eval["samples_refused_by_deep_source"].as_bool(), Some(true), "{source}");
+    assert!(eval["dev_bits_per_byte"].as_f64().is_some_and(f64::is_finite), "{source}: dev scoring ran");
     Ok(())
 }
 

@@ -272,7 +272,10 @@ the run identity, and the cache carries `oracle` (the length) so mismatches are 
   for 19 tiles); `fleet_bytes` counts it per worker (table, moments and the f64 gradient sum)
   and the store cap counts it too. Gates are refused when their table disagrees with the
   options (`Gate::of`). Admission, wave cap, evaluation, probe and generation refusal as `final` and
-  the oracle (`Batch::coded` needs each position's target).
+  the oracle (`Batch::coded` needs each position's target). Teacher-forced training, replay and dev
+  scoring pass the true target; evaluation's story *samples* are free generation, so a run with an
+  oracle or next-byte source records none (`requested_samples: 0`, `samples_refused_by_deep_source`)
+  rather than aborting the first evaluation. `tests: oracle_contracts` drives `connected_train::run`.
 - **`hexweave admit --config <run.json>`** runs `Config::validate` (anchor multiples, the wave
   activation bound, deep-row admission), corpus and manifest checks, the mined index and the
   fresh-run checkpoint rule `train` runs, prints one JSON line, and writes nothing.

@@ -173,7 +173,9 @@ fn measure(
         corpus.window,
         &budget(retention_fraction),
     )?;
-    let samples = if retention_only {
+    // Generation has no next byte to hand an oracle or next-byte deep row (`Batch::coded`).
+    let refused = state.options.deep_source.is_oracle() || state.options.deep_source.is_next();
+    let samples = if retention_only || refused {
         Vec::new()
     } else {
         samples(
@@ -186,7 +188,7 @@ fn measure(
             &budget(1.0),
         )?
     };
-    let requested_samples = if retention_only { 0 } else { cases };
+    let requested_samples = if retention_only || refused { 0 } else { cases };
     let mut result = json!({
         "schema": 2, "kind": if retention_only { "first_exposure_retention" } else { "full" },
         "dev_nll_per_byte": dev["nll_per_byte"], "dev_bits_per_byte": dev["bits_per_byte"],
@@ -202,6 +204,7 @@ fn measure(
         "budget_fractions": fractions,
         "memory_policy": if probe::tile_major(state) { replay::TILE_MEMORY_POLICY } else { "isolated-observe-then-frozen-local-lanes-v1" },
         "forward": store.precision, "weights_and_predictor_frozen": true,
+        "samples_refused_by_deep_source": refused && !retention_only,
     });
     if let Some(shared) = shared {
         result["shared"] = shared;
