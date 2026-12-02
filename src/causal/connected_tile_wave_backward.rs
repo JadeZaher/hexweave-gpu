@@ -68,7 +68,7 @@ pub(super) fn backward(
             .map(|_| deep::Credit::for_source(geometry.width, options.deep_source.is_next()));
         store.read(tile_id, |tile| {
             let zero = deep::Gate::new(geometry.width);
-            let gate = tile.deep.as_deref().unwrap_or(&zero);
+            let gate = deep::Gate::of(tile, &zero, options.deep_source.is_next())?;
             let batched = tile.batched(options.batch_visits);
             phase_clock::count_pass(phase_clock::BACKWARD, batched);
             if batched {

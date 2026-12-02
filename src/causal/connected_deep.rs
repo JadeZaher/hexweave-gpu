@@ -65,6 +65,17 @@ impl Gate {
         }
     }
 
+    /// The tile's gate (or `zero`), refused when its byte table disagrees with `deep_source`:
+    /// `final_next` needs the table and no other source has one.
+    pub fn of<'a>(tile: &'a super::tile::Tile, zero: &'a Gate, next: bool) -> Result<&'a Gate> {
+        let gate = tile.deep.as_deref().unwrap_or(zero);
+        ensure!(
+            tile.deep.is_none() || gate.table.is_empty() != next,
+            "deep-row byte table does not match deep_source (final_next needs it, others refuse it)"
+        );
+        Ok(gate)
+    }
+
     /// A gate that also holds the byte embedding table, all zero.
     pub fn with_table(width: usize) -> Self {
         Self {

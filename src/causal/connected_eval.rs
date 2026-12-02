@@ -53,6 +53,20 @@ pub(super) fn retention_due(anchors: u64, options: Options) -> bool {
         .any(|offset| offset + SPAN_BYTES as u64 == anchors)
 }
 
+/// The evaluation request checks `evaluate` runs first, usable before any state exists.
+pub(super) fn validate_request(spans: usize, cases: usize, options: Options) -> Result<()> {
+    options.validate()?;
+    ensure!(
+        (1..=128).contains(&spans),
+        "connected held-out spans must be in 1..=128"
+    );
+    ensure!(
+        (1..=PROMPTS.len()).contains(&cases),
+        "connected sample cases must be in 1..=4"
+    );
+    Ok(())
+}
+
 /// Evaluation budgets and probe offsets are reported independently of the learning identity.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate(
@@ -65,15 +79,7 @@ pub(super) fn evaluate(
     options: Options,
     retention_only: bool,
 ) -> Result<Value> {
-    options.validate()?;
-    ensure!(
-        (1..=128).contains(&spans),
-        "connected held-out spans must be in 1..=128"
-    );
-    ensure!(
-        (1..=PROMPTS.len()).contains(&cases),
-        "connected sample cases must be in 1..=4"
-    );
+    validate_request(spans, cases, options)?;
     let started = Instant::now();
     state.validate()?;
     store.flush()?;

@@ -21,11 +21,22 @@ mod log;
 /// Provenance of a fresh run's readout bias, named in the report and its first log row.
 const READOUT_PRIOR: &str = "corpus-log-unigram";
 
-pub(super) fn run(config: &Config) -> Result<Value> {
+/// What the trainer's read-only pre-flight established.
+pub(super) struct Preflight {
+    pub options: Options,
+    pub corpus: Corpus,
+    pub identity: String,
+}
+
+/// Everything `train` checks before it writes: config validation, corpus and manifest, the mined
+/// index, the evaluation request, the checkpoint rule (fresh: none present; resume: the newest
+/// verifies against the identity, restores, and matches the options and the corpus cursor) and
+/// the fresh anchor-zero state. Reads only; `hexweave admit` calls the same function.
+pub(super) fn preflight(config: &Config) -> Result<Preflight> {
     config.validate()?;
     let options = config.connected.context("connected options missing")?;
+    // The fresh state validates under the run's numerics profile.
     tuning::install(config.knobs());
-    super::gpu_live::reset_session(false);
     let Data::Corpus {
         root,
         manifest_sha256,
@@ -35,15 +46,58 @@ pub(super) fn run(config: &Config) -> Result<Value> {
     else {
         anyhow::bail!("connected training requires a corpus");
     };
-    let started = Instant::now();
-    super::connected_wait_clock::start();
     let mut corpus = Corpus::open(root, manifest_sha256, *window)?;
     if let Some(spec) = mined_anchors {
         let mined = Weights::load(spec, corpus.train_sha256(), corpus.length())?;
         corpus = corpus.with_mined(mined);
     }
-    std::fs::create_dir_all(&config.out)?;
+    super::connected_eval::validate_request(
+        config.eval_spans,
+        config.eval_cases,
+        config.connected_eval.unwrap_or_default(),
+    )?;
     let identity = config.identity()?;
+    let (geometry, topology) = (config.geometry(), config.topology()?);
+    let state = if config.resume {
+        let (anchors, precision, payloads) =
+            connected_checkpoint::inspect(&config.out, geometry, topology, &identity)?
+                .context("connected resume requires a complete verifying checkpoint")?;
+        let mut state = State::restore(&payloads, geometry, topology, config.seed)?;
+        state.options = state.options.with_paging(&options);
+        ensure!(
+            state.anchors == anchors,
+            "connected manifest/state anchor mismatch"
+        );
+        ensure!(
+            state.options == options && precision == options.precision,
+            "connected checkpoint options mismatch"
+        );
+        state
+    } else {
+        ensure!(
+            connected_checkpoint::latest(&config.out)?.is_none(),
+            "fresh connected run refuses checkpoints"
+        );
+        fresh_state(geometry, topology, config.seed, &corpus, &options)?
+    };
+    corpus.validate(&state.cursor)?;
+    Ok(Preflight {
+        options,
+        corpus,
+        identity,
+    })
+}
+
+pub(super) fn run(config: &Config) -> Result<Value> {
+    let Preflight {
+        options,
+        corpus,
+        identity,
+    } = preflight(config)?;
+    super::gpu_live::reset_session(false);
+    let started = Instant::now();
+    super::connected_wait_clock::start();
+    std::fs::create_dir_all(&config.out)?;
     let (mut state, mut store) = open(config, &corpus, options, &identity)?;
     store.set_paging(options.resident(), options.write_behind_tiles)?;
     store.sync = options.sync_tiles;

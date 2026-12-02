@@ -48,6 +48,7 @@ impl Tile {
     pub(in crate::causal) fn deep_weights(&self, cache: &Cache, shallow: usize) -> Vec<f32> {
         let probabilities = &cache.attention.probabilities;
         let heads = self.geometry.heads.max(1);
+        debug_assert!(probabilities.len() % heads == 0, "probabilities are heads x rows");
         let length = probabilities.len() / heads;
         (shallow..length)
             .map(|row| (0..heads).map(|h| probabilities[h * length + row]).sum::<f32>() / heads as f32)

@@ -10,11 +10,17 @@ use std::sync::Mutex;
 /// One key in `SAMPLE` (by absolute position) keeps per-(reader, key) vectors.
 pub(in crate::causal) const SAMPLE: u64 = 8;
 
-/// Most (reader, key) entries held per interval and per view; later ones are not sampled.
+/// Most (reader, key) entries held per interval and per view: the ones with the smallest hash,
+/// whatever order they arrive in, so the report does not depend on arrival order.
 const MAX_PAIRS: usize = 8192;
+
+fn rank(reader: u64, key: u64) -> u64 {
+    super::super::tuning::hash(0x4b45_5953, &[reader, key])
+}
 
 /// The adjoints one reading position sent to one key, summed and as unit vectors.
 struct Pair {
+    rank: u64,
     total: Vec<f32>,
     units: Vec<f32>,
     tiles: u32,
@@ -52,11 +58,23 @@ impl View {
         if key % SAMPLE != 0 || length == 0.0 {
             return;
         }
+        let pair_rank = rank(reader, key);
         if !self.pairs.contains_key(&(reader, key)) && self.pairs.len() >= MAX_PAIRS {
-            return;
+            // Full: admit only a smaller rank, evicting the largest (never a final member).
+            let Some((&worst, worst_rank)) = (self.pairs.iter())
+                .map(|(at, pair)| (at, pair.rank))
+                .max_by_key(|(_, rank)| *rank)
+            else {
+                return;
+            };
+            if pair_rank >= worst_rank {
+                return;
+            }
+            self.pairs.remove(&worst);
         }
         let width = adjoint.len();
         let pair = self.pairs.entry((reader, key)).or_insert_with(|| Pair {
+            rank: pair_rank,
             total: vec![0.0; width],
             units: vec![0.0; width],
             tiles: 0,

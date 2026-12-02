@@ -269,7 +269,9 @@ the run identity, and the cache carries `oracle` (the length) so mismatches are 
   at a zero table is already non-zero once the gate opens. The cache keeps one byte per position
   (`bytes`, `next`); byte index convention as the oracle: q's target `text[t_q]` with
   `t_q <= t_r - 34`. Cost: 256 x width x 3 floats per tile (about 390 KB at width 128, 7.4 MB
-  for 19 tiles). Admission, wave cap, evaluation, probe and generation refusal as `final` and
+  for 19 tiles); `fleet_bytes` counts it per worker (table, moments and the f64 gradient sum)
+  and the store cap counts it too. Gates are refused when their table disagrees with the
+  options (`Gate::of`). Admission, wave cap, evaluation, probe and generation refusal as `final` and
   the oracle (`Batch::coded` needs each position's target).
 - **`hexweave admit --config <run.json>`** runs `Config::validate` (anchor multiples, the wave
   activation bound, deep-row admission), corpus and manifest checks, the mined index and the

@@ -281,6 +281,25 @@ fn far_rows_score_at_their_own_span_distances_not_a_wrong_mapping() -> Result<()
 }
 
 #[test]
+fn deep_weights_read_the_head_major_probability_layout() -> Result<()> {
+    // Each head's probabilities (window rows then deep rows) sum to 1, and the deep rows' mean
+    // weights add up to `deep_mass`, which slices the same layout independently.
+    let _guard = far_knobs(false);
+    let width = Geometry::fixture().width;
+    let tile = Tile::new(Geometry::fixture(), Topology::built(), 2, 7)?;
+    let shallow = 5;
+    let memory: Vec<f32> = (1..=shallow as u64).flat_map(|seed| vector(seed, width)).collect();
+    let deep: Vec<f32> = (10..13).flat_map(|seed| vector(seed, width)).collect();
+    let (_, cache) = tile.forward_deep(&vector(9, width), &memory, (deep, 0.7), &vec![0.0; width])?;
+    let weights = tile.deep_weights(&cache, shallow);
+    assert_eq!(weights.len(), 3);
+    let total: f64 = weights.iter().map(|w| f64::from(*w)).sum();
+    assert!((total - tile.deep_mass(&cache, shallow)).abs() < 1e-6);
+    assert!(total > 0.0 && total < 1.0);
+    Ok(())
+}
+
+#[test]
 fn far_run_trains_round_trips_and_refuses_a_plain_checkpoint() -> Result<()> {
     let _guard = far_knobs(true);
     // Windows of 64 bytes, so far offsets 34..=63 exist once a story is 34 bytes in.

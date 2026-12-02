@@ -195,7 +195,7 @@ impl Replay<'_> {
             let (visits, action) = self.store.read(tile_id, |tile| {
                 ensure!(tile.version == versions[tile_id], "anchor tile changed");
                 let zero = Gate::new(geometry.width);
-                let gate = tile.deep.as_deref().unwrap_or(&zero);
+                let gate = Gate::of(tile, &zero, state.options.deep_source.is_next())?;
                 let jobs = prefixes.iter().zip(&inputs).zip(&histories).enumerate();
                 let batched = tile.batched(batch_visits);
                 clock::count_pass(clock::EVAL_FORWARD, batched);

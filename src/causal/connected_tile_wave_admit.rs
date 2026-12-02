@@ -161,7 +161,14 @@ pub(in crate::causal) fn fleet_bytes(
     let depths = super::super::connected_deep::Cache::depth_count(last, tiles);
     let cache = depths * super::super::connected_deep::reach_of(options) * width * 4;
     let wave = positions as u64 * position as u64 * 4;
-    wave + (replays * (overlay + cache + lane_state) + scratch_bytes(geometry, topology)) as u64
+    // `final_next`: each resident tile holds its 256 x width byte table and moments (3 floats per
+    // entry) and one wave's table gradient sum in f64 (`Credit`), per worker in flight.
+    let table = if options.deep_source.is_next() {
+        options.workers.max(1) * 256 * width * (3 * 4 + 8)
+    } else {
+        0
+    };
+    wave + (replays * (overlay + cache + lane_state) + scratch_bytes(geometry, topology) + table) as u64
 }
 
 /// Tile-sized f32 sets the estimate allows at once, an upper bound the dial tests check against the

@@ -124,7 +124,7 @@ pub(in crate::causal) fn forward(
         let (visits, action) = store.read(tile_id, |tile| {
             ensure!(tile.version == versions[tile_id], "anchor tile changed");
             let zero = Gate::new(width);
-            let gate = tile.deep.as_deref().unwrap_or(&zero);
+            let gate = Gate::of(tile, &zero, options.deep_source.is_next())?;
             let prepared = (inputs.iter().enumerate())
                 .map(|(index, input)| {
                     let (history, read) = match &records {

@@ -190,16 +190,15 @@ pub(super) fn save(
     Ok(target)
 }
 
-pub(super) fn load(
+/// A manifest's identity and shape checks and its verified common payloads; reads only.
+fn read_common(
+    value: &Manifest,
     path: &Path,
-    out: &Path,
     geometry: Geometry,
     topology: &'static Topology,
     identity: &str,
-    workers: usize,
-) -> Result<Loaded> {
-    let value = manifest(path)?;
-    validate_identity(&value, geometry, topology, identity)?;
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    validate_identity(value, geometry, topology, identity)?;
     ensure!(
         value.schema == 1 && value.tiles.len() == topology.tiles(),
         "connected checkpoint schema or tile count"
@@ -214,16 +213,46 @@ pub(super) fn load(
     );
     let mut payloads = BTreeMap::new();
     let mut size = 0;
-    for (name, hash) in value.common {
-        ensure!(io::name(&name), "unsafe connected common payload name");
-        let bytes = io::read(&path.join(&name), io::COMMON_CAP)?;
+    for (name, hash) in &value.common {
+        ensure!(io::name(name), "unsafe connected common payload name");
+        let bytes = io::read(&path.join(name), io::COMMON_CAP)?;
         size += bytes.len();
         ensure!(
-            size <= io::TOTAL_CAP && digest(&bytes) == hash,
+            size <= io::TOTAL_CAP && &digest(&bytes) == hash,
             "connected common payload hash or size mismatch"
         );
-        payloads.insert(name, bytes);
+        payloads.insert(name.clone(), bytes);
     }
+    Ok(payloads)
+}
+
+/// The newest checkpoint's anchors, precision and common payloads, verified but not loaded: no
+/// store is built and nothing is renamed or written (tile files are not read).
+pub(super) fn inspect(
+    out: &Path,
+    geometry: Geometry,
+    topology: &'static Topology,
+    identity: &str,
+) -> Result<Option<(u64, super::connected_precision::Precision, BTreeMap<String, Vec<u8>>)>> {
+    let Some(path) = latest(out)? else {
+        return Ok(None);
+    };
+    let value = manifest(&path)?;
+    let payloads = read_common(&value, &path, geometry, topology, identity)?;
+    let precision = super::connected_precision::Precision::from_protocol(&value.protocol)?;
+    Ok(Some((value.anchors, precision, payloads)))
+}
+
+pub(super) fn load(
+    path: &Path,
+    out: &Path,
+    geometry: Geometry,
+    topology: &'static Topology,
+    identity: &str,
+    workers: usize,
+) -> Result<Loaded> {
+    let value = manifest(path)?;
+    let payloads = read_common(&value, path, geometry, topology, identity)?;
     let slots = value
         .tiles
         .into_iter()

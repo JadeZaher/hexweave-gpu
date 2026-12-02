@@ -1,49 +1,42 @@
 //! `hexweave admit`: the validation `train` runs before its first wave, with no side effects.
 
-use super::connected_checkpoint;
 use super::connected_deep;
 use super::connected_tile_wave::{estimate_bytes, MAX_WAVE_ACTIVATION_BYTES};
+use super::connected_train::preflight;
 use super::core_config::{Config, Data};
-use super::core_corpus::Corpus;
-use super::core_mined::Weights;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// Config parse and validation, corpus and manifest checks, the mined index and the checkpoint
-/// rule of `train`; reads only, creating no directory and no file. Errors are the trainer's.
+/// Checks `train` makes that need a write, a process or the scheduler, so admit cannot run them.
+const NOT_CHECKED: [&str; 4] = [
+    "pinned_binary",
+    "store_creation",
+    "checkpoint_tile_files",
+    "initial_evaluation_run",
+];
+
+/// The trainer's own read-only pre-flight (`connected_train::preflight`), then a one-line
+/// summary; creates no directory and no file. Errors are the trainer's.
 pub(super) fn run(path: &Path) -> Result<Value> {
     let config: Config = serde_json::from_slice(&std::fs::read(path)?)?;
-    config.validate()?;
-    let Some(options) = config.connected else {
-        return Ok(json!({"admitted": true, "connected": false, "anchors": config.anchors}));
-    };
-    let Data::Corpus {
-        root,
-        manifest_sha256,
-        window,
-        mined_anchors,
-    } = &config.data
-    else {
+    if config.connected.is_none() {
+        config.validate()?;
+        return Ok(json!({"admitted": true, "connected": false, "anchors": config.anchors,
+            "not_checked": NOT_CHECKED}));
+    }
+    let preflight = preflight(&config)?;
+    let options = preflight.options;
+    let Data::Corpus { window, .. } = &config.data else {
         bail!("connected training requires a corpus");
     };
-    let corpus = Corpus::open(root, manifest_sha256, *window)?;
-    if let Some(spec) = mined_anchors {
-        Weights::load(spec, corpus.train_sha256(), corpus.length())?;
-    }
-    let latest = connected_checkpoint::latest(&config.out)?;
-    if config.resume {
-        latest.context("connected resume requires a complete verifying checkpoint")?;
-    } else {
-        ensure!(latest.is_none(), "fresh connected run refuses checkpoints");
-    }
     let estimate = estimate_bytes(&options, config.geometry(), config.topology()?, *window);
     let batch = u64::from(options.anchor_batch);
     Ok(json!({
         "admitted": true, "estimate_bytes": estimate, "bound_bytes": MAX_WAVE_ACTIVATION_BYTES,
         "anchors": config.anchors, "anchors_per_wave": batch, "waves": config.anchors / batch,
         "deep_reach": connected_deep::reach_of(&options), "resume": config.resume,
-        "run_identity": config.identity()?,
+        "run_identity": preflight.identity, "not_checked": NOT_CHECKED,
     }))
 }
 
@@ -102,13 +95,26 @@ mod tests {
         }
         std::fs::write(&over, serde_json::to_vec(&candidate)?)?;
         let (odd, odd_out) = write(&root.join("odd"), 12, json!({}))?;
-        for (path, out, needle) in [(odd, odd_out, "multiples of anchor_batch"), (over, over_out, "activation estimate")] {
+        // A resume with no checkpoint to resume from.
+        let (resume, resume_out) = write(&root.join("resume"), 16, json!({}))?;
+        let mut config: Config = serde_json::from_slice(&std::fs::read(&resume)?)?;
+        config.resume = true;
+        std::fs::write(&resume, serde_json::to_vec(&config)?)?;
+        let cases = [
+            (odd, odd_out, "multiples of anchor_batch"),
+            (over, over_out, "activation estimate"),
+            (resume, resume_out, "requires a complete verifying checkpoint"),
+        ];
+        for (path, out, needle) in cases {
+            // The shared pre-flight is the only thing compared against; no run is started.
+            let config: Config = serde_json::from_slice(&std::fs::read(&path)?)?;
+            let shared = preflight(&config).err().expect("refused").to_string();
             let admit = run(&path).unwrap_err().to_string();
-            let train = super::super::core_train::run(&path).unwrap_err().to_string();
-            assert_eq!(admit, train);
+            assert_eq!(admit, shared);
             assert!(admit.contains(needle), "{admit}");
             assert!(!out.exists());
         }
+        assert!(summary["not_checked"].as_array().unwrap().iter().any(|v| v == "pinned_binary"));
         Ok(())
     }
 }

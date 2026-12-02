@@ -96,7 +96,7 @@ fn forward_step(
     };
     let histories = histories(inputs, lane, tile_id, facts)?;
     let zero = Gate::new(geometry.width);
-    let gate = tile.deep.as_deref().unwrap_or(&zero);
+    let gate = Gate::of(tile, &zero, lane.state.options.deep_source.is_next())?;
     let jobs = prefixes.iter().zip(inputs.iter()).zip(&histories).enumerate();
     let visits = if tile.batched(batch_visits) {
         let visits = jobs.map(|(index, ((prefix, input), history))| Visit {
