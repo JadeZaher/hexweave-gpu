@@ -1,6 +1,6 @@
 //! Bit-identity of the speed rewrites (CONNECTED.md §Speed notes) against the loops they replace.
 
-use super::connected_adam::propose;
+use super::connected_adam::{propose, Betas};
 use super::norm::{all_finite, odd_nonnegative};
 use super::tuning::Latent;
 use crate::ternary::TernaryMatrix;
@@ -79,7 +79,7 @@ fn adam_propose_equals_the_flat_scalar_loop_bitwise() {
             expected.push(update);
         }
         let mut got = latent;
-        let (delta, got_opposed) = propose(&mut got, &gradient, rate).unwrap();
+        let (delta, got_opposed) = propose(&mut got, &gradient, rate, Betas::DEFAULT).unwrap();
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(
             (bits(&delta), got_opposed),

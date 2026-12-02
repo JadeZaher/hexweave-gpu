@@ -57,6 +57,9 @@ fn connected_identity_and_admission_cover_execution_policy() -> Result<()> {
         ("memory_lag", json!(1)),
         ("visit_norm", json!(true)),
         ("context_rows", json!(false)),
+        // Explicit defaults equal absent keys, so earlier checkpoints keep resuming.
+        ("adam_beta1", json!(0.9)),
+        ("adam_beta2", json!(0.999)),
     ] {
         let mut same = base.clone();
         same["connected"][key] = value;
@@ -110,6 +113,9 @@ fn connected_identity_and_admission_cover_execution_policy() -> Result<()> {
         ),
         ("memory_lag", json!(64)),
         ("visit_norm", json!(false)),
+        // Other Adam moments change the numerics, so resume under them is refused by identity.
+        ("adam_beta1", json!(0.5)),
+        ("adam_beta2", json!(0.99)),
     ] {
         let mut changed = base.clone();
         changed["connected"][key] = value;
@@ -140,6 +146,8 @@ fn connected_identity_and_admission_cover_execution_policy() -> Result<()> {
         ("weight_decay", json!(1.5)),
         ("master_rms_cap", json!(0.5)),
         ("master_rms_cap", json!(9.0)),
+        ("adam_beta1", json!(1.0)),
+        ("adam_beta2", json!(0.5)),
         ("write_behind_tiles", json!(65)),
         ("resident_tiles", json!(3)),
         ("resident_tiles", json!(TILES + 1)),

@@ -3,6 +3,7 @@
 #[path = "connected_predictor_kernels.rs"]
 mod kernels;
 
+use super::connected_adam::Betas;
 use super::connected_calibration::Calibration;
 use super::connected_signal::{cosine, length, Kind, Record};
 use super::geometry::{Geometry, Topology};
@@ -148,6 +149,17 @@ impl Predictor {
     /// Scores the calibrated prediction, then fits the network to the clipped normalized target;
     /// `target` is the label feature of the byte whose readout produced `record.correction`.
     pub fn fit(&mut self, record: &Record, target: &[f32], rate: f64) -> Result<FitMetrics> {
+        self.fit_with(record, target, rate, Betas::DEFAULT)
+    }
+
+    /// `fit` with the run's Adam moment decay rates.
+    pub fn fit_with(
+        &mut self,
+        record: &Record,
+        target: &[f32],
+        rate: f64,
+        betas: Betas,
+    ) -> Result<FitMetrics> {
         ensure!(
             record.kind == Kind::Observed,
             "predictor targets require observed task credit"
@@ -184,16 +196,14 @@ impl Predictor {
             .map(|(p, t)| f64::from(*p) * t)
             .sum::<f64>();
         self.calibration[tile].observe(energy, alignment, length(&output).powi(2))?;
-        self.apply(&features, &upstream(&raw, &output, &t_hat), rate)?;
+        self.apply(&features, &upstream(&raw, &output, &t_hat), rate, betas)?;
         Ok(metrics)
     }
 
-    fn apply(&mut self, features: &[f32], upstream: &[f64], rate: f64) -> Result<()> {
+    fn apply(&mut self, features: &[f32], upstream: &[f64], rate: f64, betas: Betas) -> Result<()> {
         let f = feature_count(self.geometry);
         let scale = (f as f64).sqrt().recip();
-        let exponent = self.steps().min(1_048_576) as i32;
-        let b1 = 1.0 - 0.9f64.powi(exponent);
-        let b2 = 1.0 - 0.999f64.powi(exponent);
+        let (b1, b2) = betas.corrections(self.steps());
         norm::vector(features, f)?;
         ensure!(
             upstream.len() * f == self.weights.len(),
@@ -203,6 +213,7 @@ impl Predictor {
             (&mut self.weights, &mut self.moments),
             (upstream, features),
             (scale, rate, b1, b2),
+            betas,
         );
         self.validate(self.geometry)
     }

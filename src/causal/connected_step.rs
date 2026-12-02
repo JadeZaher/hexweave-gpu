@@ -305,7 +305,7 @@ pub(super) fn observe(
         };
         let metrics = state
             .predictor
-            .fit(&record, target, options.predictor_rate)?;
+            .fit_with(&record, target, options.predictor_rate, options.adam_betas())?;
         state.gains[frame.tile].observe(&metrics, state.epoch, revisions[frame.tile], &options)?;
         restart::observe_visit(state, frame.tile, &frame.input, &frame.history)?;
         state.memory.publish(record)?;

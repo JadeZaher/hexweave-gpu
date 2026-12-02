@@ -74,18 +74,21 @@ impl Gate {
 
     /// One Adam step (Kingma & Ba 2014, arXiv:1412.6980) of gate and type; the gate is clamped
     /// to [0, GATE_LIMIT], so a step against it at 0 leaves the forward exactly off.
-    pub fn step(&mut self, gradient: &[f64], rate: f64) {
-        const BETAS: (f64, f64) = (0.9, 0.999);
+    pub fn step(&mut self, gradient: &[f64], rate: f64, betas: super::connected_adam::Betas) {
+        let (decay1, decay2) = (betas.first, betas.second);
+        let (gain1, gain2) = (
+            super::connected_adam::Betas::complement(decay1),
+            super::connected_adam::Betas::complement(decay2),
+        );
         self.step += 1;
         let (count, step) = (self.kind.len() + 1, self.step as i32);
         for (index, gradient) in gradient.iter().enumerate().take(count) {
-            let m = BETAS.0 * f64::from(self.moments[index]) + (1.0 - BETAS.0) * gradient;
-            let v = BETAS.1 * f64::from(self.moments[count + index])
-                + (1.0 - BETAS.1) * gradient * gradient;
+            let m = decay1 * f64::from(self.moments[index]) + gain1 * gradient;
+            let v = decay2 * f64::from(self.moments[count + index]) + gain2 * gradient * gradient;
             self.moments[index] = m as f32;
             self.moments[count + index] = v as f32;
             let corrected =
-                (m / (1.0 - BETAS.0.powi(step))) / ((v / (1.0 - BETAS.1.powi(step))).sqrt() + 1e-8);
+                (m / (1.0 - decay1.powi(step))) / ((v / (1.0 - decay2.powi(step))).sqrt() + 1e-8);
             if index == 0 {
                 let gate = f64::from(self.gate) - rate * corrected;
                 let limit = f64::from(GATE_LIMIT);

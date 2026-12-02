@@ -121,7 +121,7 @@ pub(super) fn apply_vector(
         "invalid vector latent update bound"
     );
     adam::validate(latent, gradient.len())?;
-    let (mut delta, opposed_momentum) = adam::propose(latent, gradient, rate)?;
+    let (mut delta, opposed_momentum) = adam::propose(latent, gradient, rate, options.adam_betas())?;
     let base_norm = length(&delta);
     connected_simd::scale(&mut delta, bound_scale(1.0, base_norm, bound))?;
     let applied_norm = length(&delta);
@@ -166,7 +166,7 @@ pub(super) fn apply_bias(
         latent.weights == *bias,
         "stale connected readout bias master"
     );
-    let (mut delta, opposed_momentum) = adam::propose(latent, gradient, rate)?;
+    let (mut delta, opposed_momentum) = adam::propose(latent, gradient, rate, options.adam_betas())?;
     let base_norm = length(&delta);
     connected_simd::scale(&mut delta, bound_scale(1.0, base_norm, bound))?;
     let applied_norm = length(&delta);

@@ -1050,3 +1050,30 @@ halt action from `Tile::route` (the REINFORCE update still scores the unmasked
 distribution). With latent Adam (rate 0.003), greedy routes and shuffled data,
 three seeds learned key-conditioned retrieval after ~600-1,000 passes: a later
 visit attends to byte 48 (up to one-hot) after the first visit reads the slots.
+
+## Adam moments and forecast telemetry
+`connected.adam_beta1` (default 0.9, 0..=0.9999) and `adam_beta2` (default 0.999, 0.9..=0.99999) reach
+every Adam site: tile, embedding, readout bias, context gate and prefix conv (`connected_adam::propose`),
+the predictor (`Predictor::fit_with`, kernels) and the deep-row gate (`Gate::step`). Defaults are
+omitted from the serialised options, so run identity and old checkpoints are unchanged and the
+arithmetic is bit-identical (`Betas::complement` rounds `1 - beta` to 12 decimals so 0.9 and 0.999
+give exactly the former literals 0.1 and 0.001). The AVX2 loop is the scalar loop compiled with the
+feature, so non-default betas stay bit-identical there too. Options are part of run identity and of
+the checkpoint's `state.options == options` check, so resuming under other betas is refused.
+
+Per interval log line (null when unobserved), averaged over tile steps (Local mode only):
+`forecast_cosine` = cos(m before the update, wave gradient g); `gradient_lag1_cosine` = cos(g, previous
+wave's g of the same tile), estimated on a 256-bucket count sketch kept per tile in memory (noise
+about 1/16 per observation, not checkpointed, so the first step after resume has none);
+`step_signal_fraction` = |m'|^2/|g|^2 with m' = b1 m + (1-b1) g, i.e. mean(m'^2)/mean(g^2): 1 for
+identical gradients once m has converged, (1-b1)/(1+b1) for pure noise. `opposed_momentum` is unchanged.
+Cost per tile step: one 3-sum pass over m and g plus one hashed pass for the sketch (about two extra
+O(parameters) passes, no allocation beyond 1 KiB), then one mutex lock; resident memory 1 KiB per tile.
+
+`adam_accumulate` (step every K waves on the mean gradient) is not built: a tile's gradient sum must
+survive between waves while the tile is paged out, so it needs a per-tile accumulator the size of
+the tile's parameters in the store (a fourth vector beside weights and moments: +33% latent bytes
+and page I/O, and the resident-tile and admission estimates in `connected_tile_wave_admit.rs` grow
+by it) with its own codec and checkpoint section. Smallest design: one extra latent slot per tile
+(`weights` = running sum, a count), flushed and zeroed on every K-th wave, admitted as 4 resident
+tiles x one extra parameter vector.

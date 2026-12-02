@@ -294,7 +294,7 @@ fn step_tile(
             train_traces(tile_ref, writes, rate)?;
         }
         if let Some(gradient) = &deep_gradient {
-            deep::train(tile_ref, gradient, rate);
+            deep::train(tile_ref, gradient, rate, options.adam_betas());
         }
         tile_lap(phase_clock::APPLY, started);
         Ok(update)

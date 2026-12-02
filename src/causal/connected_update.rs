@@ -1,6 +1,7 @@
 //! Masked explicit Adam and positive whole-tile update scaling; see AGENTS.md.
 
 use super::connected_adam as adam;
+use super::connected_adam_telemetry::{self as telemetry, Forecast, Sketch};
 use super::connected_config::Options;
 use super::connected_signal::length;
 use super::connected_update_scale as scale;
@@ -71,7 +72,7 @@ pub(super) fn apply(
         gain,
         ..UpdateMetrics::default()
     };
-    let proposals = proposals(tile, latents, gradients, rate, mode, &mut metrics)?;
+    let proposals = proposals(tile, latents, gradients, rate, options, mode, &mut metrics)?;
     // The proposed deltas and (below) the rebuilt weight view are the step's tile-sized allocations.
     let deltas: usize = proposals.iter().map(|p| p.delta.len()).sum();
     let _deltas = super::live_bytes::hold(deltas * std::mem::size_of::<f32>());
@@ -119,10 +120,13 @@ fn proposals(
     latents: &mut Latents,
     gradients: &TileGradients,
     rate: f64,
+    options: &Options,
     mode: Mode,
     metrics: &mut UpdateMetrics,
 ) -> Result<Vec<Proposal>> {
     let mut proposals = Vec::new();
+    let betas = options.adam_betas();
+    let (mut forecast, mut sketch) = (Forecast::default(), Sketch::new());
     for matrix in 0..MATRIX_COUNT {
         let Some((slot, start, count)) = region(tile, matrix, mode) else {
             continue;
@@ -143,11 +147,12 @@ fn proposals(
                 latents.len() - 1
             }
         };
-        let (delta, opposed) = adam::propose(
-            &mut latents[index].1,
-            &gradients.values[matrix][start..start + count],
-            rate,
-        )?;
+        let region_gradient = &gradients.values[matrix][start..start + count];
+        if mode == Mode::Local {
+            forecast.add(&latents[index].1.moments, region_gradient);
+            sketch.add(matrix, region_gradient);
+        }
+        let (delta, opposed) = adam::propose(&mut latents[index].1, region_gradient, rate, betas)?;
         metrics.opposed_momentum += opposed;
         metrics.base_norm += length(&delta).powi(2);
         proposals.push(Proposal {
@@ -156,6 +161,9 @@ fn proposals(
             start,
             delta,
         });
+    }
+    if mode == Mode::Local {
+        telemetry::record_tile(tile.id, &forecast, sketch, betas.first);
     }
     Ok(proposals)
 }
@@ -213,7 +221,7 @@ pub(super) fn apply_embedding(
         *optimizer = Some(adam::fresh(&shared.embedding, 0, shared.embedding.len())?);
     }
     let latent = optimizer.as_mut().context("missing embedding optimizer")?;
-    let (mut delta, opposed_momentum) = adam::propose(latent, gradient, rate)?;
+    let (mut delta, opposed_momentum) = adam::propose(latent, gradient, rate, options.adam_betas())?;
     let base_norm = length(&delta);
     connected_simd::scale(&mut delta, bound_scale(1.0, base_norm, max_norm))?;
     let applied_norm = length(&delta);

@@ -15,6 +15,7 @@ mod checkpoint_state;
 mod child_io;
 mod config;
 mod connected_adam;
+mod connected_adam_telemetry;
 mod connected_anchor;
 mod connected_balance;
 mod connected_calibration;

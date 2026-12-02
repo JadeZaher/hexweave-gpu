@@ -67,6 +67,12 @@ pub(super) struct Options {
     pub max_update_norm: f64,
     pub weight_decay: f64,
     pub master_rms_cap: f64,
+    /// Adam first-moment decay (default 0.9); omitted from identity when default.
+    #[serde(skip_serializing_if = "super::connected_adam::is_default_beta1")]
+    pub adam_beta1: f64,
+    /// Adam second-moment decay (default 0.999); omitted from identity when default.
+    #[serde(skip_serializing_if = "super::connected_adam::is_default_beta2")]
+    pub adam_beta2: f64,
     pub local_rate: f64,
     pub local_decay: Decay,
     #[serde(default, skip_serializing_if = "CreditMode::is_default")]
@@ -181,6 +187,8 @@ impl Default for Options {
             max_update_norm: 1.0,
             weight_decay: 0.01,
             master_rms_cap: 1.5,
+            adam_beta1: super::connected_adam::Betas::DEFAULT.first,
+            adam_beta2: super::connected_adam::Betas::DEFAULT.second,
             local_rate: 3e-4,
             local_decay: Decay::Constant,
             credit_mode: CreditMode::Lanes,
@@ -228,6 +236,14 @@ impl Default for Options {
 }
 
 impl Options {
+    /// The run's Adam moment decay rates.
+    pub(super) fn adam_betas(&self) -> super::connected_adam::Betas {
+        super::connected_adam::Betas {
+            first: self.adam_beta1,
+            second: self.adam_beta2,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             (1..=8).contains(&self.lanes)
@@ -268,6 +284,7 @@ impl Options {
             self.local_rate.is_finite() && self.local_rate > 0.0 && self.local_rate <= 0.1,
             "connected local rate must be in (0, 0.1]"
         );
+        super::connected_adam::validate_betas(self)?;
         self.local_decay.validate()?;
         super::connected_route::validate(self)?;
         super::connected_wave::validate(self)?;
