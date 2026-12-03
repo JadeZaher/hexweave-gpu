@@ -108,6 +108,7 @@ impl Log {
         add_scale(&mut line, state, &self.previous, interval_anchors);
         add_waves(&mut line, state, &self.previous);
         add_shape(&mut line, state);
+        super::super::connected_adam_telemetry::add_log(&mut line);
         if let Some(prior) = self.readout_prior.take() {
             line["readout_prior"] = json!(prior);
         }

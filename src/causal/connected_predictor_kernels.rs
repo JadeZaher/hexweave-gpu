@@ -2,6 +2,8 @@
 //! arithmetic unchanged (bitwise equal to the reference loops); see CONNECTED.md §Predictor
 //! kernels.
 
+use super::Betas;
+
 /// Rows per pass of `row_sums`: independent add chains that hide the f64 add latency.
 const ROWS: usize = 8;
 
@@ -39,6 +41,7 @@ pub(super) fn adam(
     (weights, moments): (&mut [f32], &mut [f32]),
     (upstream, features): (&[f64], &[f32]),
     (scale, rate, b1, b2): (f64, f64, f64, f64),
+    betas: Betas,
 ) {
     #[cfg(target_arch = "x86_64")]
     if std::is_x86_feature_detected!("avx2") {
@@ -48,6 +51,7 @@ pub(super) fn adam(
                 (weights, moments),
                 (upstream, features),
                 (scale, rate, b1, b2),
+                betas,
             )
         };
         return;
@@ -56,6 +60,7 @@ pub(super) fn adam(
         (weights, moments),
         (upstream, features),
         (scale, rate, b1, b2),
+        betas,
     );
 }
 
@@ -67,11 +72,13 @@ unsafe fn adam_avx2(
     (weights, moments): (&mut [f32], &mut [f32]),
     (upstream, features): (&[f64], &[f32]),
     (scale, rate, b1, b2): (f64, f64, f64, f64),
+    betas: Betas,
 ) {
     adam_rows(
         (weights, moments),
         (upstream, features),
         (scale, rate, b1, b2),
+        betas,
     );
 }
 
@@ -80,16 +87,19 @@ fn adam_rows(
     (weights, moments): (&mut [f32], &mut [f32]),
     (upstream, features): (&[f64], &[f32]),
     (scale, rate, b1, b2): (f64, f64, f64, f64),
+    betas: Betas,
 ) {
     let f = features.len();
+    let (decay1, decay2) = (betas.first, betas.second);
+    let (gain1, gain2) = (Betas::complement(decay1), Betas::complement(decay2));
     let rows = weights
         .chunks_exact_mut(f)
         .zip(moments.chunks_exact_mut(2 * f));
     for ((row, pairs), &up) in rows.zip(upstream) {
         for ((weight, pair), &x) in row.iter_mut().zip(pairs.chunks_exact_mut(2)).zip(features) {
             let g = up * f64::from(x) * scale;
-            let m = 0.9 * f64::from(pair[0]) + 0.1 * g;
-            let v = 0.999 * f64::from(pair[1]) + 0.001 * g * g;
+            let m = decay1 * f64::from(pair[0]) + gain1 * g;
+            let v = decay2 * f64::from(pair[1]) + gain2 * g * g;
             pair[0] = m as f32;
             pair[1] = v as f32;
             *weight = (f64::from(*weight) - rate * (m / b1) / ((v / b2).sqrt() + 1e-8)) as f32;
@@ -159,7 +169,12 @@ mod contracts {
                     as f32;
             }
             let (mut w1, mut m1) = (weights.clone(), moments.clone());
-            adam((&mut w1, &mut m1), (&upstream, &features), knobs);
+            adam(
+                (&mut w1, &mut m1),
+                (&upstream, &features),
+                knobs,
+                Betas::DEFAULT,
+            );
             let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
             assert_eq!(
                 (bits(&w1), bits(&m1)),

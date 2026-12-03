@@ -64,12 +64,17 @@ impl<'a> Writes<'a> {
 
 /// After the tile's step and inside its lease: one gate step at `rate`, then every write in
 /// cursor order (traces start at zero on a tile's first trace step).
-pub(in crate::causal) fn train(tile: &mut Tile, writes: &Writes<'_>, rate: f64) -> Result<()> {
+pub(in crate::causal) fn train(
+    tile: &mut Tile,
+    writes: &Writes<'_>,
+    rate: f64,
+    betas: crate::causal::connected_adam::Betas,
+) -> Result<()> {
     let (id, width) = (tile.id, tile.geometry.width);
     let traces = tile
         .traces
         .get_or_insert_with(|| Box::new(Traces::new(width)));
-    traces.step_gates(&writes.gradient, rate);
+    traces.step_gates(&writes.gradient, rate, betas);
     for (input, output, correction) in &writes.rows {
         let correction = writes.credit.then_some(*correction);
         traces.write(input, output, correction, writes.wave)?;

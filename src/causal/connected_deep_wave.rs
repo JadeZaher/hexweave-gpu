@@ -228,13 +228,18 @@ impl Credit {
 
 /// The tile's gate and type step at the tile step's `rate`, inside its lease after the step; a
 /// tile's gate is created at 0 on its first deep step.
-pub(in crate::causal) fn train(tile: &mut super::super::tile::Tile, gradient: &[f64], rate: f64) {
+pub(in crate::causal) fn train(
+    tile: &mut super::super::tile::Tile,
+    gradient: &[f64],
+    rate: f64,
+    betas: super::super::connected_adam::Betas,
+) {
     let width = tile.geometry.width;
     let table = gradient.len() > width + 1;
     let gate = tile.deep.get_or_insert_with(|| {
         Box::new(if table { Gate::with_table(width) } else { Gate::new(width) })
     });
-    gate.step(gradient, rate);
+    gate.step(gradient, rate, betas);
     super::observe_tile(tile.id, gate.gate);
 }
 
