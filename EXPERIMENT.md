@@ -89,3 +89,41 @@ exact-match vs off-match answer spans separately (bind: `has ` matches across re
 on in training, off at evaluation; far gain on positions with no pointer. S2 may be biased.
 Unverified: `head_backward` hook (`attention_reverse.rs:80+`); GPU path (`gpu_attention` is
 skipped when deep rows are present, `attention.rs:68-71`).
+
+## Critic amendments (2026-12-03) — OVERRIDE the sections above where they conflict
+Coverage (hand-derived): far table for `deep_rows: 32` is
+34 36 38 40 42 44 46 48 51 54 57 60 63 66 70 74 78 82 87 92 97 103 109 115 122 129 137 145 154
+163 173 183; ~13-15% of proxy answers have their source on a row; oracle codes are a hash of n
+context bytes plus the next byte (`connected_deep_oracle.rs:46-50`), all-or-nothing, and cannot
+match on bind at n = 6 or 16 nor on far-copy at n = 16. The earlier oracle null is withdrawn.
+1. Pointer n per task: 4 on far-copy; >= 10 on bind (must cover `" " + name + " has "`). Config
+   value, no auto.
+2. Shift: `final`/`previous` use p = s + 1; `oracle`/`final_next` use p = s. Require t - p >= 33.
+3. The matcher scans a rolling BYTE HISTORY sized to the cache reach, not the window (the
+   curriculum cuts the window to 128 bytes, `connected_landmark.rs:106`). Same matcher in
+   evaluation and generation.
+4. RoPE: `distance()` / `deep_distance()` (`attention.rs:41-52`, `:91-97`) read a table by row;
+   thread per-row distances through `forward_rows` AND `attention_reverse` together; assert every
+   distance < 4096.
+5. Gate: log `dL/dg` split into pointed row vs the rest (the aux term trains K/Q only; V never
+   sees deep rows while the gate is closed).
+6. Log the ratio |aux grad| / |main grad| for the K and Q matrices (lambda is not comparable to
+   the main loss after Adam).
+7. S2 in v1 is MEASURE-ONLY (owner asked for every signal to be tried; critic showed applying it
+   now is unsound): train M on the real far adjoints `Credit::add` already computes (it returns
+   early at g = 0, `connected_deep_wave.rs:192-194`, so there is data only once the gate is
+   open), update M after the whole wave's backward, and log out-of-sample explained variance
+   (`1 - |a - M o|^2 / |a|^2`, scored with the frozen M before its step) and cosine. No injection
+   into the producer (`synthetic_scale` is refused unless 0 in v1). State only when
+   `synthetic_rank > 0`. Applying it is a follow-up gated on explained variance > 0.
+8. Scoring: with pointers on, report far-copy "in record" only; split every score by
+   covered/uncovered and pointer-correct/pointer-wrong (scorer change, `scripts/`).
+9. Cut from v1: `replace` mode, `pointer_feature`, `pointer_aux_window`, oracle-16 arms.
+   Keep `far_gain_samples`. Add `pointer_decoy: true` (pointer drawn from the same distance
+   distribution but a non-matching position; deterministic keyed hash) for the control arm.
+10. Admission: `pointer_reach: 512` ~4.5 MiB per cache; count every cache against the 256 MiB
+    bound; `pointer_reach`, n, shift, decoy in the options identity.
+Arms (n = 4 far-copy, 10 bind): C1 oracle-6 + pointer add, no aux (pure coverage); C2 = C1 with
+decoy pointer; C3 `final` + add, no aux; C4 = C3 + aux 0.1 (+ `synthetic_rank: 8` measure-only);
+C5 `final`, fixed rows, aux only, evaluated with pointers off. C1/C3 test whether the reader can
+read a supplied row; only C5 tests learned lookup.
