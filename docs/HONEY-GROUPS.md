@@ -2109,8 +2109,24 @@ Held-out bits per byte for the last two rows: far-copy 4.672 and 4.669, binding 
 (context-blind 4.593 and 0.423).
 - **No arm shows far lookup, including the oracle-key arm.** The largest deviation is 199/374
   (1.2 standard errors). Even the copy-anything case is at chance.
-- **Reading:** with keys supplied from the text itself the reader still learns no lookup in
-  196,608 anchors, so key quality is not the only limit; the reader's training signal is.
+- **Reading (WITHDRAWN 2026-12-03, see correction below):** ~~with keys supplied from the text
+  itself the reader still learns no lookup in 196,608 anchors, so key quality is not the only
+  limit; the reader's training signal is.~~
+- **Correction, 2026-12-03 (design review of `exp/farsignal`).** The far-row arms could not have
+  shown lookup, for reasons unrelated to the reader. (1) Coverage: with `deep_rows: 32` the far
+  rows sit at 32 fixed single positions, offsets 34 36 .. 48 51 .. 66 70 .. 173 183
+  (`connected_deep_far.rs:20-31`, widths `max(1, dist/16)` from `connected_landmark.rs:90-101`),
+  so reach is 183 bytes and density falls from 1/2 to about 1/10. Far-copy answers sit about
+  60-219 back and binding answers 40-250 back: roughly 13-15% of answers have their source on a
+  row at all (hand-derived, not simulated). Perfect use would move in-record accuracy from 50%
+  to about 56%, some 2 standard errors at these item counts. (2) Key design: the oracle code is
+  a hash of the n bytes before the source plus its next byte, matched all or nothing
+  (`connected_deep_oracle.rs:46-50`). On binding neither n = 6 (the key `a has ` fits about 15
+  names) nor n = 16 (takes in the previous object or filler) can match; on far-copy n = 16
+  takes in filler and never matches. (3) Far rows are never in the reader's wave (offsets start
+  at 33, wave index at most 31), so their correction is always dropped. The data neither show
+  nor rule out a limit in the reader. The 16-byte binding arm scored 88/184 and 59/113 and is
+  uninformative for the same reasons.
   Caveat for binding: 6 context bytes cover only the last letter of the name (16-byte arm
   queued). Rows were detached (`deep_rows_credit: false`) in all of these arms.
 - First launch of the oracle and next-byte arms failed before the first wave: evaluation
