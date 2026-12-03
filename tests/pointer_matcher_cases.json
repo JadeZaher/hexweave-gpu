@@ -1,0 +1,12 @@
+[
+ {"name": "far match, previous/final shift", "stream": ["WXYZhello", 40, "WXYZ"], "n": 4, "reach": 512, "shift": 1, "reason": "covered", "distance": 48},
+ {"name": "only a near match", "stream": ["WXYZhello", 10, "WXYZ"], "n": 4, "reach": 512, "shift": 1, "reason": "near", "distance": null},
+ {"name": "match beyond reach", "stream": ["WXYZhello", 40, "WXYZ"], "n": 4, "reach": 40, "shift": 1, "reason": "beyond_reach", "distance": 48},
+ {"name": "no earlier occurrence", "stream": [60, "WXYZ"], "n": 4, "reach": 512, "shift": 1, "reason": "none", "distance": null},
+ {"name": "stream shorter than n", "stream": ["WX"], "n": 4, "reach": 512, "shift": 1, "reason": "none", "distance": null},
+ {"name": "oracle shift reaches one byte farther", "stream": ["WXYZhello", 24, "WXYZ"], "n": 4, "reach": 512, "shift": 0, "reason": "covered", "distance": 33},
+ {"name": "previous shift: distance 32 is near", "stream": ["WXYZhello", 24, "WXYZ"], "n": 4, "reach": 512, "shift": 1, "reason": "near", "distance": null},
+ {"name": "a near match hides a farther one until the walk passes it", "stream": ["WXYZ", 100, "WXYZ", 5, "WXYZ"], "n": 4, "reach": 512, "shift": 1, "reason": "covered", "distance": 112},
+ {"name": "near, then the farther one is beyond reach", "stream": ["WXYZ", 100, "WXYZ", 5, "WXYZ"], "n": 4, "reach": 100, "shift": 1, "reason": "beyond_reach", "distance": 112},
+ {"name": "dense chain: 34 candidates walked, distance 33 wins", "stream": ["q", {"repeat": "a", "times": 100}], "n": 1, "reach": 512, "shift": 1, "reason": "covered", "distance": 33}
+]

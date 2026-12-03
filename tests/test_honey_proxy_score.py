@@ -1,5 +1,7 @@
 """Proxy far-lookup probe items: answer, distractors, distance, preamble and seeds (the binary is never run here)."""
 
+import json
+import pathlib
 import re
 import unittest
 
@@ -56,7 +58,55 @@ class ProxyScoreItemsTest(unittest.TestCase):
                     self.assertRaises(ValueError, score.build_items, kind, 5, seed)
 
 
+CASES = pathlib.Path(__file__).with_name("pointer_matcher_cases.json")
+
+
+def case_stream(parts) -> bytes:
+    """A shared-table stream: a string as is, an int as that many filler bytes, a repeat object expanded."""
+    def piece(part) -> bytes:
+        if isinstance(part, int):
+            return b"-" * part
+        return (part["repeat"] * part["times"] if isinstance(part, dict) else part).encode()
+    return b"".join(piece(part) for part in parts)
+
+
 class PointerSplitTest(unittest.TestCase):
+    def test_scorer_matcher_agrees_with_the_shared_trainer_table(self):
+        """Every row is also asserted against the Rust matcher in connected_farsignal_match_contracts.rs."""
+        for case in json.loads(CASES.read_text(encoding="utf-8")):
+            with self.subTest(case["name"]):
+                reason, distance, _ = score.match_pointer(case_stream(case["stream"]), case["n"], case["reach"], case["shift"])
+                self.assertEqual(reason, case["reason"])
+                if reason == "covered":
+                    self.assertEqual(distance, case["distance"])
+
+    def test_a_match_only_in_the_preamble_counts_as_the_binary_sees_it(self):
+        preamble, context, window = b"WXYZhello" + b"-" * 40, "-" * 5 + "WXYZ", 4096
+        self.assertEqual(score.pointer_class(context, "hello", (4, 512, 1)), "uncovered")
+        stream = score.binary_stream(preamble, context, window)
+        self.assertEqual(score.pointer_class(stream, "hello", (4, 512, 1)), "pointer-correct")
+        self.assertEqual(score.pointer_class(stream, "world", (4, 512, 1)), "pointer-wrong")
+        self.assertEqual(score.pointer_class(score.binary_stream(preamble, context, 20), "hello", (4, 512, 1)),
+                         "uncovered")    # the window cut drops the source
+
+    def test_settings_come_from_the_run_config(self):
+        import tempfile
+        honey_rubric = score.honey_rubric
+        with tempfile.TemporaryDirectory() as root:
+            runs = pathlib.Path(root) / "work/core-runs"
+            runs.mkdir(parents=True)
+            configs = {"on": {"connected": {"deep_source": "oracle", "farsignal": {"pointer_n": 10, "pointer_reach": 256}},
+                              "data": {"window": 128}},
+                       "off": {"connected": {"deep_far": True}, "data": {"window": 128}}}
+            for name, config in configs.items():
+                (runs / f"{name}.json").write_text(json.dumps(config), encoding="utf-8")
+            original, honey_rubric.DATA = honey_rubric.DATA, pathlib.Path(root)
+            try:
+                self.assertEqual(score.pointer_settings("on"), (10, 256, 0, 128))
+                self.assertIsNone(score.pointer_settings("off"))
+            finally:
+                honey_rubric.DATA = original
+
     def test_pointer_classes_mirror_the_trainer_matcher(self):
         far, near = "WXYZhello" + "-" * 40 + "WXYZ", "WXYZhello" + "-" * 10 + "WXYZ"
         cases = [("far, answer follows the match", far, "hello", (4, 512, 1), "pointer-correct"),

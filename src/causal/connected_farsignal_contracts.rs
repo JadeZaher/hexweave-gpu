@@ -161,7 +161,7 @@ fn the_aux_loss_moves_deep_only_mass_onto_the_pointed_row() -> Result<()> {
 }
 
 #[test]
-#[ignore = "fails as designed (cosine 0.015, EV -9.3 after 48 waves at rate 0.01); see EXPERIMENT.md"]
+#[ignore = "fails as designed after RMS normalisation (cosine 0.188 < 0.3, EV 0.056, rescaled EV 0.056, 4608 samples, 48 waves at rate 0.01); see EXPERIMENT.md"]
 fn the_far_adjoint_predictor_learns_from_open_gate_cached_rows() -> Result<()> {
     let _guard = far_knobs(true);
     let settings = json!({"synthetic_rank": 8, "synthetic_rate": 0.01, "far_gain_samples": 2});

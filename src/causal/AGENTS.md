@@ -258,16 +258,28 @@ critic amendments: `EXPERIMENT.md` at the repository root.
   hash from the batch's real pointer distances (same distribution), else uniform in range.
 - S2 (`synthetic_rank` > 0) is MEASURE-ONLY: per producer depth (one for final states)
   `M(o) = U V^T o`, U zero and V seeded so `M o` starts at 0. Cached rows' real adjoints from
-  `Credit::add` (none at g = 0) are scored with the wave-start M before any step (out of sample:
-  explained variance `1 - sum|a - Mo|^2 / sum|a|^2`, cosine), accumulated in f64 in
-  deterministic order, and one Adam step follows the whole wave's backward. State lives in the
+  `Credit::add` (none at g = 0) are divided by a running per-element RMS of the raw adjoints
+  (`adjoint_rms`, serde default 0; far-row adjoints are ~1e-4 while Adam steps are ~rate, so raw
+  units made explained variance a scale artefact), scored with the wave-start M and RMS before any
+  step (out of sample, normalised units: explained variance `1 - sum|a - Mo|^2 / sum|a|^2`, cosine,
+  and explained variance with the best scalar rescale `(sum a.y)^2 / (sum|y|^2 sum|a|^2)`),
+  accumulated in f64 in deterministic order, and one Adam step follows the whole wave's backward
+  (the RMS blends the wave's 10% afterwards; samples before the first RMS only feed it). State lives in the
   deep cache only when on; `synthetic_scale` must be 0 (injection deferred until EV > 0).
 - `far_gain_samples`: evenly spaced positions rerun the path with no deep rows, reusing each
   tile's history read (an approximation: the memory read is not recomputed for the closed
   state); gain = closed loss minus real loss in bits, split covered/uncovered.
 - Telemetry (`deep.farsignal` in the interval report; thread-local so parallel runs never mix):
   coverage by reason, mean deep-only q on the pointed row, unscaled aux loss, |aux|/|main| for
-  K and Q per tile step, dL/dg summed for the pointed row vs the rest, S2 EV/cosine, far gain.
+  K and Q per tile step (both sides divided by the tile's visit count, the divisor the apply step
+  uses), dL/dg summed for the pointed row vs the rest, S2 EV/cosine, far gain, and how often the
+  byte after a pointer's matched n-gram equals the target (`pointer_next_equals_target`, and
+  `decoy_next_equals_target` for the control arm). The matcher asserts the cache history and depth
+  deques have equal length before it indexes them (`connected_deep_wave.rs` `coded`).
+- Scorer parity: `tests/pointer_matcher_cases.json` is asserted by both
+  `connected_farsignal_match_contracts.rs` and `tests/test_honey_proxy_score.py`. The 256-candidate
+  chain bound cannot bite while `FAR_FROM` is 33 (at most 34 candidates are near before a far one
+  covers or beyond-reach stops the walk); the scorer still mirrors it.
 
 ## Oracle deep rows and key diagnostics
 

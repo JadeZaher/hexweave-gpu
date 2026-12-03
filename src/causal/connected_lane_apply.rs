@@ -54,13 +54,13 @@ impl Accumulator {
         self.add(tile, gradient)
     }
 
-    /// `tile`'s running sum, if any (exp/farsignal aux/main ratio).
-    pub fn peek(&self, tile: usize) -> Option<&TileGradients> {
-        self.sums.get(tile)?.as_ref().map(|(sum, _)| sum)
+    /// `tile`'s running sum and its visit count, if any (exp/farsignal aux/main ratio).
+    pub fn peek(&self, tile: usize) -> Option<(&TileGradients, u32)> {
+        self.sums.get(tile)?.as_ref().map(|(sum, count)| (sum, *count))
     }
 
     /// Adds extra loss terms (exp/farsignal aux) to `tile`'s existing sum without counting a
-    /// visit, so the mean divides them by the wave's positions.
+    /// visit: `take_mean_with_count` then divides them by the same visit count as the main terms.
     pub fn add_terms(&mut self, tile: usize, terms: &TileGradients) -> Result<()> {
         let (sum, _) = self.sums.get_mut(tile).and_then(Option::as_mut).context("aux terms need a tile sum")?;
         // The aux loss only reaches the key and query projections.

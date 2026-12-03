@@ -3,7 +3,7 @@
 Usage (from the repository root):
   python -B scripts/honey_proxy_score.py <run-name-or-config.json> --kind copyfar|bind --checkpoint aNNNNNNNNNNNN
       --score-binary <exe> [--items 200] [--out work/probes/<name>.json]
-      [--pointer-n N [--pointer-reach 512] [--pointer-shift 1]]   (exp/farsignal match-pointer split)
+      (a run whose config has `connected.farsignal.pointer_n` also gets the match-pointer split, from its config)
 Design notes: scripts/AGENTS.md section honey_proxy_score.
 """
 import argparse, collections, json, pathlib, random, re, shutil, sys, tempfile
@@ -18,6 +18,7 @@ BUCKET = 32
 PREAMBLE_BYTES = 20_000          # enough in-register text to fill any window up to the 16383-byte ceiling
 DISTRACTOR_SALT = 0x5EED
 FAR_FROM = 33                    # nearest pointer distance (connected_deep_far.rs FAR_FROM)
+MAX_CHAIN = 256                  # candidates one lookup walks (connected_farsignal_match.rs MAX_CHAIN)
 POINTER_CLASSES = ("pointer-correct", "pointer-wrong", "uncovered")
 
 
@@ -88,26 +89,56 @@ def build_items(kind, count, seed=PROBE_SEED):
     return items, preamble, skipped
 
 
-def pointer_class(context, good, pointer):
-    """`pointer-correct`, `pointer-wrong` or `uncovered` for the answer's first byte under the trainer's matcher
-    (connected_farsignal_match.rs): the nearest earlier occurrence (ending at s) of the n context bytes before the
-    answer whose pointed position p = s + shift lies FAR_FROM..=reach before the reader; correct when the bytes after s
-    spell the answer. Context-only: the preamble, stream cuts and the 256-candidate chain bound are not modelled."""
-    n, reach, shift = pointer
-    data, answer = context.encode("ascii"), good.encode("ascii")
-    reader = len(data) - 1
+def pointer_settings(run):
+    """(n, reach, shift, window) of the run's config, or None when it has no match pointers: `connected.farsignal`
+    (`pointer_n`, `pointer_reach`) plus `connected.deep_source` (final/previous rows hold the byte after the match:
+    shift 1; oracle/final_next: 0), as farsignal::shift in the trainer."""
+    config = json.loads((honey_rubric.DATA / "work/core-runs" / f"{run}.json").read_text(encoding="utf-8"))
+    connected = config.get("connected") or {}
+    farsignal = connected.get("farsignal") or {}
+    if not farsignal.get("pointer_n"):
+        return None
+    shift = 0 if connected.get("deep_source") in ("oracle", "final_next") else 1
+    return farsignal["pointer_n"], farsignal.get("pointer_reach", 512), shift, config["data"]["window"]
+
+
+def match_pointer(stream, n, reach, shift):
+    """(reason, distance, source end s) of the trainer's matcher (connected_farsignal_match.rs `lookup`) for the
+    reader at the last byte of `stream`: walk the earlier occurrences of the n bytes ending there, newest first, at
+    most MAX_CHAIN; each pointed position p = s + shift has distance t - p; beyond `reach` stops with
+    `beyond_reach`, under FAR_FROM is skipped (`near`), else `covered`. `none` when nothing was seen."""
+    reader = len(stream) - 1
     if n <= 0 or reader + 1 < n:
-        return "uncovered"
-    gram, end = data[reader + 1 - n:], reader
-    while (start := data.rfind(gram, 0, end)) >= 0:
-        last = start + n - 1
+        return "none", None, None
+    gram, end, near = stream[reader + 1 - n:], reader, False
+    for _ in range(MAX_CHAIN):
+        last = stream.rfind(gram, 0, end)
+        if last < 0:
+            break
+        last += n - 1
         distance = reader - (last + shift)
         if distance > reach:
-            return "uncovered"
+            return "beyond_reach", distance, last
         if distance >= FAR_FROM:
-            return "pointer-correct" if data[last + 1:last + 1 + len(answer)] == answer else "pointer-wrong"
-        end = last
-    return "uncovered"
+            return "covered", distance, last
+        near, end = True, last
+    return ("near" if near else "none"), None, None
+
+
+def pointer_class(stream, good, pointer):
+    """`pointer-correct`, `pointer-wrong` or `uncovered` for the answer's first byte: `stream` is everything the
+    binary's window ends with (preamble + context, cut to the config window), `pointer` = (n, reach, shift)."""
+    n, reach, shift = pointer[:3]
+    reason, _, last = match_pointer(stream.encode("ascii"), n, reach, shift)
+    if reason != "covered":
+        return "uncovered"
+    return "pointer-correct" if stream.encode("ascii")[last + 1:last + 1 + len(good)] == good.encode("ascii") else "pointer-wrong"
+
+
+def binary_stream(preamble, context, window):
+    """The text the score binary's window ends with: the newest `window` bytes of preamble + context
+    (connected_completion_score.rs `opening`)."""
+    return (preamble.decode("ascii") + context)[-window:]
 
 
 def pointer_rows(rows, items):
@@ -149,12 +180,15 @@ def summarize(report, items, kind, skipped):
             "by_distance": {f"{low}-{low + BUCKET - 1}": {"n": n, "accuracy": hit / n} for low, (n, hit) in sorted(buckets.items())}}
 
 
-def run_probe(run, kind, checkpoint, binary, count, out, pointer=None):
-    """Writes the preamble, scores the items through `honey_rubric.run_score`, and returns the summary dict; with
-    `pointer` = (n, reach, shift) every score is also split by pointer class."""
+def run_probe(run, kind, checkpoint, binary, count, out):
+    """Writes the preamble, scores the items through `honey_rubric.run_score`, and returns the summary dict; when the
+    run's config has match pointers every score is also split by pointer class."""
     items, preamble, skipped = build_items(kind, count)
-    for item in items if pointer else ():
-        item["pointer"] = pointer_class(item["context"], item["good"], pointer)
+    settings = pointer_settings(run)
+    pointer = settings[:3] if settings else None
+    for item in items if settings else ():
+        stream = binary_stream(preamble, item["context"], settings[3])
+        item["pointer"] = pointer_class(stream, item["good"], pointer)
     work = pathlib.Path(tempfile.mkdtemp(prefix=f"proxy-{kind}-", dir=_probes()))
     try:
         path = work / "preamble.txt"
@@ -188,14 +222,9 @@ def main():
     parser.add_argument("--score-binary", required=True)
     parser.add_argument("--items", type=int, default=200)
     parser.add_argument("--out")
-    parser.add_argument("--pointer-n", type=int, default=0, help="split scores by match-pointer class (n-gram length)")
-    parser.add_argument("--pointer-reach", type=int, default=512)
-    parser.add_argument("--pointer-shift", type=int, choices=(0, 1), default=1, help="1: final/previous rows; 0: oracle")
     arguments = parser.parse_args()
     run = pathlib.Path(arguments.run).stem
-    pointer = (arguments.pointer_n, arguments.pointer_reach, arguments.pointer_shift) if arguments.pointer_n > 0 else None
-    result = run_probe(run, arguments.kind, arguments.checkpoint, arguments.score_binary, arguments.items, arguments.out,
-                       pointer)
+    result = run_probe(run, arguments.kind, arguments.checkpoint, arguments.score_binary, arguments.items, arguments.out)
     print(json.dumps(result, indent=1))
     return 0
 

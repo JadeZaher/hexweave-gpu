@@ -21,10 +21,16 @@ struct Interval {
     ratio_steps: u64,
     /// dL/dg summed over heads and visits: the pointed row's term, every other row's.
     gate_split: [f64; 2],
+    /// Pointers whose next byte equals the target, and pointers checked: [real, decoy].
+    next_hits: [u64; 2],
+    next_total: [u64; 2],
     /// S2: out-of-sample explained variance and cosine numerators/denominators, samples.
     s2_error: f64,
     s2_energy: f64,
     s2_cosine: f64,
+    /// Sums of y.a and |y|^2 (normalised units) for the best-scalar-rescale explained variance.
+    s2_dot: f64,
+    s2_ynorm: f64,
     s2_samples: u64,
     /// Far gain: loss with every gate at 0 minus the real loss, by covered/uncovered.
     gain: [f64; 2],
@@ -56,6 +62,14 @@ pub(in crate::causal) fn observe_reasons(reasons: impl Iterator<Item = Reason>) 
     });
 }
 
+/// Adds one batch's pointers whose next byte equals the target (`hits` of `total`), real or decoy.
+pub(in crate::causal) fn observe_next_bytes(decoy: bool, hits: u64, total: u64) {
+    with(|interval| {
+        interval.next_hits[usize::from(decoy)] += hits;
+        interval.next_total[usize::from(decoy)] += total;
+    });
+}
+
 /// Adds one visit's mean-over-heads deep-only mass on the pointed row and its aux loss.
 pub(in crate::causal) fn observe_aux(mass: f64, loss: f64) {
     with(|interval| {
@@ -83,12 +97,14 @@ pub(in crate::causal) fn observe_gate_split(pointed: f64, rest: f64) {
     });
 }
 
-/// Adds S2 sums: |a - M o|^2, |a|^2, cosine(a, M o) summed, and the sample count.
-pub(in crate::causal) fn observe_synthetic(error: f64, energy: f64, cosine: f64, samples: u64) {
+/// Adds S2 sums in normalised units: [|a - M o|^2, |a|^2, cosine(a, M o), a.(M o), |M o|^2] and the sample count.
+pub(in crate::causal) fn observe_synthetic([error, energy, cosine, dot, ynorm]: [f64; 5], samples: u64) {
     with(|interval| {
         interval.s2_error += error;
         interval.s2_energy += energy;
         interval.s2_cosine += cosine;
+        interval.s2_dot += dot;
+        interval.s2_ynorm += ynorm;
         interval.s2_samples += samples;
     });
 }
@@ -112,6 +128,10 @@ pub(in crate::causal) fn report() -> Value {
         "coverage": mean(i.reasons[0] as f64, positions),
         "reasons": {"covered": i.reasons[0], "none": i.reasons[1], "near": i.reasons[2],
             "beyond_reach": i.reasons[3], "decoy_failed": i.reasons[4]},
+        "pointer_next_equals_target": i.next_hits[0],
+        "pointer_next_checked": i.next_total[0],
+        "decoy_next_equals_target": i.next_hits[1],
+        "decoy_next_checked": i.next_total[1],
         "pointed_deep_mass": mean(i.pointed_mass, i.pointed_visits),
         "aux_loss": mean(i.aux_loss, i.aux_visits),
         "aux_over_main_key": mean(i.ratio[0], i.ratio_steps),
@@ -119,6 +139,8 @@ pub(in crate::causal) fn report() -> Value {
         "gate_gradient_pointed": i.gate_split[0],
         "gate_gradient_rest": i.gate_split[1],
         "synthetic_explained_variance": (i.s2_energy > 0.0).then(|| 1.0 - i.s2_error / i.s2_energy),
+        "synthetic_explained_variance_rescaled":
+            (i.s2_energy > 0.0 && i.s2_ynorm > 0.0).then(|| i.s2_dot * i.s2_dot / (i.s2_ynorm * i.s2_energy)),
         "synthetic_cosine": mean(i.s2_cosine, i.s2_samples),
         "synthetic_samples": i.s2_samples,
         "far_gain_covered": mean(i.gain[0], i.gain_count[0]),

@@ -14,6 +14,10 @@ pub(in crate::causal) struct Predictor {
     /// First moments then second moments, each the length of `weights`.
     moments: Vec<f32>,
     step: u64,
+    /// Running per-element RMS of the real adjoints (the regression target's unit; 0 until the
+    /// first wave with samples has stepped).
+    #[serde(default)]
+    adjoint_rms: f64,
 }
 
 /// The run's predictors (checkpointed in the deep-row cache only when `synthetic_rank > 0`).
@@ -29,6 +33,9 @@ pub(in crate::causal) struct Synthetic {
 pub(in crate::causal) struct Fit {
     sums: Vec<Vec<f64>>,
     counts: Vec<u64>,
+    /// Per depth the wave's raw adjoint energy and element count (the next running RMS).
+    energy: Vec<f64>,
+    elements: Vec<u64>,
 }
 
 impl Synthetic {
@@ -50,7 +57,7 @@ impl Synthetic {
                     let weights = (0..2 * size as u64)
                         .map(|e| if e < size as u64 { 0.0 } else { entry(e) })
                         .collect();
-                    Predictor { weights, moments: vec![0.0; 4 * size], step: 0 }
+                    Predictor { weights, moments: vec![0.0; 4 * size], step: 0, adjoint_rms: 0.0 }
                 })
                 .collect(),
         })
@@ -75,23 +82,35 @@ impl Synthetic {
         Fit {
             sums: vec![vec![0.0; size]; self.predictors.len()],
             counts: vec![0; self.predictors.len()],
+            energy: vec![0.0; self.predictors.len()],
+            elements: vec![0; self.predictors.len()],
         }
     }
 
     /// Scores one `(o, a)` pair with the frozen predictor (out of sample: it has not stepped on
-    /// this wave), logs the error, and adds its MSE gradient to `fit`.
+    /// this wave) against the adjoint in units of the running adjoint RMS (far-row adjoints are
+    /// ~1e-4 while Adam steps are ~rate, so raw units make explained variance a scale artefact),
+    /// logs the error, and adds its MSE gradient to `fit`. Before the first RMS exists the pair
+    /// only feeds the RMS.
     pub fn observe(&self, fit: &mut Fit, depth: usize, (output, adjoint): (&[f32], &[f32])) {
         let (w, r) = (self.width, self.rank);
+        fit.energy[depth] += adjoint.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>();
+        fit.elements[depth] += w as u64;
+        let scale = self.predictors[depth].adjoint_rms;
+        if scale <= 0.0 {
+            return;
+        }
+        let target: Vec<f64> = adjoint.iter().map(|a| f64::from(*a) / scale).collect();
         let (y, z) = self.predict(depth, output);
-        let error: Vec<f64> = y.iter().zip(adjoint).map(|(y, a)| y - f64::from(*a)).collect();
-        let energy: f64 = adjoint.iter().map(|a| f64::from(*a).powi(2)).sum();
+        let error: Vec<f64> = y.iter().zip(&target).map(|(y, a)| y - a).collect();
+        let energy: f64 = target.iter().map(|a| a * a).sum();
         let (norm_y, dot) = (
             y.iter().map(|v| v * v).sum::<f64>().sqrt(),
-            y.iter().zip(adjoint).map(|(y, a)| y * f64::from(*a)).sum::<f64>(),
+            y.iter().zip(&target).map(|(y, a)| y * a).sum::<f64>(),
         );
         let cosine = if norm_y > 0.0 && energy > 0.0 { dot / (norm_y * energy.sqrt()) } else { 0.0 };
         let squared = error.iter().map(|e| e * e).sum();
-        super::telemetry::observe_synthetic(squared, energy, cosine, 1);
+        super::telemetry::observe_synthetic([squared, energy, cosine, dot, norm_y * norm_y], 1);
         let u = &self.predictors[depth].weights[..w * r];
         // dL/dU = e z^T; dL/dV = o (U^T e)^T for L = |U V^T o - a|^2 / 2.
         let back: Vec<f64> = (0..r)
@@ -111,7 +130,19 @@ impl Synthetic {
     /// mean gradient, after the whole wave's backward.
     pub fn step(&mut self, fit: Fit, rate: f64) {
         let (decay1, decay2) = (0.9f64, 0.999f64);
-        for ((predictor, sums), count) in self.predictors.iter_mut().zip(fit.sums).zip(fit.counts) {
+        let wave = fit.energy.iter().zip(&fit.elements);
+        let units = self.predictors.iter_mut().zip(fit.sums).zip(fit.counts).zip(wave);
+        for (((predictor, sums), count), (energy, elements)) in units {
+            if *elements > 0 {
+                // Running RMS of the raw adjoint: the first wave sets it, later waves blend 10%.
+                let wave_square = energy / *elements as f64;
+                let square = if predictor.adjoint_rms > 0.0 {
+                    0.9 * predictor.adjoint_rms.powi(2) + 0.1 * wave_square
+                } else {
+                    wave_square
+                };
+                predictor.adjoint_rms = square.sqrt();
+            }
             if count == 0 {
                 continue;
             }
@@ -161,6 +192,8 @@ pub(in crate::causal) fn validate(
                     && p.moments.len() == 2 * size
                     && p.weights.iter().chain(&p.moments).all(|v| v.is_finite())
                     && p.moments[size..].iter().all(|v| *v >= 0.0)
+                    && p.adjoint_rms.is_finite()
+                    && p.adjoint_rms >= 0.0
             }),
         "farsignal synthetic predictor does not match the options"
     );

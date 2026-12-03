@@ -145,6 +145,16 @@ from the cache after each tile's backward; telemetry is thread-local.
 Deferred: `replace` mode, `pointer_feature`, `pointer_aux_window`, S2 injection and its collapse
 guard, the completion attention probe's far bins (still bin a pointer row at its table offset),
 GPU attention (skipped whenever deep rows exist, unchanged). Unmeasured: everything; no run yet.
-Test 4 (S2 cosine > 0.3) FAILS on the fixture: 4608 samples, cosine 0.015, explained variance
+Test 4 (S2 cosine > 0.3) FAILED on the fixture before normalisation: 4608 samples, cosine 0.015, explained variance
 -9.3 after 48 open-gate waves at `synthetic_rate: 0.01`; kept as an ignored test with that reason.
 The S2 fit (rate, normalization of tiny adjoints) is unresolved, not tuned to pass.
+
+## Review fixes (2026-12-03)
+H1 scorer pointer class now runs over preamble + context cut to the config window, with n, reach and
+shift read from the run's config (flags removed), the 256-candidate bound, and a table shared with
+the Rust matcher. H2 S2 regresses on adjoints divided by a running RMS; after normalisation the
+fixture gives cosine 0.188, explained variance 0.056 (pre-step predictor, normalised units) and 0.056
+with the best scalar rescale (4608 samples, 48 waves at rate 0.01), so the fit is still below the
+cosine 0.3 threshold: the test stays ignored, threshold and fixture unchanged. M1 aux and main
+gradients share the apply step's visit divisor; the logged ratio is of the two means. M2 history
+length is asserted against the cache. M3 `decoy_next_equals_target` is logged beside the real arm's.

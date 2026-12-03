@@ -48,12 +48,22 @@ impl Batch {
         if let Some(pointing) = cache.pointer {
             let own: Vec<u8> = windows.iter().map(|w| w.last().copied().unwrap_or(0)).collect();
             let history = cache.follows(self.keys[0]).then_some(&cache.history);
+            // `Source::Cached(back)` indexes the cache's depth deques by the history's position.
+            ensure!(
+                history.map_or(true, |h| h.len() == cache.len()),
+                "pointer history ({}) and the deep cache ({}) disagree",
+                history.map_or(0, |h| h.len()),
+                cache.len()
+            );
             let found = super::super::connected_farsignal::matcher::find(
                 pointing,
                 history,
                 (&own, &self.starts, &self.keys),
                 (seed, !cache.is_last()),
             );
+            if let Some(targets) = targets {
+                super::super::connected_farsignal::matcher::observe_next_bytes(pointing, history, (&own, targets), &found);
+            }
             self.attach(cache, pointing, found, own);
         }
         Ok(self)

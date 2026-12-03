@@ -203,6 +203,29 @@ fn decoy(
     (None, Reason::DecoyFailed)
 }
 
+/// Telemetry: how often the byte after each pointer's matched n-gram equals the target byte
+/// (for the decoy arm: how often a non-matching pointer is right by chance).
+pub(in crate::causal) fn observe_next_bytes(
+    pointing: Pointing,
+    history: Option<&VecDeque<u8>>,
+    (own, targets): (&[u8], &[u8]),
+    found: &[(Option<Pointer>, Reason)],
+) {
+    let cached = history.map_or(0, |h| h.len());
+    let stream: Vec<u8> = history.into_iter().flatten().chain(own).copied().collect();
+    let (mut hits, mut total) = (0u64, 0u64);
+    for (index, (pointer, _)) in found.iter().enumerate() {
+        let Some(pointer) = pointer else { continue };
+        // The matched gram ends at s = t - distance - shift; its next byte is the stream's at s + 1.
+        let Some(at) = (cached + index + 1).checked_sub(pointer.distance + usize::from(pointing.shift)) else { continue };
+        if let (Some(byte), Some(target)) = (stream.get(at), targets.get(index)) {
+            total += 1;
+            hits += u64::from(byte == target);
+        }
+    }
+    super::telemetry::observe_next_bytes(pointing.decoy, hits, total);
+}
+
 /// One batch's pointers as the deep-row batch keeps them.
 pub(in crate::causal) struct Pointers {
     /// Per position its pointer (if any) and the reason.

@@ -106,14 +106,17 @@ fragment before the first separator is dropped. Output goes under `work/`.
 proxies from fresh seed-3 records generated in-process; seeds 1 and 2 are refused
 and no `heldout.txt` is read. Headline families are `copyfar-in-record` and
 `bind-in-record` (truth and distractor both occur once in context, chance 50
-percent); `accuracy_all` pools every family. With `--pointer-n N` (exp/farsignal,
-also `--pointer-reach`, `--pointer-shift`) each item gets a pointer class under the
-trainer's matcher rules (`src/causal/AGENTS.md` §Far signal): `pointer-correct`
-(the nearest far match is followed by the answer), `pointer-wrong` (it is not) or
-`uncovered`, and every family row plus the headline is split by class
-(`headline_by_pointer`, `by_family_pointer`). The class reads the item context only:
-the preamble, stream cuts and the 256-candidate chain bound are not modelled, so it
-can differ from what the run saw near those edges.
+percent); `accuracy_all` pools every family. When the run's config has
+`connected.farsignal.pointer_n`, each item gets a pointer class under the trainer's matcher
+(`src/causal/AGENTS.md` §Far signal): `pointer-correct` (the nearest far match is followed by the
+answer), `pointer-wrong` (it is not) or `uncovered`, and every family row plus the headline is
+split by class (`headline_by_pointer`, `by_family_pointer`). n, reach, shift (from `deep_source`)
+and the window come from the config, not flags. The matcher runs over `binary_stream`: the newest
+`window` bytes of preamble + context, as the binary's `opening` builds them, and walks at most
+256 candidates like the trainer. The binary does not emit its matcher reason per scored position
+(its replay shares thread-local telemetry across fleets), so parity is held by
+`tests/pointer_matcher_cases.json`, asserted by the Python scorer and the Rust matcher alike. Not
+modelled: same-wave sources of a batch (only reachable with a batch longer than 33 positions).
 
 ## Windows resource helpers
 

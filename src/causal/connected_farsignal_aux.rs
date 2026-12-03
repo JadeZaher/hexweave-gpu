@@ -62,8 +62,9 @@ pub(in crate::causal) fn key_query_norms(gradients: &TileGradients) -> [f64; 2] 
 }
 
 /// One tile's aux terms over the wave's visits in position order, added to its sum without
-/// counting visits (so the batched and per-visit backward stay equal); logs the pointed mass,
-/// the aux loss and |aux| / |main| for K and Q. At lambda 0 only the mass is observed.
+/// counting visits (so the batched and per-visit backward stay equal and the apply step's one
+/// visit divisor makes them a per-position mean); logs the pointed mass, the aux loss and
+/// |aux mean| / |main mean| for K and Q. At lambda 0 only the mass is observed.
 pub(in crate::causal) fn wave_terms<'a>(
     tile: &Tile,
     caches: impl Iterator<Item = &'a super::super::tile::Cache>,
@@ -81,8 +82,11 @@ pub(in crate::causal) fn wave_terms<'a>(
     if !any || lambda == 0.0 {
         return Ok(());
     }
-    if let Some(main) = sum.peek(tile.id).map(key_query_norms) {
-        let terms = key_query_norms(&aux);
+    // Both sides as the apply step sees them: the tile's sum over the wave's visits divided by
+    // its visit count (`Accumulator::take_mean_with_count`); add_terms adds no visit.
+    if let Some((main, visits)) = sum.peek(tile.id).filter(|(_, visits)| *visits > 0) {
+        let mean = |norms: [f64; 2]| norms.map(|norm| norm / f64::from(visits));
+        let (main, terms) = (mean(key_query_norms(main)), mean(key_query_norms(&aux)));
         let ratio = |a: f64, m: f64| if m > 0.0 { a / m } else { 0.0 };
         super::telemetry::observe_ratio(ratio(terms[0], main[0]), ratio(terms[1], main[1]));
     }
