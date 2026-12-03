@@ -2157,3 +2157,38 @@ ran at the older rates with rate scaling on (fair reference 2.516, not 2.260) an
 about a third of the tile updates per anchor. They are not a test of per-byte paths or early
 exit. Queued: `walk_visits: 19` on the s6 setting. Per-position routes with learned early exit
 in the wave trainer are unbuilt; the older per-position route is `core_route.rs` (`exp/routing`).
+
+### 23.14 Per-byte routes with learned early exit: first results (2026-12-03)
+
+Three opt-in builds exist on branches forked from `exp/keyadam`, each designed, criticised,
+built, independently reviewed and fixed before one test sweep: `exp/byteroute` (per-byte
+routes, `route_training: "byte"`), `exp/routesig` on top of it (route signals: value table,
+far gain with placebo, content prior, agreement telemetry, signal log) and `exp/farsignal`
+(match-pointer far rows, attention target, measure-only predictor of the dropped far-row
+correction). Designs are in each worktree (`EXPERIMENT.md`, `SIGNALS.md`). The fix rounds have
+not been re-reviewed.
+
+**Results on the s6 setting (held-out bits per byte; one seed).**
+
+| Arm | 32,768 | 65,536 | 98,304 | Tile visits per position |
+|---|---|---|---|---|
+| Fixed sweep (s6) | 2.922 | 2.457 | 2.260 | 19 |
+| Byte mode forced onto the sweep path (`br-a0`) | 2.922 | 2.457 | 2.260 | 19 |
+| Shared walk, 19 visits (`wk19`) | 3.028 | 2.610 | 2.422 | 19 |
+| Per-byte free exit, min 4 (`br-b`) | 3.211 | 2.786 | 2.641 | 6.2 to 7.1 (evaluation) |
+
+- **Machinery.** The forced-path arm reproduces the sweep at all three checkpoints, on the
+  GPU, so the ragged forward, backward and one-step-per-touched-tile path are exact.
+- **Free exit is worse per anchor and better per tile visit.** At 98,304 anchors it loses
+  0.381 to the sweep. It also spent about a third of the tile visits: 98,304 anchors at about
+  6.5 visits is roughly the visits of the sweep at 32,768 anchors, where the sweep scores
+  2.922 against 2.641. This is one seed and the visit count is an evaluation-route figure, so
+  the per-visit reading is a lead, not a result. Wall time did not improve (18.6 anchors/s).
+- **The route policy barely moved.** Halt probability where legal went 0.33 to 0.29 and
+  executed entropy stayed near 1.2 from the first to the last interval; evaluation visits
+  rose 6.2 to 7.1. Positions took about 24 distinct tile sets per 32 and no tile went
+  untouched. The routes are close to the initial policy, so this arm measures "random-ish
+  short routes", not learned routing. That is the case for the route-signal arms.
+- **Not yet run:** direction-only at full coverage (`br-a2`), exit cost (`br-c`), every
+  route-signal arm and every far-read arm. A stray character in the queued binary paths
+  halted the queue for eight hours on 2026-12-03; it was restarted at 16:44.
