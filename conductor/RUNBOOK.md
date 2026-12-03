@@ -87,7 +87,7 @@ Stop a run gracefully: create `work/core-runs/<run>/STOP`. A queue arm may be
 - Four CPU threads per run; residency cap; nothing pushed.
 
 ## State at 2026-11-29 21:30 MST
-Full record: `docs/HONEY-GROUPS.md` section 23 (23.1 to 23.6). Baseline HEAD `73c4bb7` or later.
+Full record: `docs/HONEY-GROUPS.md` section 23 (23.1 to 23.6). Baseline HEAD `c7c1215` or later.
 - **Bench line, stories, held-out bits per byte at 98,304 anchors:** reference I1 2.516; rate
   scaling off (t1s) 2.408, replicated on seed 8; rates x2 on top (s2) 2.290, best so far; rates
   x0.5 2.669; full slice 2.448, with rate scaling off 2.360; memory kind and history make no

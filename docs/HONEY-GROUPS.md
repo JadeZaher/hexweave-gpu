@@ -1091,7 +1091,7 @@ After each family: a confirmation arm for its best member, then the MXFP4 twin o
 - To the owner: changes to goal, memory rule, data, installs, commits, and dropping any idea.
 
 ### 17.5 Worktree-driven experiments (owner permission 2026-11-29)
-The baseline is committed as `b387258` on branch `honey/tile-order-20261129` (local only, not
+The baseline is committed as `ea05869` on branch `honey/tile-order-20261129` (local only, not
 pushed). Experiments that change code run in their own git worktree so several can be written at
 once without sharing a working tree.
 
@@ -1219,7 +1219,7 @@ memory under tile order. Open worktrees: `routing` responds to F1 and F2; `gpu-f
 responds to no failure (speed).
 
 ## 19. Speed: where the time goes and the staged plan (design 2026-11-29)
-From a read-only design pass over the code (architect, `exp/gpu-forward` at b387258). Operation
+From a read-only design pass over the code (architect, `exp/gpu-forward` at ea05869). Operation
 counts are estimates until the finer clock (H0) confirms them.
 
 **Findings.**
@@ -1277,7 +1277,7 @@ three or more identical characters, on an absolute scale (0 when a tenth of the 
 such runs), because bigram text and real text both sit near 1 and cannot anchor it.
 
 ### 15.8 Walk routing: build and review (2026-11-29)
-Built in worktree `routing` (`exp/routing`, `d0416c7`; 207 library and 28 integration tests pass on
+Built in worktree `routing` (`exp/routing`, `737518e`; 207 library and 28 integration tests pass on
 both builds). Review: APPROVE WITH FIXES; training pass, rotation bijection, masking, slot mapping,
 short-route mechanics and frozen evaluation charges verified. Fixes required before arms run:
 - **Routes must be decided the same way in training, evaluation and completion.** Completion chose
@@ -1292,7 +1292,7 @@ short-route mechanics and frozen evaluation charges verified. Fixes required bef
 - The advantage gets its own once-per-wave baseline; the per-position baseline tracked the
   previous wave's data difficulty.
 Kept as built: the inversion gradient on the adjusted distribution. Deep-row fix round reviewed
-at `64081a2`: gate mathematics, gradient at zero, clamp and warm-up verified correct; with `rope`
+at `081f135`: gate mathematics, gradient at zero, clamp and warm-up verified correct; with `rope`
 on, GPU attention is off in every arm, so the zero-gate arm and the no-deep arm take the same
 host path. One low numerical item (softmax shift when the gate is tiny) is queued with the next
 main-tree change; the depth arms are pinned to `work/bins/main-45a7f2b274a6.exe`.
@@ -1466,7 +1466,7 @@ never backtracks on a hex (37 calls at radius 3, 61 at radius 4); radius 4 is no
 Details: `src/causal/CONNECTED.md` §Tile count.
 
 ### 19.2 Speed branch, second stage: results and review (2026-11-29)
-`exp/gpu-forward` at `a7735a4` (baseline merged at `e414923`), binary
+`exp/gpu-forward` at `946d49c` (baseline merged at `1ff6ab0`), binary
 `work/bins/gpu-forward-943e7ecdef76.exe`. Anchors per second on the real tile-order config with
 three other trainings live: 18.5 (start) -> 24 (batched visits) -> 26 (`sync_tiles: false`) ->
 30 (predictor kernels: observe 45 s -> 25 s) -> 31.8 (`verify_tiles: false`). All bitwise
@@ -1476,7 +1476,7 @@ Review: APPROVE. Verified bitwise-safe: telemetry, decode, the batched mass gate
 per-visit path at g = 0 and 0 < g <= 1, predictor kernels (no fused multiply-add, per-row
 summation order kept, Adam expression unchanged, test pins the old loop). Two points recorded:
 - "Identical to older binaries" holds for runs without deep rows; deep-row runs, their
-  evaluations and probe metrics are comparable only among binaries at or after `64081a2`
+  evaluations and probe metrics are comparable only among binaries at or after `081f135`
   (the mass-gate change). Each arm's ledger row names its binary.
 - `verify_tiles: false` leaves one path by which a disk bit-flip in a working tile could be
   trained on, rewritten with a fresh hash and checkpointed as valid. Arms therefore run with
@@ -1625,7 +1625,7 @@ article text. Both point the same way for the candidate search: anchors spent on
 buy language faster. Five samples per cell; treat single measures as within noise.
 
 ### 22.2 W0 result: tiles are close to interchangeable in weight space (2026-11-29)
-`exp/weight-mix` at `3912aba`, `probe-rotation --mixes`, 512 report positions, mixed-corpus
+`exp/weight-mix` at `c7d5340`, `probe-rotation --mixes`, 512 report positions, mixed-corpus
 checkpoints (sweep at 106,496; T1 at 114,688, its 98,304 checkpoint having been pruned).
 Mean readout loss in nats, change against the unreplaced path:
 | Replacement | Sweep (1.9577) | T1 (1.8358) |
@@ -1653,7 +1653,7 @@ Mean readout loss in nats, change against the unreplaced path:
 
 ### 18.7 Sentence-level scoring built; first readings and the candidate gate (2026-11-29)
 **Gate confirmed by the owner 2026-11-29** ("the proposed horizon is reasonable the gate numbers look good"): the thresholds and the 98,304 / 196,608 / 393,216 ladder below are in force.
-`exp/sentence-score` (58c89ca): `hexweave score` (teacher-forced bits for two continuations of a
+`exp/sentence-score` (18a38fd): `hexweave score` (teacher-forced bits for two continuations of a
 context), 240 minimal pairs in six families of 40 (`datasets/rubric/minimal_pairs.jsonl`; every
 continuation word in the training vocabulary, differing words within a factor 4.7 in frequency,
 lengths within 2 bytes), in-register window filler, judge export/import. Not yet merged; being
@@ -1813,7 +1813,7 @@ Bits per byte is monotone in the rate over a 4x range and has not turned: the re
 under-stepped. Queued: s5 (x4), s7 (x8), s6 (x2 with full slice). Full slice stacks with rate
 scaling off (-0.048). m3 equals m0 and m1: no memory kind moves the result under full slice.
 
-**Attention by row distance** (`hexweave probe-attention`, merged `a54118b`; 256 positions, 116
+**Attention by row distance** (`hexweave probe-attention`, merged `a7bec0b`; 256 positions, 116
 rows per window; the gradient is the trainer's `anchor_exact` adjoint at the attention logits):
 | | I1 @ 32,768 | I1 @ 98,304 | t1s @ 98,304 |
 |---|---|---|---|

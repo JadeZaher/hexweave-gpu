@@ -9,7 +9,7 @@
   "baseline_branch": "honey/tile-order-20261129",
   "partitions": {
     "confidence": "declared",
-    "computed_at_commit": "64081a2",
+    "computed_at_commit": "081f135",
     "note": "Declared ownership by worktree, not a verified collision proof. routing and gpu-forward both change the tile-order wave files; merging them needs a manual merge and one test sweep on the merged tree.",
     "items": [
       {
