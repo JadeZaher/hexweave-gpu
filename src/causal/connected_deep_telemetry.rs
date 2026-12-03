@@ -111,7 +111,7 @@ pub(in crate::causal) fn report(
     let losses: Vec<_> = (0..BUCKETS)
         .map(|b| mean(interval.loss[b], interval.count[b]))
         .collect();
-    let result = json!({
+    let mut result = json!({
         "rows": options.deep_rows,
         "far": options.deep_far,
         "reach": super::reach_of(options),
@@ -127,6 +127,9 @@ pub(in crate::causal) fn report(
         "key_adjoint": super::keys::report(),
         "loss_by_wave_quarter": losses,
     });
+    if options.farsignal.is_some() {
+        result["farsignal"] = super::super::connected_farsignal::telemetry::report();
+    }
     let gates = std::mem::take(&mut interval.gates);
     *interval = Interval { gates, ..EMPTY };
     result

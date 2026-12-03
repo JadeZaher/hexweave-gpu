@@ -6,6 +6,8 @@ use super::geometry::Geometry;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use super::connected_farsignal::matcher::Pointing;
+use super::connected_farsignal::synthetic::{self, Synthetic};
 
 #[path = "connected_deep_admit.rs"]
 mod admit;
@@ -20,7 +22,6 @@ mod far;
 pub(super) use far::{
     offset, reach, reach_of, window_far_rows, DeepSource, FINAL_MAX_BATCH, MAX_FAR_ROWS,
 };
-#[cfg(test)]
 pub(super) use far::FAR_FROM;
 
 #[path = "connected_deep_keys.rs"]
@@ -182,6 +183,15 @@ pub(super) struct Cache {
     oracle: u8,
     newest: Option<u64>,
     depths: Vec<VecDeque<Vec<f32>>>,
+    /// Match pointers (exp/farsignal); omitted when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<Pointing>,
+    /// Each cached position's own byte (its window's last), newest at the back (pointers only).
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub history: VecDeque<u8>,
+    /// Measure-only far-adjoint predictor (exp/farsignal S2); omitted when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthetic: Option<Synthetic>,
 }
 
 impl Cache {
@@ -213,6 +223,9 @@ impl Cache {
             depths: (0..Self::depth_count(last, tiles))
                 .map(|_| VecDeque::with_capacity(reach(far, rows)))
                 .collect(),
+            pointer: None,
+            history: VecDeque::new(),
+            synthetic: None,
         }
     }
 
@@ -231,9 +244,29 @@ impl Cache {
         depth > 0 || self.last
     }
 
-    /// Positions retained (R near; the farthest row's offset far).
+    /// Positions retained (R near; the farthest row's offset far; at least the pointer reach).
     pub fn reach(&self) -> usize {
-        reach(self.far, self.rows)
+        reach(self.far, self.rows).max(self.pointer.map_or(0, |p| p.reach as usize))
+    }
+
+    /// Whether the cache holds final states (no same-wave source exists).
+    pub fn is_last(&self) -> bool {
+        self.last
+    }
+
+    /// Records the newest position's own byte for the pointer matcher (pointer caches only).
+    pub fn push_own(&mut self, byte: u8) {
+        if self.pointer.is_some() {
+            self.history.push_back(byte);
+            if self.history.len() > self.reach() {
+                self.history.pop_front();
+            }
+        }
+    }
+
+    /// Whether a batch starting at `key` continues the cached positions.
+    pub fn follows(&self, key: u64) -> bool {
+        self.newest.and_then(|n| n.checked_add(1)) == Some(key)
     }
 
     /// Positions held.
@@ -263,10 +296,12 @@ impl Cache {
         if start || self.newest.and_then(|newest| newest.checked_add(1)) != Some(key) {
             self.depths.iter_mut().for_each(VecDeque::clear);
             self.bytes.clear();
+            self.history.clear();
         }
+        let reach = self.reach();
         if self.next {
             self.bytes.push_back(byte.unwrap_or(0));
-            if self.bytes.len() > reach(self.far, self.rows) {
+            if self.bytes.len() > reach {
                 self.bytes.pop_front();
             }
         }
@@ -278,7 +313,7 @@ impl Cache {
         };
         for (deque, output) in self.depths.iter_mut().zip(outputs) {
             deque.push_back(output.to_vec());
-            if deque.len() > reach(self.far, self.rows) {
+            if deque.len() > reach {
                 deque.pop_front();
             }
         }
@@ -334,6 +369,8 @@ impl Cache {
                 && self.oracle == oracle_bytes(options)
                 && self.next == options.deep_source.is_next()
                 && self.bytes.len() == if self.next { length } else { 0 }
+                && self.pointer == Pointing::of(options)
+                && self.history.len() == if self.pointer.is_some() { length } else { 0 }
                 && self.depths.len() == Self::depth_count(self.last, tiles)
                 && length <= self.reach()
                 && (length == 0) == self.newest.is_none(),
@@ -354,7 +391,7 @@ impl Cache {
             .flatten()
             .all(|v| v.is_finite());
         ensure!(finite, "deep-row cache is not finite");
-        Ok(())
+        synthetic::validate(self.synthetic.as_ref(), options, (geometry.width, self.depths.len()))
     }
 }
 
@@ -379,6 +416,15 @@ pub(super) fn fresh(options: &Options, tiles: usize) -> Option<Cache> {
         let mut cache = Cache::sourced(options.deep_rows as usize, flags, tiles);
         cache.oracle = oracle_bytes(options);
         cache.next = options.deep_source.is_next();
+        cache.pointer = Pointing::of(options);
+        cache
+    })
+}
+
+/// `fresh` for a training state: also the far-adjoint predictor when `synthetic_rank` is set.
+pub(super) fn fresh_state(options: &Options, tiles: usize, (width, seed): (usize, u64)) -> Option<Cache> {
+    fresh(options, tiles).map(|mut cache| {
+        cache.synthetic = Synthetic::fresh(options, (width, cache.depths.len(), seed));
         cache
     })
 }
@@ -402,3 +448,7 @@ mod final_contracts;
 #[cfg(test)]
 #[path = "connected_deep_oracle_contracts.rs"]
 mod oracle_contracts;
+
+#[cfg(test)]
+#[path = "connected_farsignal_contracts.rs"]
+mod farsignal_contracts;

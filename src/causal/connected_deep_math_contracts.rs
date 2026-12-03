@@ -51,7 +51,7 @@ fn deep_row_adjoints_match_finite_differences_and_detach_without_credit() -> Res
         gate.gate = open;
         gate.kind = vector(7, width).iter().map(|v| 0.1 * v).collect();
         let rows = batch.rows(&cache, &[&outputs[0], &outputs[1]], (1, 1), &gate);
-        let mut sink = (vec![0.0; rows.0.len()], 0.0);
+        let mut sink = (vec![0.0; rows.rows.len()], 0.0);
         let (_, frame) = tile.forward_deep(&input, &memory, rows, &history)?;
         let sinks = (&mut sink.0[..], &mut sink.1);
         tile.backward_deep(&frame, &memory, &history, &upstream, None, sinks, None)?;

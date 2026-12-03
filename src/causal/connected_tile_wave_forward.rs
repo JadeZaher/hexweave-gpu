@@ -11,6 +11,7 @@ use super::super::connected_walk::{self as walk, Walker, WaveRoute};
 use super::super::execution::TrainingSource;
 use super::super::shared::Prefix;
 use super::super::tile::{Cache, Forward, Tile, Visit};
+use super::super::connected_farsignal::gain::Shadow;
 use anyhow::{ensure, Result};
 
 /// One wave position's window, target byte and curriculum scale (pass 1).
@@ -91,7 +92,7 @@ pub(in crate::causal) fn forward(
     options: &Options,
     (revisions, mut walker, mut window): (&[u64], Walker, Option<&mut walk::Window>),
     (windows, rows): (&[Window], Option<(&Batch, &deep::Cache)>),
-) -> Result<(Vec<Trace>, Vec<Vec<Read>>, WaveRoute)> {
+) -> Result<(Vec<Trace>, Vec<Vec<Read>>, WaveRoute, Option<Shadow>)> {
     use super::super::store_api::TileStore;
     let versions = store.versions()?;
     let mut inputs: Vec<Vec<f32>> = windows
@@ -104,6 +105,8 @@ pub(in crate::causal) fn forward(
     let traced = !options.memory_kind.is_records();
     let width = state.geometry.width;
     let geometry = state.geometry;
+    let samples = options.farsignal.filter(|_| rows.is_some()).map_or(0, |f| f.far_gain_samples);
+    let mut shadow = Shadow::new(samples, &inputs);
     for depth in 0..tiles {
         let tile_id = walker.current();
         let previous: Vec<&[f32]> = match (depth, rows) {
@@ -156,6 +159,10 @@ pub(in crate::causal) fn forward(
                 deeps.push(rows);
             }
             let forwards = run(tile, batch_visits, (windows, &inputs, &histories), deeps)?;
+            if let Some(shadow) = shadow.as_mut() {
+                let memories: Vec<&[f32]> = windows.iter().map(|w| &w.prefix.memory[..]).collect();
+                shadow.visit(tile, (&memories, &inputs, &histories), &deep, &forwards)?;
+            }
             // Deep-row telemetry per position in cursor order, as the per-visit path fed it.
             for ((window, (_, cache)), deep) in windows.iter().zip(&forwards).zip(deep) {
                 if deep {
@@ -215,7 +222,7 @@ pub(in crate::causal) fn forward(
             read: None,
         })
         .collect();
-    Ok((traces, reads, walker.finish()))
+    Ok((traces, reads, walker.finish(), shadow))
 }
 
 /// One tile's forwards for every position: one batch, or one visit each (`batch_visits`).
@@ -223,7 +230,7 @@ fn run(
     tile: &Tile,
     batch_visits: bool,
     (windows, inputs, histories): (&[Window], &[Vec<f32>], &[Vec<f32>]),
-    deeps: Vec<Option<(Vec<f32>, f32)>>,
+    deeps: Vec<Option<super::super::attention::DeepRows>>,
 ) -> Result<Vec<(Forward, Cache)>> {
     let jobs = windows.iter().zip(inputs).zip(histories).zip(deeps);
     let batched = tile.batched(batch_visits);
@@ -236,7 +243,7 @@ fn run(
             .map(|(((window, input), history), deep)| Visit {
                 input,
                 memory: &window.prefix.memory,
-                deep: deep.unwrap_or((Vec::new(), 0.0)),
+                deep: deep.unwrap_or_default(),
                 history,
             })
             .collect();

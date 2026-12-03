@@ -5,6 +5,7 @@ use super::super::attention_reverse::DeepSink;
 use super::super::connected_anchor::Frame;
 use super::super::connected_config::Options;
 use super::super::connected_deep::{self as deep, Batch};
+use super::super::connected_farsignal::{self as farsignal, synthetic::Fit};
 use super::super::connected_lane_apply::Accumulator;
 use super::super::connected_phase_clock::{self as phase_clock, lap, tile_lap};
 use super::super::connected_restart as restart;
@@ -34,7 +35,7 @@ pub(super) fn backward(
     (anchor, scale): (u64, f64),
     steer: Steer<'_>,
     mut clock: Instant,
-) -> Result<(Vec<Adjoint>, Vec<(usize, UpdateMetrics)>)> {
+) -> Result<(Vec<Adjoint>, Vec<(usize, UpdateMetrics)>, Option<Fit>)> {
     use super::super::store_api::TileStore;
     let (geometry, traced) = (state.geometry, !options.memory_kind.is_records());
     let tiles = state.topology.tiles();
@@ -59,13 +60,18 @@ pub(super) fn backward(
         (deep_cache, geometry),
     ));
     let mut updates = Vec::with_capacity(tiles);
+    let synthetic = rows.and_then(|(_, cache)| cache.synthetic.as_ref());
+    let mut fit = synthetic.map(|s| s.fit());
+    let aux = options.farsignal.filter(|f| f.pointer_n > 0).map(|f| f.pointer_aux);
     for depth in (0..steer.0.tiles.len()).rev() {
         let tile_id = steer.0.tiles[depth];
         let mut sum = Accumulator::default();
         let mut gates = [0.0f64; COUNT];
         let mut credit = rows
             .filter(|(_, held)| held.reads(depth))
-            .map(|_| deep::Credit::for_source(geometry.width, options.deep_source.is_next()));
+            .map(|_| deep::Credit::for_source(geometry.width, options.deep_source.is_next()))
+            .map(|credit| credit.collecting(synthetic.is_some()));
+        let aux = aux.filter(|_| credit.is_some());
         store.read(tile_id, |tile| {
             let zero = deep::Gate::new(geometry.width);
             let gate = deep::Gate::of(tile, &zero, options.deep_source.is_next())?;
@@ -78,7 +84,9 @@ pub(super) fn backward(
                 };
                 let positions = (windows, &*traces, adjoints.as_mut_slice());
                 let at = (depth, options.deep_rows_credit);
-                return batch_backward(tile, positions, at, deep, (&mut sum, &mut gates), reads);
+                batch_backward(tile, positions, at, deep, (&mut sum, &mut gates), reads)?;
+                let caches = traces.iter().map(|trace| &trace.frames[depth].cache);
+                return aux.map_or(Ok(()), |lambda| farsignal::aux::wave_terms(tile, caches, lambda, &mut sum));
             }
             let jobs = windows.iter().zip(traces.iter()).zip(adjoints.iter_mut());
             for (index, ((window, trace), adjoint)) in jobs.enumerate() {
@@ -117,8 +125,13 @@ pub(super) fn backward(
                 sum.add_exact(tile_id, gradient)?;
                 tile_lap(phase_clock::GRAD_OBJECT, started);
             }
-            Ok(())
+            let caches = traces.iter().map(|trace| &trace.frames[depth].cache);
+            aux.map_or(Ok(()), |lambda| farsignal::aux::wave_terms(tile, caches, lambda, &mut sum))
         })?;
+        if let (Some(fit), Some(credit), Some((_, cache))) = (fit.as_mut(), credit.as_mut(), rows) {
+            let samples = credit.samples.take().unwrap_or_default();
+            farsignal::synthetic::absorb(cache, depth, samples, fit);
+        }
         let deep_gradient = match credit {
             Some(credit) => Some(credit.settle(&mut adjoints, |a| &mut a.upstream)?),
             None => None,
@@ -137,7 +150,7 @@ pub(super) fn backward(
         clock = lap(phase_clock::BOUNDARY, clock);
     }
     super::super::live_bytes::set_base(0);
-    Ok((adjoints, updates))
+    Ok((adjoints, updates, fit))
 }
 
 /// The deep-row context of one tile's backward: its credit, the batch and the tile's gate.

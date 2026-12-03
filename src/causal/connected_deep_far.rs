@@ -90,7 +90,8 @@ pub(in crate::causal) fn reach(far: bool, rows: usize) -> usize {
     rows.checked_sub(1).map_or(0, |last| offset(far, last))
 }
 
-/// `reach` of a run's options (0 without deep rows).
+/// `reach` of a run's options (0 without deep rows), widened to the pointer reach.
 pub(in crate::causal) fn reach_of(options: &Options) -> usize {
-    reach(options.deep_far, options.deep_rows as usize)
+    let pointers = super::super::connected_farsignal::pointer_reach(options);
+    reach(options.deep_far, options.deep_rows as usize).max(pointers)
 }

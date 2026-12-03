@@ -69,7 +69,7 @@ fn visit(tile: &Tile, jobs: &[Job], batched: bool) -> Result<(Vec<Vec<u32>>, Vec
             .map(|(input, memory, deep, history)| Visit {
                 input,
                 memory,
-                deep: deep.clone(),
+                deep: deep.clone().into(),
                 history,
             })
             .collect();
@@ -207,7 +207,7 @@ fn batched_visits_equal_per_visit_visits_bitwise() -> Result<()> {
                     .map(|(input, memory, deep, history)| Visit {
                         input,
                         memory,
-                        deep: deep.clone(),
+                        deep: deep.clone().into(),
                         history,
                     })
                     .collect();

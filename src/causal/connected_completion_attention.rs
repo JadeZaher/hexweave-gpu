@@ -170,7 +170,7 @@ fn warm_final(probe: &mut State, store: &mut Store, corpus: &Corpus, lead: usize
         let revisions = store.revisions();
         let sweep = (revisions.as_slice(), Walker::new(probe.topology, None, None), None);
         let rows = Some((&batch, &held));
-        let (traces, _, _) = forward(probe, store, &options, sweep, (&windows, rows))?;
+        let (traces, _, _, _) = forward(probe, store, &options, sweep, (&windows, rows))?;
         let outputs: Vec<Vec<&[f32]>> = traces
             .iter()
             .map(|t| t.frames[..tiles].iter().map(|f| &f.output[..]).collect())
@@ -222,7 +222,7 @@ fn collect(
     let walker = Walker::new(probe.topology, None, None);
     let sweep = (revisions.as_slice(), walker, None);
     let rows = batch.as_ref().zip(held.as_ref());
-    let (traces, _, _) = forward(probe, store, &options, sweep, (&all, rows))?;
+    let (traces, _, _, _) = forward(probe, store, &options, sweep, (&all, rows))?;
     probe.deep = held;
     let (traces, windows) = (&traces[lead..], &all[lead..]);
     ensure!(

@@ -21,6 +21,8 @@ pub(in crate::causal) struct Batch {
     targets: Option<Vec<u8>>,
     /// Per position and row, the target byte of the row's source (`next` caches only).
     row_bytes: Vec<Vec<u8>>,
+    /// exp/farsignal: per position its pointer and reason, and its own byte (pointer caches).
+    pub pointers: Option<super::super::connected_farsignal::matcher::Pointers>,
 }
 
 impl Batch {
@@ -43,7 +45,69 @@ impl Batch {
             let code = |(window, target): (&&[u8], &u8)| super::oracle::code(seed, width, n, window, *target);
             self.codes = Some(windows.iter().zip(&targets).map(code).collect());
         }
+        if let Some(pointing) = cache.pointer {
+            let own: Vec<u8> = windows.iter().map(|w| w.last().copied().unwrap_or(0)).collect();
+            let history = cache.follows(self.keys[0]).then_some(&cache.history);
+            let found = super::super::connected_farsignal::matcher::find(
+                pointing,
+                history,
+                (&own, &self.starts, &self.keys),
+                (seed, !cache.is_last()),
+            );
+            self.attach(cache, pointing, found, own);
+        }
         Ok(self)
+    }
+
+    /// Appends each found pointer's row in `add` mode (after the fixed rows) and records them.
+    fn attach(
+        &mut self,
+        cache: &Cache,
+        pointing: super::super::connected_farsignal::matcher::Pointing,
+        found: Vec<(Option<super::super::connected_farsignal::matcher::Pointer>, super::super::connected_farsignal::matcher::Reason)>,
+        own: Vec<u8>,
+    ) {
+        let fixed: Vec<usize> = self.sources.iter().map(Vec::len).collect();
+        if pointing.add {
+            for (index, (pointer, _)) in found.iter().enumerate() {
+                if let Some(pointer) = pointer {
+                    self.sources[index].push(pointer.source);
+                    if cache.next {
+                        self.row_bytes[index].push(cache_byte(cache, pointer.source));
+                    }
+                }
+            }
+        }
+        self.pointers = Some(super::super::connected_farsignal::matcher::Pointers { found, own, fixed, add: pointing.add });
+    }
+
+    /// Counts this training batch's pointer reasons (telemetry).
+    pub fn observe_pointers(&self) {
+        if let Some(pointers) = &self.pointers {
+            let reasons = pointers.found.iter().map(|(_, reason)| *reason);
+            super::super::connected_farsignal::telemetry::observe_reasons(reasons);
+        }
+    }
+
+    /// Every deep row's rope distance at position `index` (empty without pointers: the table).
+    pub fn distances(&self, index: usize) -> Vec<usize> {
+        let Some(pointers) = &self.pointers else { return Vec::new() };
+        let mut distances: Vec<usize> = (0..pointers.fixed[index]).map(|row| super::offset(self.far, row)).collect();
+        if let (true, Some(pointer)) = (pointers.add, pointers.found[index].0) {
+            distances.push(pointer.distance);
+        }
+        distances
+    }
+
+    /// The deep row the auxiliary loss targets at `index`: the pointer row (`add`), or the fixed
+    /// row at the pointer's distance (`off`); None when the pointer has no row.
+    pub fn aux_row(&self, index: usize) -> Option<usize> {
+        let pointers = self.pointers.as_ref()?;
+        let pointer = pointers.found[index].0?;
+        if pointers.add {
+            return Some(self.sources[index].len() - 1);
+        }
+        (0..pointers.fixed[index]).find(|row| super::offset(self.far, *row) == pointer.distance)
     }
 
     /// `windowed` for near rows, which ignore window lengths.
@@ -93,6 +157,7 @@ impl Batch {
             codes: None,
             targets: None,
             row_bytes,
+            pointers: None,
         })
     }
 
@@ -117,7 +182,7 @@ impl Batch {
         batch: &[&[f32]],
         (index, depth): (usize, usize),
         gate: &Gate,
-    ) -> (Vec<f32>, f32) {
+    ) -> super::super::attention::DeepRows {
         let sources = &self.sources[index];
         let mut rows = Vec::with_capacity(sources.len() * gate.kind.len());
         for (row, source) in sources.iter().enumerate() {
@@ -127,15 +192,18 @@ impl Batch {
                 None => rows.extend(gate.row(output)),
             }
         }
-        (rows, gate.gate)
+        let (distances, pointed) = (self.distances(index), self.aux_row(index));
+        super::super::attention::DeepRows { rows, gate: gate.gate, distances, pointed }
     }
 
     /// Sum over position `index`'s rows of how many waves of `wave` positions ago each source
     /// was written (waves are aligned to multiples of `wave`).
     pub fn age_sum(&self, index: usize, wave: u32) -> u64 {
         let (key, wave) = (self.keys[index], u64::from(wave.max(1)));
+        let distances = self.distances(index);
         (0..self.sources[index].len())
-            .map(|row| key / wave - (key - super::offset(self.far, row) as u64) / wave)
+            .map(|row| distances.get(row).copied().unwrap_or_else(|| super::offset(self.far, row)))
+            .map(|distance| key / wave - (key - distance as u64) / wave)
             .sum()
     }
 
@@ -150,6 +218,9 @@ impl Batch {
                 }
                 None => cache.push_next(*key, *start, outputs.iter().copied(), byte),
             }
+            if let Some(pointers) = &self.pointers {
+                cache.push_own(pointers.own[index]);
+            }
         }
     }
 }
@@ -160,6 +231,8 @@ pub(in crate::causal) struct Credit {
     /// `dL/dgate` then `dL/dtype`, summed over the wave positions.
     pub gradient: Vec<f64>,
     pub pending: Pending,
+    /// exp/farsignal S2: `(position, cached source, row adjoint)` of every cached row (None: off).
+    pub samples: Option<Vec<(usize, Source, Vec<f32>)>>,
 }
 
 impl Credit {
@@ -172,7 +245,14 @@ impl Credit {
         Self {
             gradient: vec![0.0; width + 1 + if next { 256 * width } else { 0 }],
             pending: Vec::new(),
+            samples: None,
         }
+    }
+
+    /// This credit also keeps the cached rows' adjoints for the far-adjoint predictor.
+    pub fn collecting(mut self, on: bool) -> Self {
+        self.samples = on.then(Vec::new);
+        self
     }
 
     /// Adds position `index`'s deep-row adjoints `adjoint` (newest first) at path `depth` and its
@@ -207,6 +287,9 @@ impl Credit {
             }
             if let (Source::Batch(position), true) = (source, upstream) {
                 self.pending.push((*position, row.to_vec()));
+            }
+            if let (Source::Cached(_), Some(samples)) = (source, self.samples.as_mut()) {
+                samples.push((index, *source, row.to_vec()));
             }
         }
     }

@@ -22,9 +22,57 @@ pub(super) struct Cache {
     /// Per head and deep row `exp(s) / Z`, so its probability is g times this; kept at g = 0
     /// for the gate's gradient.
     pub deep_weights: Vec<f32>,
+    /// Per deep row its rope distance; empty when the rows sit at the table's offsets.
+    pub distances: Vec<usize>,
+    /// The deep row a match pointer names (exp/farsignal aux target and dL/dg split).
+    pub pointed: Option<usize>,
+}
+
+/// One visit's deep rows (newest first), their mass gate and, when any row sits off the offset
+/// table (exp/farsignal pointer rows), every row's true rope distance.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct DeepRows {
+    pub rows: Vec<f32>,
+    pub gate: f32,
+    pub distances: Vec<usize>,
+    /// The row a match pointer names, if any.
+    pub pointed: Option<usize>,
+}
+
+impl From<(Vec<f32>, f32)> for DeepRows {
+    fn from((rows, gate): (Vec<f32>, f32)) -> Self {
+        Self { rows, gate, ..Self::default() }
+    }
+}
+
+/// Rope distances must stay inside the 4096-entry rope table.
+const DISTANCE_LIMIT: usize = 4096;
+
+/// Refuses per-row distances that disagree with the row count or leave the rope table.
+pub(super) fn check_distances(deep: &DeepRows, width: usize) -> Result<()> {
+    anyhow::ensure!(
+        deep.distances.is_empty()
+            || (deep.distances.len() * width == deep.rows.len()
+                && deep.distances.iter().all(|d| *d < DISTANCE_LIMIT)),
+        "deep-row distances must match the rows and stay below {DISTANCE_LIMIT}"
+    );
+    Ok(())
+}
+
+/// Rope distance of row `pos` (window rows, then deep rows) under per-row `distances`.
+pub(super) fn row_distance(distances: &[usize], shallow: usize, pos: usize) -> usize {
+    match pos.checked_sub(shallow).and_then(|row| distances.get(row)) {
+        Some(distance) => *distance,
+        None => distance(shallow, pos),
+    }
 }
 
 impl Cache {
+    /// Rope distance of deep row `row` (its own distance when the visit carries them).
+    pub fn deep_distance(&self, row: usize) -> usize {
+        self.distances.get(row).copied().unwrap_or_else(|| deep_distance(row))
+    }
+
     /// Deep rows inside `probabilities`: all of them while the gate is open, none at g = 0.
     pub fn open_rows(&self, width: usize) -> usize {
         if self.gate == 0.0 {
@@ -53,7 +101,7 @@ pub(super) fn deep_distance(row: usize) -> usize {
 
 /// Attend from one evolving state to the shared byte-plus-position prefix.
 pub(super) fn forward(tile: &Tile, input: &[f32], memory: &[f32]) -> Result<Cache> {
-    forward_rows(tile, input, memory, (Vec::new(), 0.0))
+    forward_rows(tile, input, memory, DeepRows::default())
 }
 
 /// `forward` over the window rows then `deep` rows (newest first), each at its own distance,
@@ -63,8 +111,11 @@ pub(super) fn forward_rows(
     tile: &Tile,
     input: &[f32],
     memory: &[f32],
-    (deep, gate): (Vec<f32>, f32),
+    deep: impl Into<DeepRows>,
 ) -> Result<Cache> {
+    let deep = deep.into();
+    check_distances(&deep, tile.geometry.width)?;
+    let DeepRows { rows: deep, gate, distances, pointed } = deep;
     if deep.is_empty() {
         if let Some(res) = super::gpu_attention::try_attention_forward(tile, input, memory) {
             return res;
@@ -90,7 +141,7 @@ pub(super) fn forward_rows(
         norm::scale_in_place(&mut score_vector, score_scale)?;
         let score = |pos: usize, row: &[f32]| {
             if rope {
-                super::positions::rope_dot(row, &score_vector, distance(shallow, pos))
+                super::positions::rope_dot(row, &score_vector, row_distance(&distances, shallow, pos))
             } else {
                 dot(row, &score_vector)
             }
@@ -136,6 +187,8 @@ pub(super) fn forward_rows(
         deep,
         gate,
         deep_weights,
+        distances,
+        pointed,
     })
 }
 

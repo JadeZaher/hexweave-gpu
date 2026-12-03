@@ -15,7 +15,7 @@ use std::time::Instant;
 pub(in crate::causal) struct Visit<'a> {
     pub input: &'a [f32],
     pub memory: &'a [f32],
-    pub deep: (Vec<f32>, f32),
+    pub deep: super::super::attention::DeepRows,
     pub history: &'a [f32],
 }
 
@@ -73,7 +73,7 @@ impl Tile {
     ) -> Result<Vec<(Forward, Cache)>> {
         let clock = Instant::now();
         for visit in &visits {
-            self.check_visit(visit.input, visit.memory, &visit.deep.0, visit.history)?;
+            self.check_visit(visit.input, visit.memory, &visit.deep.rows, visit.history)?;
         }
         let inputs: Vec<&[f32]> = visits.iter().map(|visit| visit.input).collect();
         let memories: Vec<&[f32]> = visits.iter().map(|visit| visit.memory).collect();

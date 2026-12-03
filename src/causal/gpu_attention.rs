@@ -102,5 +102,7 @@ pub(super) fn forward_with_cuda(
         deep: Vec::new(),
         gate: 0.0,
         deep_weights: Vec::new(),
+        distances: Vec::new(),
+        pointed: None,
     })
 }

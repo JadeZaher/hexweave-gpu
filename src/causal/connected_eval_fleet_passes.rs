@@ -104,7 +104,7 @@ fn forward_step(
             memory: &prefix.memory,
             deep: match rows {
                 Some((batch, held)) if held.reads(depth) => batch.rows(held, &previous, (index, depth), gate),
-                _ => (Vec::new(), 0.0),
+                _ => Default::default(),
             },
             history,
         });

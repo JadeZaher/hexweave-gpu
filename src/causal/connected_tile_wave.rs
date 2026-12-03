@@ -85,10 +85,13 @@ pub(super) fn wave<S: TrainingSource>(
                 .coded(cache, seed_width, (&bytes, Some(&targets)))
         })
         .transpose()?;
+    if let Some(batch) = &batch {
+        batch.observe_pointers();
+    }
     let rows = batch.as_ref().zip(held.as_ref());
     let (walker, mut window) = walker(state, &options);
     let route = (revisions.as_slice(), walker, window.as_mut());
-    let (mut traces, reads, route) = forward(state, store, &options, route, (&windows, rows))?;
+    let (mut traces, reads, route, shadow) = forward(state, store, &options, route, (&windows, rows))?;
     walk::log_routes(state.anchors..state.anchors + length, &route.tiles);
     if let (Some(charges), Some(window)) = (state.walk.as_mut(), window) {
         charges.window = window;
@@ -105,6 +108,11 @@ pub(super) fn wave<S: TrainingSource>(
         })
         .collect::<Result<Vec<_>>>()?;
     phase_clock::tile_lap(phase_clock::TASK, started);
+    if let Some(shadow) = &shadow {
+        let targets: Vec<u8> = windows.iter().map(|w| w.target).collect();
+        let weights: Vec<f32> = windows.iter().map(|w| w.weight).collect();
+        shadow.observe(&state.shared, (&targets, &weights), &tasks, batch.as_ref())?;
+    }
     let clock = lap(phase_clock::GATHER, clock);
     let mean = windows.iter().map(|window| window.scale).sum::<f64>() / windows.len() as f64;
     let scale = rate_scale(&options, mean);
@@ -114,7 +122,7 @@ pub(super) fn wave<S: TrainingSource>(
     let losses = tasks.iter().map(|task| f64::from(task.loss)).sum::<f64>() / tasks.len() as f64;
     let baseline = state.walk.as_ref().map_or(0.0, |charges| charges.baseline);
     let advantage = (losses - baseline) as f32;
-    let (adjoints, updates) = backward(
+    let (adjoints, updates, fit) = backward(
         state,
         store,
         &options,
@@ -124,6 +132,10 @@ pub(super) fn wave<S: TrainingSource>(
         (&route, rate, advantage),
         clock,
     )?;
+    if let (Some(fit), Some(cache)) = (fit, held.as_mut()) {
+        let rate = options.farsignal.map_or(0.0, |f| f.synthetic_rate);
+        cache.synthetic.as_mut().map(|s| s.step(fit, rate));
+    }
     if let (Some(batch), Some(cache)) = (&batch, held.as_mut()) {
         let outputs: Vec<Vec<&[f32]>> = traces
             .iter()

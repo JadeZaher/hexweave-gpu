@@ -105,15 +105,16 @@ fn oracle_run_builds_the_same_rows_in_training_and_evaluation_and_round_trips() 
     forged.insert("connected.json".into(), serde_json::to_vec(&record)?);
     assert!(State::restore(&forged, geometry, Topology::built(), SEED).is_err());
     for source in ["oracle", "final_next"] {
-        run_through_the_public_entry(source)?;
+        public_run(source, serde_json::Value::Null, true)?;
     }
     Ok(())
 }
 
 /// `hexweave train` on a tiny corpus: initial evaluation, two waves each followed by a
 /// checkpoint and an evaluation, and the final evaluation. Evaluation's story samples are free
-/// generation, which has no target for an oracle or next-byte row, so they are skipped.
-fn run_through_the_public_entry(source: &str) -> Result<()> {
+/// generation, which has no target for an oracle or next-byte row, so they are skipped
+/// (`refused`); other sources, with any `farsignal` settings, keep them.
+pub(super) fn public_run(source: &str, farsignal: serde_json::Value, refused: bool) -> Result<()> {
     use super::super::core_config::Config;
     use super::super::geometry::TILES;
     use super::super::storage_paths::digest;
@@ -138,15 +139,15 @@ fn run_through_the_public_entry(source: &str) -> Result<()> {
         "connected":{"precision":"fp32","lanes":2,"workers":2,"credit_mode":"anchor_exact",
             "route_training":"sweep","wave_order":"tile","anchor_batch":8,"memory_lag":8,
             "history":false,"prefix_conv":true,"rope":true,"log_spans":true,"deep_rows":4,
-            "deep_far":true,"deep_source":source,"deep_rows_credit":false}}))?;
+            "deep_far":true,"deep_source":source,"deep_rows_credit":false,"farsignal":farsignal}}))?;
     config.geometry = Some(Geometry { context: window, ..Geometry::fixture() }.into());
     let report = super::super::connected_train::run(&config);
     let _ = std::fs::remove_dir_all(&out);
     let report = report?;
     assert_eq!((report["terminal"].as_str(), report["anchors"].as_u64()), (Some("completed"), Some(16)));
     let eval = &report["eval"];
-    assert_eq!(eval["requested_samples"].as_u64(), Some(0), "{source}");
-    assert_eq!(eval["samples_refused_by_deep_source"].as_bool(), Some(true), "{source}");
+    assert_eq!(eval["requested_samples"].as_u64() == Some(0), refused, "{source}: {eval}");
+    assert_eq!(eval["samples_refused_by_deep_source"].as_bool(), Some(refused), "{source}");
     assert!(eval["dev_bits_per_byte"].as_f64().is_some_and(f64::is_finite), "{source}: dev scoring ran");
     Ok(())
 }
@@ -175,7 +176,7 @@ fn final_next_rows_hold_the_state_plus_the_embedding_of_the_byte_that_followed_i
         gate.kind = (0..width).map(|c| c as f32 / 100.0).collect();
         gate.table = (0..256 * width).map(|i| ((i * 7) % 13) as f32 / 13.0).collect();
         let batch = Batch::windowed(&cache, vec![reader as u64], vec![false], &[500])?;
-        let rows = batch.rows(&cache, &[], (0, 5), &gate).0;
+        let rows = batch.rows(&cache, &[], (0, 5), &gate).rows;
         assert_eq!(rows.len(), 4 * width);
         for (row, offset) in [34usize, 36, 38, 40].iter().enumerate() {
             let source = reader - offset;

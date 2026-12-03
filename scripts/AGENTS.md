@@ -99,6 +99,22 @@ meaning. The owner does not quantize, migrate, or reinterpret its payloads.
 files' sizes and SHA-256s and the source path, size and SHA-256. The leading
 fragment before the first separator is dropped. Output goes under `work/`.
 
+## Honey far-context probes (proxy score)
+
+`honey_proxy_score.py` (brought onto exp/farsignal from `a3753e8` with
+`honey_proxy_corpus.py`) measures far lookup on the synthetic `copyfar` and `bind`
+proxies from fresh seed-3 records generated in-process; seeds 1 and 2 are refused
+and no `heldout.txt` is read. Headline families are `copyfar-in-record` and
+`bind-in-record` (truth and distractor both occur once in context, chance 50
+percent); `accuracy_all` pools every family. With `--pointer-n N` (exp/farsignal,
+also `--pointer-reach`, `--pointer-shift`) each item gets a pointer class under the
+trainer's matcher rules (`src/causal/AGENTS.md` §Far signal): `pointer-correct`
+(the nearest far match is followed by the answer), `pointer-wrong` (it is not) or
+`uncovered`, and every family row plus the headline is split by class
+(`headline_by_pointer`, `by_family_pointer`). The class reads the item context only:
+the preamble, stream cuts and the 256-candidate chain bound are not modelled, so it
+can differ from what the run saw near those edges.
+
 ## Windows resource helpers
 
 `owner_resources.py` samples host memory and the child's working set and builds

@@ -173,6 +173,13 @@ pub(super) struct Options {
     pub log_spans: bool,
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub window_curriculum: bool,
+    /// exp/farsignal match pointers, far-adjoint predictor and far gain; absent when off.
+    #[serde(
+        default,
+        deserialize_with = "super::connected_farsignal::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub farsignal: Option<super::connected_farsignal::Farsignal>,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -239,6 +246,7 @@ impl Default for Options {
             prefix_landmark: false,
             log_spans: false,
             window_curriculum: false,
+            farsignal: None,
         }
     }
 }
@@ -307,6 +315,7 @@ impl Options {
         super::connected_prefix_conv::validate_options(self)?;
         super::connected_trace::validate(self)?;
         super::connected_deep::validate(self)?;
+        super::connected_farsignal::validate(self)?;
         self.validate_paging_and_replay()
     }
 

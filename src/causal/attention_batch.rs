@@ -2,7 +2,7 @@
 //! `attention::forward_rows` / `attention_reverse::backward`; see CONNECTED.md §Batched visits.
 
 use super::attention::{
-    deep_distance, distance, dot, gated_softmax, mass_weights, weighted_sum, Cache,
+    check_distances, dot, gated_softmax, mass_weights, row_distance, weighted_sum, Cache, DeepRows,
 };
 use super::attention_reverse::{add_prefix, gate_gradient, score_adjoint, DeepSink};
 use super::norm;
@@ -23,9 +23,13 @@ pub(super) fn forward(
     tile: &Tile,
     inputs: &[&[f32]],
     memories: &[&[f32]],
-    deeps: Vec<(Vec<f32>, f32)>,
+    deeps: Vec<DeepRows>,
 ) -> Result<Vec<Cache>> {
     let (d, h, n) = (tile.geometry.width, tile.geometry.heads, inputs.len());
+    deeps.iter().try_for_each(|deep| check_distances(deep, d))?;
+    let pointed: Vec<Option<usize>> = deeps.iter().map(|deep| deep.pointed).collect();
+    let (deeps, mut distances): (Vec<(Vec<f32>, f32)>, Vec<Vec<usize>>) =
+        deeps.into_iter().map(|deep| ((deep.rows, deep.gate), deep.distances)).unzip();
     let (k, scale) = (d / h, (d as f32).sqrt().recip());
     let score_scale = scale / (k as f32).sqrt() * super::tuning::current().attention_scale;
     let rope = super::tuning::current().rope;
@@ -60,7 +64,7 @@ pub(super) fn forward(
             let vector = &vectors[p];
             let score = |pos: usize, row: &[f32]| {
                 if rope {
-                    super::positions::rope_dot(row, vector, distance(shallow, pos))
+                    super::positions::rope_dot(row, vector, row_distance(&distances[p], shallow, pos))
                 } else {
                     dot(row, vector)
                 }
@@ -122,6 +126,8 @@ pub(super) fn forward(
             deep,
             gate,
             deep_weights: weights,
+            distances: std::mem::take(&mut distances[caches.len()]),
+            pointed: pointed[caches.len()],
         });
     }
     Ok(caches)
@@ -220,7 +226,7 @@ fn heads_backward(
         let mut vector = vec![0.0; d];
         if rope {
             for (pos, (row, &value)) in rows().zip(&score).enumerate() {
-                let dist = distance(shallow, pos) as isize;
+                let dist = row_distance(&cache.distances, shallow, pos) as isize;
                 super::positions::rope_add_scaled(&mut vector, row, value, -dist);
             }
         } else {
@@ -263,7 +269,7 @@ fn heads_backward(
             *deep.gate += gate_gradient(cache, head, (rows, probabilities), summary);
             if open > 0 {
                 let parts = (&score[shallow..], &probabilities[shallow..]);
-                add_prefix(deep.rows, parts, key, summary, deep_distance);
+                add_prefix(deep.rows, parts, key, summary, |row| cache.deep_distance(row));
             }
         }
     }

@@ -229,7 +229,7 @@ impl State {
             context: super::connected_context::fresh(geometry, options),
             gate: super::connected_context_gate::fresh(options),
             prefix_conv: super::connected_prefix_conv::fresh(geometry, options),
-            deep: super::connected_deep::fresh(options, tiles),
+            deep: super::connected_deep::fresh_state(options, tiles, (geometry.width, seed)),
             walk: super::connected_walk::fresh(options, topology),
         };
         if options.precision.uses_float_forward() {

@@ -1,6 +1,6 @@
 //! Adjoint of factored single-query attention; see STUDY.md.
 
-use super::attention::{deep_distance, distance, dot, weighted_sum, Cache};
+use super::attention::{dot, row_distance, weighted_sum, Cache};
 use super::norm;
 use super::tile::Tile;
 use super::tile_gradients::{self as grad, TileGradients, K, O, Q, V};
@@ -130,7 +130,7 @@ fn head_backward(
     let rope = super::tuning::current().rope;
     if rope {
         for (pos, (row, &score)) in rows().zip(&scores).enumerate() {
-            let dist = distance(shallow, pos) as isize;
+            let dist = row_distance(&cache.distances, shallow, pos) as isize;
             super::positions::rope_add_scaled(&mut score_vector_adjoint, row, score, -dist);
         }
     } else {
@@ -170,7 +170,7 @@ fn head_backward(
         if open > 0 {
             let (scores, probabilities) = (&scores[shallow..], &probabilities[shallow..]);
             let parts = (scores, probabilities);
-            add_prefix(deep.rows, parts, key, &summary_adjoint, deep_distance);
+            add_prefix(deep.rows, parts, key, &summary_adjoint, |row| cache.deep_distance(row));
         }
     }
     Ok(query)
@@ -192,8 +192,14 @@ pub(super) fn gate_gradient<'a>(
     let rows = cache.deep.len() / summary.len();
     let weights = &cache.deep_weights[head * rows..(head + 1) * rows];
     let deep = cache.deep.chunks_exact(summary.len()).zip(weights);
-    deep.map(|(row, q)| f64::from(*q) * (f64::from(dot(row, summary)) - mean))
-        .sum()
+    let terms: Vec<f64> = deep
+        .map(|(row, q)| f64::from(*q) * (f64::from(dot(row, summary)) - mean))
+        .collect();
+    let total = terms.iter().sum();
+    if let Some(pointed) = cache.pointed.and_then(|row| terms.get(row)) {
+        super::connected_farsignal::telemetry::observe_gate_split(*pointed, total - pointed);
+    }
+    total
 }
 
 pub(super) fn score_adjoint<'a>(

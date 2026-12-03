@@ -50,7 +50,7 @@ fn final_rows_are_the_last_tile_output_at_every_depth_with_exact_detached_gradie
     gate.gate = 0.5;
     gate.kind = vector(7, width).iter().map(|v| 0.1 * v).collect();
     for depth in [0, 7, TILES - 1] {
-        let rows = batch.rows(&cache, &[], (0, depth), &gate).0;
+        let rows = batch.rows(&cache, &[], (0, depth), &gate).rows;
         for (row, position) in positions.iter().enumerate() {
             let last = &outputs[*position][TILES - 1];
             let want: Vec<f32> = last.iter().zip(&gate.kind).map(|(o, t)| o + t).collect();
@@ -78,7 +78,7 @@ fn final_rows_are_the_last_tile_output_at_every_depth_with_exact_detached_gradie
             .sum())
     };
     let rows = batch.rows(&cache, &[], (0, 0), &gate);
-    let mut sink = (vec![0.0; rows.0.len()], 0.0);
+    let mut sink = (vec![0.0; rows.rows.len()], 0.0);
     let (_, frame) = tile.forward_deep(&input, &memory, rows, &history)?;
     let sinks = (&mut sink.0[..], &mut sink.1);
     tile.backward_deep(&frame, &memory, &history, &upstream, None, sinks, None)?;
@@ -243,7 +243,7 @@ fn final_next_table_gradient_and_checkpoint_bundle_round_trip() -> Result<()> {
         Ok(output.iter().zip(&upstream).map(|(o, u)| f64::from(o * u)).sum())
     };
     let rows = batch.rows(&cache, &[], (0, 0), &gate);
-    let mut sink = (vec![0.0; rows.0.len()], 0.0);
+    let mut sink = (vec![0.0; rows.rows.len()], 0.0);
     let (_, frame) = tile.forward_deep(&input, &memory, rows, &history)?;
     let sinks = (&mut sink.0[..], &mut sink.1);
     tile.backward_deep(&frame, &memory, &history, &upstream, None, sinks, None)?;

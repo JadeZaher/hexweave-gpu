@@ -128,7 +128,7 @@ fn far_gate_type_and_same_wave_source_gradients_match_finite_differences() -> Re
     gate.kind = vector(7, width).iter().map(|v| 0.1 * v).collect();
     let refs: Vec<&[f32]> = outputs.iter().map(Vec::as_slice).collect();
     let rows = batch.rows(&cache, &refs, (reader, 1), &gate);
-    let mut sink = (vec![0.0; rows.0.len()], 0.0);
+    let mut sink = (vec![0.0; rows.rows.len()], 0.0);
     let (_, frame) = tile.forward_deep(&input, &memory, rows, &history)?;
     tile.backward_deep(
         &frame,

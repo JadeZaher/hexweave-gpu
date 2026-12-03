@@ -11,10 +11,10 @@ impl Tile {
         &self,
         input: &[f32],
         memory: &[f32],
-        (deep, gate): (Vec<f32>, f32),
+        deep: impl Into<super::super::attention::DeepRows>,
         history: &[f32],
     ) -> Result<(Forward, Cache)> {
-        let cache = self.cache(input, memory, (deep, gate), history)?;
+        let cache = self.cache(input, memory, deep.into(), history)?;
         Ok((Self::visit(&cache), cache))
     }
 
@@ -42,6 +42,11 @@ impl Tile {
     /// The deep rows this visit attended (empty without deep rows).
     pub(in crate::causal) fn deep_rows(cache: &Cache) -> &[f32] {
         &cache.attention.deep
+    }
+
+    /// The visit's attention cache (exp/farsignal auxiliary loss).
+    pub(in crate::causal) fn attention_cache(cache: &Cache) -> &super::super::attention::Cache {
+        &cache.attention
     }
 
     /// Each open deep row's attention probability, averaged over heads (empty at gate 0).

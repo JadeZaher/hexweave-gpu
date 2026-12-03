@@ -139,7 +139,7 @@ pub(in crate::causal) fn fleet_bytes(
         super::super::connected_trace::COUNT + 1
     };
     // Deep rows: every frame may hold R gated rows, their probabilities and their adjoints.
-    let deep = options.deep_rows as usize;
+    let deep = options.deep_rows as usize + super::super::connected_farsignal::extra_rows(options);
     // Per frame: 18 counted width vectors plus one of slack for scalars and the window's inverse
     // row, 2 per head (score vectors and summaries), 5 FFN vectors,
     // the route heads (2 width + routes), attention probabilities, and the deep rows.
@@ -168,7 +168,8 @@ pub(in crate::causal) fn fleet_bytes(
     } else {
         0
     };
-    wave + (replays * (overlay + cache + lane_state) + scratch_bytes(geometry, topology) + table) as u64
+    let farsignal = super::super::connected_farsignal::bytes(options, (width, depths), (positions, replays));
+    wave + (replays * (overlay + cache + lane_state) + scratch_bytes(geometry, topology) + table + farsignal) as u64
 }
 
 /// Tile-sized f32 sets the estimate allows at once, an upper bound the dial tests check against the

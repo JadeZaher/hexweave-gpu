@@ -128,6 +128,8 @@ impl Cache {
                 deep: Vec::new(),
                 gate: 0.0,
                 deep_weights: Vec::new(),
+                distances: Vec::new(),
+                pointed: None,
             },
             normalized: rms(),
             ffn: ffn::Cache {

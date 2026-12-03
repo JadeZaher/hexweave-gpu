@@ -1,0 +1,90 @@
+//! Tile-local auxiliary attention loss on the deep-only softmax (exp/farsignal S1b); see
+//! AGENTS.md §Far signal.
+
+use super::super::attention::Cache;
+use super::super::norm;
+use super::super::tile::Tile;
+use super::super::tile_gradients::{self as grad, TileGradients, K, Q};
+use anyhow::{ensure, Result};
+
+/// One visit's unscaled aux loss `-mean_h log q_ptr` and mean pointed mass, adding its K and Q gradient into `gradients`.
+/// `L = -lambda mean_h log q_ptr`, `q = w / sum w` over the deep rows' ungated weights, so
+/// `dL/ds_i = lambda (q_i - 1[i = ptr]) / heads`. Tile-local: the query adjoint stops at Q,
+/// rows and the gate get nothing (None without a pointed row).
+pub(in crate::causal) fn backward(
+    tile: &Tile,
+    cache: &Cache,
+    lambda: f32,
+    gradients: &mut TileGradients,
+) -> Result<Option<(f64, f64)>> {
+    let (d, h) = (tile.geometry.width, tile.geometry.heads);
+    let rows = cache.deep.len() / d;
+    let Some(pointed) = cache.pointed.filter(|row| *row < rows) else { return Ok(None) };
+    let (k, scale) = (d / h, (d as f32).sqrt().recip());
+    let knobs = super::super::tuning::current();
+    let score_scale = scale / (k as f32).sqrt() * knobs.attention_scale;
+    let mut query_adjoint = vec![0.0; d];
+    let (mut loss, mut mass) = (0.0f64, 0.0f64);
+    for head in 0..h {
+        let weights = &cache.deep_weights[head * rows..(head + 1) * rows];
+        let total: f32 = weights.iter().sum();
+        ensure!(total.is_finite() && total > 0.0, "invalid deep-only softmax mass");
+        let q: Vec<f32> = weights.iter().map(|w| w / total).collect();
+        loss -= f64::from(q[pointed].max(f32::MIN_POSITIVE)).ln();
+        mass += f64::from(q[pointed]);
+        let mut vector = vec![0.0; d];
+        for (row, (values, probability)) in cache.deep.chunks_exact(d).zip(&q).enumerate() {
+            let target = if row == pointed { 1.0 } else { 0.0 };
+            let delta = lambda * (probability - target) / h as f32;
+            if knobs.rope {
+                let distance = cache.deep_distance(row) as isize;
+                super::super::positions::rope_add_scaled(&mut vector, values, delta, -distance);
+            } else {
+                vector.iter_mut().zip(values).for_each(|(v, x)| *v += delta * x);
+            }
+        }
+        norm::finite(&vector)?;
+        let start = head * k;
+        let mut query = tile.project_rows(K, start, k, &vector)?;
+        norm::scale_in_place(&mut query, score_scale)?;
+        let keys = &mut gradients.values[K][start * d..(start + k) * d];
+        grad::add_outer(keys, &cache.query[start..start + k], &vector, score_scale)?;
+        query_adjoint[start..start + k].copy_from_slice(&query);
+    }
+    grad::outer(Some(gradients), Q, &query_adjoint, &cache.normalized.values, scale)?;
+    let heads = h as f64;
+    Ok(Some((loss / heads, mass / heads)))
+}
+
+/// The Frobenius norms of a gradient's K and Q matrices.
+pub(in crate::causal) fn key_query_norms(gradients: &TileGradients) -> [f64; 2] {
+    [K, Q].map(|m| gradients.values[m].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt())
+}
+
+/// One tile's aux terms over the wave's visits in position order, added to its sum without
+/// counting visits (so the batched and per-visit backward stay equal); logs the pointed mass,
+/// the aux loss and |aux| / |main| for K and Q. At lambda 0 only the mass is observed.
+pub(in crate::causal) fn wave_terms<'a>(
+    tile: &Tile,
+    caches: impl Iterator<Item = &'a super::super::tile::Cache>,
+    lambda: f32,
+    sum: &mut super::super::connected_lane_apply::Accumulator,
+) -> Result<()> {
+    let mut aux = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
+    let mut any = false;
+    for cache in caches {
+        if let Some((loss, mass)) = backward(tile, Tile::attention_cache(cache), lambda, &mut aux)? {
+            super::telemetry::observe_aux(mass, loss);
+            any = true;
+        }
+    }
+    if !any || lambda == 0.0 {
+        return Ok(());
+    }
+    if let Some(main) = sum.peek(tile.id).map(key_query_norms) {
+        let terms = key_query_norms(&aux);
+        let ratio = |a: f64, m: f64| if m > 0.0 { a / m } else { 0.0 };
+        super::telemetry::observe_ratio(ratio(terms[0], main[0]), ratio(terms[1], main[1]));
+    }
+    sum.add_terms(tile.id, &aux)
+}

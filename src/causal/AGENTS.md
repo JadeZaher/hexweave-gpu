@@ -227,6 +227,48 @@ of the tile before the reader. It needs `deep_far`, `deep_rows_credit: false` an
   `connected_deep.rs` (cache), `connected_deep_wave.rs` (`Credit`), `connected_tile_wave_backward.rs`
   and the predictor's training input.
 
+## Far signal (exp/farsignal)
+
+Opt-in `connected.farsignal: {...}` (`connected_farsignal*.rs`); absent, `{}` or all-off knobs
+normalize to `None`, so the options identity and every default path are unchanged (an off
+object with a non-default knob is refused, not dropped). Needs `deep_rows`. Design and the
+critic amendments: `EXPERIMENT.md` at the repository root.
+
+- Match pointers (S1, `pointer_n` > 0): `Batch::coded` runs an LZ77 hash-chain matcher
+  (`connected_farsignal_match.rs`) over the cache's rolling byte `history` (each cached
+  position's own byte, i.e. its window's last; same length and clears as the cached rows) plus
+  the batch, so training, replay evaluation, the completion probe and generation share it. For
+  reader t the n bytes ending at t are looked up; the nearest earlier occurrence ending at s with
+  `t - (s + shift) >= FAR_FROM` (33) wins, `shift` 1 for `previous`/`final` rows (the row must
+  hold the byte after the match), 0 for `oracle`/`final_next` (the row already encodes it). A
+  stream start cuts the search; a final-state cache never takes a same-wave source (`near`).
+  Reasons: covered, none, near, beyond_reach, decoy_failed. The chain walk stops at 256
+  candidates (zlib's bound). `pointer_reach` widens the cache (`reach_of`, admission).
+- `pointer_rows: add` appends the pointed row after the fixed rows; `off` keeps the fixed rows
+  and the pointer only names an aux target when it coincides with a fixed far row. Every deep
+  row's true rope distance rides in `attention::DeepRows.distances` through `forward_rows`, the
+  batched forward and both reverses (`attention::Cache.distances`, empty = the offset table);
+  distances >= 4096 are refused.
+- `pointer_aux` (lambda): tile-local loss `-lambda mean_h log q_ptr` on the deep-only softmax
+  `q = w / sum w` of the ungated weights, so it trains K and Q with the gate closed; its terms
+  join the tile's sum without counting a visit (`Accumulator::add_terms`), after the main terms,
+  in both the batched and per-visit backward, so they stay bitwise equal. No adjoint leaves Q;
+  rows, gate and V get nothing from it (V never sees deep rows while g = 0).
+- `pointer_decoy`: the control arm points at a non-matching position, a distance drawn by keyed
+  hash from the batch's real pointer distances (same distribution), else uniform in range.
+- S2 (`synthetic_rank` > 0) is MEASURE-ONLY: per producer depth (one for final states)
+  `M(o) = U V^T o`, U zero and V seeded so `M o` starts at 0. Cached rows' real adjoints from
+  `Credit::add` (none at g = 0) are scored with the wave-start M before any step (out of sample:
+  explained variance `1 - sum|a - Mo|^2 / sum|a|^2`, cosine), accumulated in f64 in
+  deterministic order, and one Adam step follows the whole wave's backward. State lives in the
+  deep cache only when on; `synthetic_scale` must be 0 (injection deferred until EV > 0).
+- `far_gain_samples`: evenly spaced positions rerun the path with no deep rows, reusing each
+  tile's history read (an approximation: the memory read is not recomputed for the closed
+  state); gain = closed loss minus real loss in bits, split covered/uncovered.
+- Telemetry (`deep.farsignal` in the interval report; thread-local so parallel runs never mix):
+  coverage by reason, mean deep-only q on the pointed row, unscaled aux loss, |aux|/|main| for
+  K and Q per tile step, dL/dg summed for the pointed row vs the rest, S2 EV/cosine, far gain.
+
 ## Oracle deep rows and key diagnostics
 
 `connected.deep_source: "oracle"` is a DIAGNOSTIC, not a model feature: the far row of source

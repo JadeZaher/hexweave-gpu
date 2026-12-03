@@ -163,7 +163,7 @@ fn collect(
         // The probe measures the sweep path; walk runs are refused below.
         let walker = super::super::connected_walk::Walker::new(probe.topology, None, None);
         let sweep = (revisions.as_slice(), walker, None);
-        let (traces, _, _) = forward(probe, store, &options, sweep, (&windows, None))?;
+        let (traces, _, _, _) = forward(probe, store, &options, sweep, (&windows, None))?;
         for (trace, window) in traces.iter().zip(&windows) {
             samples.loss += f64::from(probe.shared.task(&trace.output, window.target)?.loss);
             // Depth curve: the readout of the state after j tiles (frame j's input; j = tiles

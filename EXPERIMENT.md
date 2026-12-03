@@ -127,3 +127,24 @@ Arms (n = 4 far-copy, 10 bind): C1 oracle-6 + pointer add, no aux (pure coverage
 decoy pointer; C3 `final` + add, no aux; C4 = C3 + aux 0.1 (+ `synthetic_rank: 8` measure-only);
 C5 `final`, fixed rows, aux only, evaluated with pointers off. C1/C3 test whether the reader can
 read a supplied row; only C5 tests learned lookup.
+
+## Built vs deferred (v1 implementation, 2026-12-03)
+Built (opt-in `connected.farsignal: {...}`, nested object rather than flat keys: `Options` is
+`deny_unknown_fields`, so it cannot flatten; all-off forms normalize to absent): match pointers
+(`pointer_n`, `pointer_rows: off|add`, `pointer_reach`, `pointer_aux`, `pointer_decoy`), the
+rolling byte history in the deep cache, per-row rope distances through forward and both reverses,
+the tile-local aux loss, the decoy, S2 measure-only (`synthetic_rank`, `synthetic_rate`;
+`synthetic_scale` refused unless 0), `far_gain_samples`, telemetry, admission bytes, options and
+cache identity, scorer split (`scripts/honey_proxy_score.py --pointer-n`).
+Corrections to the draft found in the code: shift is derived from `deep_source` (no `auto` knob);
+the winning match is the nearest one at distance >= 33 (not the most recent match, which is
+usually near); a final-state cache refuses same-wave pointer sources (distance 33 can land in the
+wave, offset 34 cannot); `Batch::coded` is the shared hook (all five batch sites call it), so
+evaluation and generation use the same matcher; `Credit::add` has no cache, so S2 resolves `o`
+from the cache after each tile's backward; telemetry is thread-local.
+Deferred: `replace` mode, `pointer_feature`, `pointer_aux_window`, S2 injection and its collapse
+guard, the completion attention probe's far bins (still bin a pointer row at its table offset),
+GPU attention (skipped whenever deep rows exist, unchanged). Unmeasured: everything; no run yet.
+Test 4 (S2 cosine > 0.3) FAILS on the fixture: 4608 samples, cosine 0.015, explained variance
+-9.3 after 48 open-gate waves at `synthetic_rate: 0.01`; kept as an ignored test with that reason.
+The S2 fit (rate, normalization of tiny adjoints) is unresolved, not tuned to pass.

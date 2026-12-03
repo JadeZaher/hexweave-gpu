@@ -8,7 +8,7 @@ use super::connected_store::Store;
 use super::connected_update::{self, Mode, UpdateMetrics};
 use super::norm;
 use super::tile_gradients::TileGradients;
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// Per-tile sums of read-only local gradients and their contribution counts for one phase;
 /// grown to the highest tile touched (tiles past it hold nothing).
@@ -52,6 +52,22 @@ impl Accumulator {
         self.reserve(tile);
         self.exact[tile] = true;
         self.add(tile, gradient)
+    }
+
+    /// `tile`'s running sum, if any (exp/farsignal aux/main ratio).
+    pub fn peek(&self, tile: usize) -> Option<&TileGradients> {
+        self.sums.get(tile)?.as_ref().map(|(sum, _)| sum)
+    }
+
+    /// Adds extra loss terms (exp/farsignal aux) to `tile`'s existing sum without counting a
+    /// visit, so the mean divides them by the wave's positions.
+    pub fn add_terms(&mut self, tile: usize, terms: &TileGradients) -> Result<()> {
+        let (sum, _) = self.sums.get_mut(tile).and_then(Option::as_mut).context("aux terms need a tile sum")?;
+        // The aux loss only reaches the key and query projections.
+        for matrix in [super::tile_gradients::K, super::tile_gradients::Q] {
+            norm::add(&mut sum.values[matrix], &terms.values[matrix])?;
+        }
+        Ok(())
     }
 
     /// `tile`'s exact running sum for direct accumulation of `visits` more visits (zeros when
