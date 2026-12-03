@@ -2092,3 +2092,52 @@ its items are unverified):
 - Next: copyfar baseline and deepest-state at 196,608; oracle-key and final-plus-next-byte key
   arms (`exp/keycheck`) on both tasks, read by answer-span accuracy. Oracle keys decide
   whether the reader or the keys are the limit.
+
+### 23.13 Answer-span scores, oracle keys, optimizer arms, and what the walk arms tested (2026-12-02 to 2026-12-03)
+**Answer-span accuracy** (`scripts/honey_proxy_score.py`; fresh generator seed, true answer
+against a same-length distractor; 7 tiles, 196,608 anchors; chance is about 50%). "In record":
+the distractor is another payload or object of the same record. "Absent": the distractor never
+appears, so preferring any string seen earlier would score 100%.
+| Arm | Far-copy in record | Far-copy absent | Binding in record | Binding absent |
+|---|---|---|---|---|
+| Baseline | 112/226 | 189/374 | 61/127 | 36/72 |
+| Far rows, previous tile | 36/72 | 66/128 | 60/127 | 38/72 |
+| Far rows, deepest state | 111/226 | 199/374 | 64/127 | 33/72 |
+| Oracle keys (6 context bytes + next byte) | 107/226 | 189/374 | 91/184 | 58/113 |
+| Final state + next byte | 107/226 | 196/374 | 89/184 | 60/113 |
+Held-out bits per byte for the last two rows: far-copy 4.672 and 4.669, binding 0.553 and 0.541
+(context-blind 4.593 and 0.423).
+- **No arm shows far lookup, including the oracle-key arm.** The largest deviation is 199/374
+  (1.2 standard errors). Even the copy-anything case is at chance.
+- **Reading:** with keys supplied from the text itself the reader still learns no lookup in
+  196,608 anchors, so key quality is not the only limit; the reader's training signal is.
+  Caveat for binding: 6 context bytes cover only the last letter of the name (16-byte arm
+  queued). Rows were detached (`deep_rows_credit: false`) in all of these arms.
+- First launch of the oracle and next-byte arms failed before the first wave: evaluation
+  samples are free generation, which has no target byte. Evaluations of such runs now skip
+  samples (`samples_refused_by_deep_source`); the run-entry test covers both sources.
+
+**Optimizer arms** (`exp/keyadam`, s6 setting, 98,304 anchors, 19 tiles):
+| Arm | 65,536 | 98,304 |
+|---|---|---|
+| beta1 0.9 (default) | 2.457 | 2.260 (bit-identical to s6) |
+| beta1 0.99 | 2.665 | 2.390 |
+| beta1 0.99, `adam_rate_match` | 2.783 | 2.604 |
+- **A longer first moment is a failed experiment at this setting**, with and without the
+  step-size correction. Telemetry at the default, mid-run: the first moment's cosine with the
+  next gradient is -0.01, consecutive gradients -0.004, step signal over its noise floor 1.02.
+  A tile's own gradient history does not predict its next gradient at wave 32.
+- This arm is not the owner's forecast (2026-12-03: a region-held, learned prediction of the
+  next geometrically distinct tile set's transformations, trained on its error, sampled, and
+  entering the applied update; with weight transformations swapped across groups and bytes
+  routed non-monotonically: different paths, early exit, different directions).
+
+**What the walk arms (23.7) tested.** One route per wave shared by all 32 positions
+(`connected_tile_wave.rs:82`), exactly 7 tiles, halting never legal
+(`connected_walk_route.rs:127`); l1, l2 and l5 all used `walk_visits: 7` and differed in
+`route_inversion` / `route_turn`. The turn needs wedge charge x 6 above 1.96 and the logged
+charge peaked near 1.11, so it never fired: l2 and l5 computed the same routes. The arms also
+ran at the older rates with rate scaling on (fair reference 2.516, not 2.260) and trained
+about a third of the tile updates per anchor. They are not a test of per-byte paths or early
+exit. Queued: `walk_visits: 19` on the s6 setting. Per-position routes with learned early exit
+in the wave trainer are unbuilt; the older per-position route is `core_route.rs` (`exp/routing`).
