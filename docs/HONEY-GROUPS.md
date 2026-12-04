@@ -2192,3 +2192,22 @@ not been re-reviewed.
 - **Not yet run:** direction-only at full coverage (`br-a2`), exit cost (`br-c`), every
   route-signal arm and every far-read arm. A stray character in the queued binary paths
   halted the queue for eight hours on 2026-12-03; it was restarted at 16:44.
+
+**Far-read arms with match-pointer rows (2026-12-03, `exp/farsignal`, 196,608 anchors).**
+The oracle row (source hidden state plus the next byte) is added at the nearest earlier match
+of the current 4-byte (far-copy) or 10-byte (bind) context, with its true distance.
+
+| Task | Baseline | Pointer rows (c1) | Decoy rows (c2) | Answer spans, pointer correct (c1) |
+|---|---|---|---|---|
+| Far-copy | 4.668 | 4.673 | 4.672 | 37 of 72 |
+| Bind | 0.524 | 0.525 | 0.527 | 41 of 100 |
+
+- The pointed row carried the correct next byte in 890 of 972 training checks (far-copy) and
+  4,310 of 4,754 (bind), so coverage (23.13 correction) is no longer the limit.
+- Attention mass on the pointed row stayed between 0.028 and 0.036 for the whole run on all
+  four arms; uniform over the 33 far rows is 0.030. The reader never learns to select the row
+  that holds the answer, and far gain on covered positions stays within noise of zero.
+- Reading: with the answer present and addressable, the next-byte loss alone gives the
+  reader's key and query matrices no usable signal to select a far row. Arm c6 (oracle pointer
+  rows plus the tile-local attention target, `pointer_aux: 0.1`) was added to test that
+  directly and runs ahead of c4 and c5.
