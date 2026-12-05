@@ -2211,3 +2211,40 @@ of the current 4-byte (far-copy) or 10-byte (bind) context, with its true distan
   reader's key and query matrices no usable signal to select a far row. Arm c6 (oracle pointer
   rows plus the tile-local attention target, `pointer_aux: 0.1`) was added to test that
   directly and runs ahead of c4 and c5.
+
+**Attention target: selection is learned, use is not (2026-12-04).** Remaining far-read arms
+at 196,608 anchors. "Target" is the tile-local attention target `pointer_aux: 0.1` on the
+reader's key and query matrices.
+
+| Arm | Bind: attention on pointed row | Bind bits/byte | Bind answer spans (pointer correct) | Far-copy bits/byte | Far-copy answer spans |
+|---|---|---|---|---|---|
+| Baseline | n/a | 0.524 | n/a | 4.668 | 112 of 226 |
+| c1 oracle rows | 0.03 | 0.525 | 41 of 100 | 4.673 | 37 of 72 |
+| c6 oracle rows + target | 0.5 to 0.65 | 0.529 | 43 of 100 | 4.671 | 35 of 72 |
+| c3 deepest-state rows | not read | 0.541 | not scored | 4.667 | not scored |
+| c4 deepest-state rows + target | about 0.6 | 0.528 | not scored | 4.669 | not scored |
+| c5 target only, no pointer row | 0.13 to 0.15 | 0.526 | not scored | 4.669 | not scored |
+
+- The target moves attention on the pointed row from uniform (0.03) to above 0.5 on bind
+  within about 65,000 anchors (0.2 by 17,000); far-copy is noisier (0.04 to 0.2 in c6, up to
+  0.70 in c4).
+- Far gain on covered positions stays at 0.00 to 0.03 nats and answer spans stay at chance.
+  The reader selects the row that holds the answer and the prediction does not change.
+- Reading: selecting a far row and using what is read are separate credit problems. A local
+  target solves the first. Nothing yet trains the consumers of the read value.
+- The S2 predictor of the dropped far-row correction explained no variance in real runs
+  (cosine 0.012 and 0.001, explained variance about 0), so injection is not justified.
+
+**Route-signal arms (s6 setting, 98,304 anchors, one seed).** Free exit 2.641; telemetry-only
+control 2.641 (identical); exit cost (`br-c`) 2.636; far-gain reward 2.640; far-gain placebo
+2.618; value table 2.611; value table with bonus 2.605; content prior 2.625; direction only at
+full coverage (`br-a2`) 2.318 against sweep 2.260 and shared walk 2.422. Measured far gain at
+exit is about zero, so the far-gain reward has nothing to select on; the placebo beating the
+real reward by 0.022 puts single-seed noise for these arms above the 0.005 band assumed.
+
+**Owner direction (2026-12-04):** "another way to simulate backprop is to do local anchors
+multiple times allowing tiles is by doing local training driven by look ups by existing
+weights that have endured training on the pass they are on - maybe using the shared memory
+region as well as the look up data from nearest weight measurement neighboors in other areas
+could drive the work". Next build: repeat passes on the same anchor, on the c6 setting, so
+consumers of the far read train against the already-updated reader.
