@@ -117,6 +117,13 @@ and short-K, so an interrupted run resumes. `--jobs` above 2 is refused. After
 timing the first uncached call, `--max-hours` aborts before launching the rest
 and writes no result. Result: `work/probes/forecast-s6-<checkpoint tail>.json`.
 
+`honey_pointer_headroom.py <train.txt>` measures what one far match pointer could buy on
+real training text: coverage, precision, and the bits per byte an ideal mixture saves over an
+order-k count model fitted on a disjoint slice (pointer weight fitted per bucket of the base
+model's probability of the pointed byte, so an upper bound for a single pointer). A pointer
+with n above the base order also brings longer context, not only far reach; compare at
+n <= order for the far-only share. It refuses any path containing `heldout`.
+
 `honey_proxy_score.py` measures far lookup on the synthetic `copyfar` and `bind`
 proxies (`honey_proxy_corpus.py`), where bits per byte hides it because only a few
 percent of bytes are far-determined. It generates fresh records in-process from

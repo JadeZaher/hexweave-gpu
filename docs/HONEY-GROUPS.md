@@ -2262,3 +2262,49 @@ Under `anchor_exact` the reader's value and output matrices, the FFN, later tile
 readout already receive the exact gradient through the read, scaled by that probability; the
 read is diluted, not stale. Next build therefore puts a gate-exempt pointer row (and the
 effective-probability telemetry) ahead of repeat passes.
+
+### 23.15 Open pointer gate: first far read that reaches held-out, and far-signal headroom (2026-12-04 to 2026-12-05)
+
+**Build.** `connected.farsignal.pointer_gate: "open"` (exp/farsignal `2f2e78f`, binary
+`farsignal-d30af484ad20`): the pointer row has constant gate 1, the other far rows keep the
+learned shared gate, and the row survives a shared gate of 0. The critic rejected the first
+plan (a zero gate dropped every deep row structurally; repeat passes cut from the build; a
+learned separate gate deferred; decoy must use the same gate mode; success criterion fixed
+in advance: answer spans clearly above 43 of 100 where the pointer is correct, decoy at
+chance, positive far gain). Independent review: no blockers. New telemetry
+`pointed_effective_mass` (the probability the forward uses) and `window_mass`.
+
+**Proxy results (7 tiles, 196,608 anchors, one seed; held-out bits/byte).**
+
+| Arm | Far-copy | Bind | Real attention | Far gain, covered (nats) | Answer spans, pointer correct |
+|---|---|---|---|---|---|
+| Baseline | 4.668 | 0.524 | - | - | - |
+| Shared gate + target (c6) | 4.671 | 0.529 | ~0.09 | ~0 | 35/72, 43/100 |
+| Open gate + target (g1) | 4.473 | 0.509 | 0.45 | 1.4-7.0, 0.1-1.0 | 146/146, 170/192 |
+| Open gate + target, decoy | 4.666 | 0.517 | 0.02 | 0.00 | -, 43/100 |
+| Open gate, no target (g0) | - | 0.520 | 0.05 | 0.0-0.3 | - |
+
+The criterion is met on both tasks. Far-copy fresh-payload spans are 254/254. The attention
+target is still required with the gate open. These are handed rows (`deep_source: "oracle"`,
+the answer byte is coded in the row): the result shows the value path carries a far read once
+the row is not diluted by the shared gate, not that the model learns the row content.
+Attention plateaus near 0.45; the telemetry is a mean over heads
+(`connected_farsignal_aux.rs:70-74`) and the target only selects among deep rows, so the
+plateau may be half the heads staying local (per-head telemetry not built).
+
+**Headroom on training text** (`scripts/honey_pointer_headroom.py`, train text only): bits
+per byte one far match pointer (distance 34..=reach) saves over an order-k count model with
+the mixing weight fitted after the fact (upper bound). TinyStories: 0.053 (n 4, reach 512)
+and 0.048 (reach 4,095) against order 5 at 1.585; 0.081 and 0.089 against order 3. Mixed
+TinyStories + WikiText: 0.127 and 0.208 against order 5 at 2.295; 0.135 and 0.220 against
+order 3. Coverage 0.36 / 0.67 and precision 0.63 / 0.62 on TinyStories at n 4. TinyStories
+holds little far signal (about four times the 0.013 seed noise of the s6 reference); the mixed
+corpus holds three to four times more and rewards reach.
+
+**Critic on the real-text matrix (2026-12-05):** no leak found (matcher and oracle row use
+no byte at or after the reader's target, `connected_farsignal_match.rs:85,139,160-164`,
+`connected_deep_oracle.rs:46-49`); the bar for a pointer arm is "far rows on, pointer off",
+not the reference without deep rows; second seed for any real-text gain under 0.03; a larger
+target weight cannot lift the plateau. The matcher's joined-stream risk is cleared by
+training telemetry on TinyStories: coverage 0.35 and precision 35/56, matching the direct
+measurement.
