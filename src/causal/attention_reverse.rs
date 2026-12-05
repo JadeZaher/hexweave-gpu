@@ -178,7 +178,9 @@ fn head_backward(
 
 /// `dL/dg` of one head: `sum_j q_j (c_j - c_mean)`, with `c = row . dL/dsummary`, `q_j =
 /// exp(s_j) / Z` and `c_mean` the probability-weighted mean over the attended rows; nonzero at
-/// g = 0, where the deep rows hold no probability.
+/// g = 0, where the deep rows hold no probability. A row held at gate 1 (`pointer_gate: open`)
+/// has `dp/dg` only through the normaliser, which the shared mean already carries, so it adds no
+/// term of its own.
 pub(super) fn gate_gradient<'a>(
     cache: &Cache,
     head: usize,
@@ -192,8 +194,13 @@ pub(super) fn gate_gradient<'a>(
     let rows = cache.deep.len() / summary.len();
     let weights = &cache.deep_weights[head * rows..(head + 1) * rows];
     let deep = cache.deep.chunks_exact(summary.len()).zip(weights);
+    let held = cache.open_pointer_row(summary.len());
     let terms: Vec<f64> = deep
-        .map(|(row, q)| f64::from(*q) * (f64::from(dot(row, summary)) - mean))
+        .enumerate()
+        .map(|(i, (row, q))| match held == Some(i) {
+            true => 0.0,
+            false => f64::from(*q) * (f64::from(dot(row, summary)) - mean),
+        })
         .collect();
     let total = terms.iter().sum();
     if let Some(pointed) = cache.pointed.and_then(|row| terms.get(row)) {

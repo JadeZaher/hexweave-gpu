@@ -130,6 +130,7 @@ impl Cache {
                 deep_weights: Vec::new(),
                 distances: Vec::new(),
                 pointed: None,
+                open_pointer: false,
             },
             normalized: rms(),
             ffn: ffn::Cache {

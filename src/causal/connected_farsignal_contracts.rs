@@ -38,16 +38,25 @@ fn off_forms_keep_the_default_identity_and_bad_knobs_are_refused() -> Result<()>
         json!({"pointer_n": 4, "pointer_reach": 4096}),
         json!({"synthetic_rank": 8, "synthetic_scale": 0.5}),
         json!({"pointer_n": 4, "pointer_aux": 2.0}),
+        json!({"pointer_n": 4, "pointer_gate": "open"}),
+        json!({"pointer_gate": "open"}),
     ];
     for bad in refused {
         assert!(farsignal(bad.clone()).and_then(|o| o.validate()).is_err(), "{bad}");
     }
+    // The gate mode is part of the identity only when open; open is admitted with `add` rows.
+    let shared = json!({"pointer_n": 4, "pointer_rows": "add"});
+    let open = json!({"pointer_n": 4, "pointer_rows": "add", "pointer_gate": "open"});
+    let (shared, open) = (farsignal(shared)?, farsignal(open)?);
+    assert!(open.validate().is_ok() && shared != open);
+    assert!(serde_json::to_value(&shared)?["farsignal"].get("pointer_gate").is_none());
+    assert_eq!(serde_json::to_value(&open)?["farsignal"]["pointer_gate"], "open");
     Ok(())
 }
 
 /// The last batch position's pointer for `own` after `history` (n 4, shift 1).
 fn last(history: &[u8], own: &[u8], starts: &[bool], (reach, decoy, batch): (u32, bool, bool)) -> (Option<Pointer>, Reason) {
-    let pointing = Pointing { n: 4, shift: 1, reach, decoy, add: true };
+    let pointing = Pointing { n: 4, shift: 1, reach, decoy, add: true, open: false };
     let history: VecDeque<u8> = history.iter().copied().collect();
     let keys: Vec<u64> = (0..own.len() as u64).map(|k| 1000 + k).collect();
     let held = (!history.is_empty()).then_some(&history);
@@ -92,7 +101,8 @@ fn per_row_distances_reach_forward_and_reverse_and_stay_in_the_rope_table() -> R
     let memory: Vec<f32> = (1..4).flat_map(|seed| vector(seed, width)).collect();
     let (input, history, upstream) = (vector(9, width), vec![0.0; width], vector(11, width));
     let rows: Vec<f32> = (20..23).flat_map(|seed| vector(seed, width)).collect();
-    let deep = |rows: Vec<f32>, distances: Vec<usize>| DeepRows { rows, gate: 0.6, distances, pointed: None };
+    let deep = |rows: Vec<f32>, distances: Vec<usize>| DeepRows { rows, gate: 0.6, distances, ..DeepRows::default() };
+    let cases = [(0.6, false, None), (0.0, true, Some(1)), (0.3, true, Some(1)), (0.3, false, Some(1))];
     // Explicit table offsets are the implicit table, bit for bit.
     let table = (0..3).map(|row| offset(true, row)).collect();
     let implicit = forward_rows(&tile, &input, &memory, deep(rows.clone(), Vec::new()))?;
@@ -100,22 +110,44 @@ fn per_row_distances_reach_forward_and_reverse_and_stay_in_the_rope_table() -> R
     let moved = vec![34, 36, 700];
     assert_ne!(implicit.probabilities, forward_rows(&tile, &input, &memory, deep(rows.clone(), moved.clone()))?.probabilities);
     assert!(forward_rows(&tile, &input, &memory, deep(rows.clone(), vec![34, 36, 4096])).is_err());
-    // The reverse rotates the moved row by its own distance: finite differences agree.
-    let loss = |rows: Vec<f32>| -> Result<f64> {
-        let output = tile.forward_deep(&input, &memory, deep(rows, moved.clone()), &history)?.0.output;
-        Ok(output.iter().zip(&upstream).map(|(o, u)| f64::from(o * u)).sum())
-    };
-    let (_, frame) = tile.forward_deep(&input, &memory, deep(rows.clone(), moved.clone()), &history)?;
-    let mut sink = (vec![0.0; rows.len()], 0.0);
-    tile.backward_deep(&frame, &memory, &history, &upstream, None, (&mut sink.0[..], &mut sink.1), None)?;
-    let eps = 1e-3f32;
-    for at in [2 * width + 1, 2 * width + 5] {
-        let (mut up, mut down) = (rows.clone(), rows.clone());
-        up[at] += eps;
-        down[at] -= eps;
-        let numeric = (loss(up)? - loss(down)?) / (2.0 * f64::from(eps));
-        let analytic = f64::from(sink.0[at]);
-        assert!((numeric - analytic).abs() <= 2e-3 + 0.02 * analytic.abs(), "row element {at}: {numeric} vs {analytic}");
+    // The reverse rotates the moved row by its own distance, and a pointer row held at gate 1
+    // (`pointer_gate: open`, also at g = 0) is not scaled by the gate: finite differences agree on
+    // the rows, the window rows (key and value), the input (query) and the gate.
+    for (gate, open, pointed) in cases {
+        let at = |rows: Vec<f32>, gate: f32| DeepRows { gate, pointed, open_pointer: open, ..deep(rows, moved.clone()) };
+        let loss = |(input, memory, rows, gate): (&[f32], &[f32], Vec<f32>, f32)| -> Result<f64> {
+            let output = tile.forward_deep(input, memory, at(rows, gate), &history)?.0.output;
+            Ok(output.iter().zip(&upstream).map(|(o, u)| f64::from(o * u)).sum())
+        };
+        let (_, frame) = tile.forward_deep(&input, &memory, at(rows.clone(), gate), &history)?;
+        let (mut sink, mut prefix) = ((vec![0.0; rows.len()], 0.0), vec![0.0; memory.len()]);
+        let (input_adjoint, _) =
+            tile.backward_deep(&frame, &memory, &history, &upstream, Some(&mut prefix), (&mut sink.0[..], &mut sink.1), None)?;
+        let eps = 1e-3f32;
+        let check = |name: &str, numeric: f64, analytic: f64| {
+            assert!((numeric - analytic).abs() <= 2e-3 + 0.02 * analytic.abs(), "{gate} {open}: {name} {numeric} vs {analytic}");
+        };
+        for index in [2 * width + 1, 2 * width + 5, width + 3] {
+            let (mut up, mut down) = (rows.clone(), rows.clone());
+            up[index] += eps;
+            down[index] -= eps;
+            let numeric = (loss((&input, &memory, up, gate))? - loss((&input, &memory, down, gate))?) / (2.0 * f64::from(eps));
+            check(&format!("row {index}"), numeric, f64::from(sink.0[index]));
+        }
+        for index in [1, width + 2] {
+            let (mut up, mut down) = (memory.clone(), memory.clone());
+            up[index] += eps;
+            down[index] -= eps;
+            let numeric = (loss((&input, &up, rows.clone(), gate))? - loss((&input, &down, rows.clone(), gate))?) / (2.0 * f64::from(eps));
+            check(&format!("memory {index}"), numeric, f64::from(prefix[index]));
+        }
+        let (mut up, mut down) = (input.clone(), input.clone());
+        up[3] += eps;
+        down[3] -= eps;
+        let numeric = (loss((&up, &memory, rows.clone(), gate))? - loss((&down, &memory, rows.clone(), gate))?) / (2.0 * f64::from(eps));
+        check("input", numeric, f64::from(input_adjoint[3]));
+        let numeric = (loss((&input, &memory, rows.clone(), gate + eps))? - loss((&input, &memory, rows.clone(), gate - eps))?) / (2.0 * f64::from(eps));
+        check("gate", numeric, sink.1);
     }
     Ok(())
 }
@@ -157,6 +189,33 @@ fn the_aux_loss_moves_deep_only_mass_onto_the_pointed_row() -> Result<()> {
         }
     }
     assert!(mass[1] > mass[0], "pointed mass with aux {} vs without {}", mass[1], mass[0]);
+    Ok(())
+}
+
+#[test]
+fn an_open_pointer_gate_lifts_the_pointed_mass_and_is_deterministic_and_identity_bound() -> Result<()> {
+    let _guard = far_knobs(true);
+    let mut reports = Vec::new();
+    let mut payloads = Vec::new();
+    for (name, gate) in [("shared", "shared"), ("open-a", "open"), ("open-b", "open")] {
+        let settings = json!({"pointer_n": 4, "pointer_rows": "add", "pointer_gate": gate});
+        let options = farsignal(settings)?;
+        let _ = telemetry::report();
+        let (state, _store, _, _out) = run(&options, &format!("farsignal-gate-{name}"), 56)?;
+        reports.push(telemetry::report());
+        payloads.push(state.payloads()?);
+    }
+    let mass = |at: usize, key: &str| reports[at][key].as_f64().unwrap_or_else(|| panic!("{key}: {}", reports[at]));
+    assert!(mass(1, "pointed_effective_mass") > mass(0, "pointed_effective_mass"), "{} vs {}", reports[1], reports[0]);
+    assert!(mass(1, "window_mass") < mass(0, "window_mass"));
+    assert_eq!(payloads[1], payloads[2]);
+    assert_eq!(reports[1]["pointed_effective_mass"], reports[2]["pointed_effective_mass"]);
+    // A resume under the other gate mode is refused: the record's options no longer match its cache.
+    let mut record: Value = serde_json::from_slice(&payloads[1]["connected.json"])?;
+    record["options"]["farsignal"]["pointer_gate"] = json!("shared");
+    let mut forged = payloads[1].clone();
+    forged.insert("connected.json".into(), serde_json::to_vec(&record)?);
+    assert!(State::restore(&forged, geometry(), Topology::built(), 7).is_err());
     Ok(())
 }
 

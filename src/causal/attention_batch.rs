@@ -27,7 +27,7 @@ pub(super) fn forward(
 ) -> Result<Vec<Cache>> {
     let (d, h, n) = (tile.geometry.width, tile.geometry.heads, inputs.len());
     deeps.iter().try_for_each(|deep| check_distances(deep, d))?;
-    let pointed: Vec<Option<usize>> = deeps.iter().map(|deep| deep.pointed).collect();
+    let pointed: Vec<(Option<usize>, bool)> = deeps.iter().map(|deep| (deep.pointed, deep.open_pointer)).collect();
     let (deeps, mut distances): (Vec<(Vec<f32>, f32)>, Vec<Vec<usize>>) =
         deeps.into_iter().map(|deep| ((deep.rows, deep.gate), deep.distances)).unzip();
     let (k, scale) = (d / h, (d as f32).sqrt().recip());
@@ -40,8 +40,11 @@ pub(super) fn forward(
     let rows: Vec<&[f32]> = normalized.iter().map(|rms| rms.values.as_slice()).collect();
     let query = tile.project_batch(Q, &rows, &vec![scale; n])?;
     // Window rows plus the deep rows only while the gate is open (exactly off at g = 0).
-    let opens: Vec<usize> = (deeps.iter())
-        .map(|(deep, gate)| if *gate == 0.0 { 0 } else { deep.len() / d })
+    let holds: Vec<Option<usize>> = (deeps.iter().zip(&pointed))
+        .map(|((deep, _), (row, open))| row.filter(|row| *open && *row < deep.len() / d))
+        .collect();
+    let opens: Vec<usize> = (deeps.iter().zip(&holds))
+        .map(|((deep, gate), held)| if *gate == 0.0 && held.is_none() { 0 } else { deep.len() / d })
         .collect();
     let lengths: Vec<usize> = (memories.iter().zip(&opens))
         .map(|(memory, open)| memory.len() / d + open)
@@ -78,11 +81,11 @@ pub(super) fn forward(
                 .collect();
             let weights = &mut deep_weights[p][head * rows..(head + 1) * rows];
             if open == 0 {
-                mass_weights(&scores[..shallow], &deep_scores, 0.0, weights);
+                mass_weights(&scores[..shallow], &deep_scores, (0.0, None), weights);
                 norm::softmax(scores)?;
             } else {
                 scores[shallow..].copy_from_slice(&deep_scores);
-                gated_softmax(scores, shallow, *gate, weights)?;
+                gated_softmax(scores, shallow, (*gate, holds[p]), weights)?;
             }
             let summary = &mut summaries[p][head * d..(head + 1) * d];
             weighted_sum(summary, memory, &scores[..shallow]);
@@ -127,7 +130,8 @@ pub(super) fn forward(
             gate,
             deep_weights: weights,
             distances: std::mem::take(&mut distances[caches.len()]),
-            pointed: pointed[caches.len()],
+            pointed: pointed[caches.len()].0,
+            open_pointer: pointed[caches.len()].1,
         });
     }
     Ok(caches)

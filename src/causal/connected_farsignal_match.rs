@@ -21,6 +21,9 @@ pub(in crate::causal) struct Pointing {
     pub reach: u32,
     pub decoy: bool,
     pub add: bool,
+    /// The pointed row is held at gate 1 (`pointer_gate: open`); omitted when shared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }
 
 impl Pointing {
@@ -33,6 +36,7 @@ impl Pointing {
             reach: f.pointer_reach,
             decoy: f.pointer_decoy,
             add: f.pointer_rows == super::PointerRows::Add,
+            open: f.pointer_gate == super::PointerGate::Open,
         })
     }
 }
@@ -235,4 +239,6 @@ pub(in crate::causal) struct Pointers {
     /// Per position its fixed rows (before the pointer row).
     pub fixed: Vec<usize>,
     pub add: bool,
+    /// The pointed row is held at gate 1.
+    pub open: bool,
 }

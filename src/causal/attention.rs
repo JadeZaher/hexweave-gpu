@@ -26,6 +26,8 @@ pub(super) struct Cache {
     pub distances: Vec<usize>,
     /// The deep row a match pointer names (exp/farsignal aux target and dL/dg split).
     pub pointed: Option<usize>,
+    /// The pointed row sits at a constant gate 1 (`pointer_gate: open`); the rest keep `gate`.
+    pub open_pointer: bool,
 }
 
 /// One visit's deep rows (newest first), their mass gate and, when any row sits off the offset
@@ -37,6 +39,8 @@ pub(super) struct DeepRows {
     pub distances: Vec<usize>,
     /// The row a match pointer names, if any.
     pub pointed: Option<usize>,
+    /// `pointer_gate: open`: the pointed row's gate is the constant 1, whatever `gate` is.
+    pub open_pointer: bool,
 }
 
 impl From<(Vec<f32>, f32)> for DeepRows {
@@ -73,9 +77,16 @@ impl Cache {
         self.distances.get(row).copied().unwrap_or_else(|| deep_distance(row))
     }
 
-    /// Deep rows inside `probabilities`: all of them while the gate is open, none at g = 0.
+    /// The deep row held at gate 1 (`pointer_gate: open`), when this visit has one.
+    pub fn open_pointer_row(&self, width: usize) -> Option<usize> {
+        let rows = self.deep.len() / width;
+        self.pointed.filter(|row| self.open_pointer && *row < rows)
+    }
+
+    /// Deep rows inside `probabilities`: all of them while the gate is open (or a pointer row is
+    /// held open), none at g = 0.
     pub fn open_rows(&self, width: usize) -> usize {
-        if self.gate == 0.0 {
+        if self.gate == 0.0 && self.open_pointer_row(width).is_none() {
             0
         } else {
             self.deep.len() / width
@@ -115,7 +126,7 @@ pub(super) fn forward_rows(
 ) -> Result<Cache> {
     let deep = deep.into();
     check_distances(&deep, tile.geometry.width)?;
-    let DeepRows { rows: deep, gate, distances, pointed } = deep;
+    let DeepRows { rows: deep, gate, distances, pointed, open_pointer } = deep;
     if deep.is_empty() {
         if let Some(res) = super::gpu_attention::try_attention_forward(tile, input, memory) {
             return res;
@@ -123,7 +134,8 @@ pub(super) fn forward_rows(
     }
     let (d, h) = (tile.geometry.width, tile.geometry.heads);
     let (shallow, rows) = (memory.len() / d, deep.len() / d);
-    let open = if gate == 0.0 { 0 } else { rows };
+    let held = pointed.filter(|row| open_pointer && *row < rows);
+    let open = if gate == 0.0 && held.is_none() { 0 } else { rows };
     let (length, k, scale) = (shallow + open, d / h, (d as f32).sqrt().recip());
     let score_scale = scale / (k as f32).sqrt() * super::tuning::current().attention_scale;
     let normalized = norm::rms(input)?;
@@ -157,11 +169,11 @@ pub(super) fn forward_rows(
             .collect();
         let weights = &mut deep_weights[head * rows..(head + 1) * rows];
         if open == 0 {
-            mass_weights(&scores[..shallow], &deep_scores, 0.0, weights);
+            mass_weights(&scores[..shallow], &deep_scores, (0.0, None), weights);
             norm::softmax(scores)?;
         } else {
             scores[shallow..].copy_from_slice(&deep_scores);
-            gated_softmax(scores, shallow, gate, weights)?;
+            gated_softmax(scores, shallow, (gate, held), weights)?;
         }
         let summary = &mut summaries[head * d..(head + 1) * d];
         // Linearity lets V_h project one weighted summary instead of every prefix row.
@@ -189,35 +201,48 @@ pub(super) fn forward_rows(
         deep_weights,
         distances,
         pointed,
+        open_pointer,
     })
 }
 
-/// `exp(s_j) / Z` for each deep score, Z the window mass plus `gate` times the deep mass, taken
-/// from the overall maximum so no exponent overflows.
-pub(super) fn mass_weights(window: &[f32], deep: &[f32], gate: f32, out: &mut [f32]) {
+/// `exp(s_j) / Z` for each deep score, Z the window mass plus `gate` times the deep mass (the
+/// `held` row, if any, at gate 1 instead), taken from the overall maximum so no exponent overflows.
+pub(super) fn mass_weights(window: &[f32], deep: &[f32], (gate, held): (f32, Option<usize>), out: &mut [f32]) {
     let top = window
         .iter()
         .chain(deep)
         .copied()
         .fold(f32::NEG_INFINITY, f32::max);
     let window_mass: f32 = window.iter().map(|s| (s - top).exp()).sum();
-    let deep_mass: f32 = deep.iter().map(|s| (s - top).exp()).sum();
-    let total = window_mass + gate * deep_mass;
+    let mut deep_mass: f32 = deep.iter().map(|s| (s - top).exp()).sum();
+    let mut total = window_mass;
+    if let Some(row) = held {
+        let own = (deep[row] - top).exp();
+        deep_mass = deep.iter().enumerate().filter(|(i, _)| *i != row).map(|(_, s)| (s - top).exp()).sum();
+        total += own;
+    }
+    total += gate * deep_mass;
     for (weight, s) in out.iter_mut().zip(deep) {
         *weight = (s - top).exp() / total;
     }
 }
 
-/// Softmax with rows from `shallow` on weighted by `gate` (`w = g exp(s)`), in place; `weights`
-/// receives the deep rows' ungated `exp(s) / Z`.
-pub(super) fn gated_softmax(values: &mut [f32], shallow: usize, gate: f32, weights: &mut [f32]) -> Result<()> {
+/// Softmax with rows from `shallow` on weighted by `gate` (`w = g exp(s)`; the `held` deep row
+/// by 1), in place; `weights` receives the deep rows' ungated `exp(s) / Z`.
+pub(super) fn gated_softmax(
+    values: &mut [f32],
+    shallow: usize,
+    (gate, held): (f32, Option<usize>),
+    weights: &mut [f32],
+) -> Result<()> {
     norm::finite(values)?;
     let (window, deep) = values.split_at(shallow);
-    mass_weights(window, deep, gate, weights);
+    mass_weights(window, deep, (gate, held), weights);
     let top = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     for (pos, value) in values.iter_mut().enumerate() {
         let weight = (*value - top).exp();
-        *value = if pos < shallow { weight } else { gate * weight };
+        let held_row = held.is_some_and(|row| pos == shallow + row);
+        *value = if pos < shallow || held_row { weight } else { gate * weight };
     }
     let sum: f32 = values.iter().sum();
     anyhow::ensure!(sum.is_finite() && sum > 0.0, "invalid gated softmax mass");

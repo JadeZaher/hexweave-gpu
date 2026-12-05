@@ -14,6 +14,9 @@ struct Interval {
     /// Deep-only softmax mass on the pointed row, summed over visits with a pointed row.
     pointed_mass: f64,
     pointed_visits: u64,
+    /// Full-softmax probability of the pointed row and of the window rows, summed over visits.
+    effective: [f64; 2],
+    effective_visits: u64,
     aux_loss: f64,
     aux_visits: u64,
     /// Per tile step: |aux| / |main| of the K and Q gradients, summed, and the steps.
@@ -80,6 +83,15 @@ pub(in crate::causal) fn observe_aux(mass: f64, loss: f64) {
     });
 }
 
+/// Adds one visit's mean-over-heads full-softmax probability on the pointed row and on the window rows.
+pub(in crate::causal) fn observe_effective(pointer: f64, window: f64) {
+    with(|interval| {
+        interval.effective[0] += pointer;
+        interval.effective[1] += window;
+        interval.effective_visits += 1;
+    });
+}
+
 /// Adds one tile step's |aux| / |main| norm ratio for K and Q.
 pub(in crate::causal) fn observe_ratio(key: f64, query: f64) {
     with(|interval| {
@@ -133,6 +145,8 @@ pub(in crate::causal) fn report() -> Value {
         "decoy_next_equals_target": i.next_hits[1],
         "decoy_next_checked": i.next_total[1],
         "pointed_deep_mass": mean(i.pointed_mass, i.pointed_visits),
+        "pointed_effective_mass": mean(i.effective[0], i.effective_visits),
+        "window_mass": mean(i.effective[1], i.effective_visits),
         "aux_loss": mean(i.aux_loss, i.aux_visits),
         "aux_over_main_key": mean(i.ratio[0], i.ratio_steps),
         "aux_over_main_query": mean(i.ratio[1], i.ratio_steps),

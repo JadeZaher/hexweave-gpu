@@ -34,6 +34,16 @@ pub(super) enum PointerRows {
     Add,
 }
 
+/// How the pointed row is weighted in the gated softmax: with the other deep rows' shared
+/// learned gate, or held open at the constant gate 1 (`add` rows only).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PointerGate {
+    #[default]
+    Shared,
+    Open,
+}
+
 /// The farsignal settings; absent from the options identity unless one feature is on.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -41,6 +51,9 @@ pub(super) struct Farsignal {
     /// Matched n-gram length (0: no pointers).
     pub pointer_n: u8,
     pub pointer_rows: PointerRows,
+    /// Gate of the pointed row: the shared learned gate or the constant 1 (needs `add`).
+    #[serde(skip_serializing_if = "is_shared")]
+    pub pointer_gate: PointerGate,
     /// Farthest pointer distance, also the cache's retained positions.
     pub pointer_reach: u32,
     /// lambda of the tile-local auxiliary attention loss on the deep-only softmax.
@@ -61,6 +74,7 @@ impl Default for Farsignal {
         Self {
             pointer_n: 0,
             pointer_rows: PointerRows::Off,
+            pointer_gate: PointerGate::Shared,
             pointer_reach: 512,
             pointer_aux: 0.0,
             pointer_decoy: false,
@@ -70,6 +84,11 @@ impl Default for Farsignal {
             far_gain_samples: 0,
         }
     }
+}
+
+/// Serde skip: the default gate mode stays out of the options identity.
+fn is_shared(gate: &PointerGate) -> bool {
+    *gate == PointerGate::Shared
 }
 
 impl Farsignal {
@@ -125,8 +144,16 @@ pub(super) fn validate(options: &Options) -> Result<()> {
     ensure!(f.pointer_n <= 32, "connected farsignal pointer_n must be 0..=32");
     let pointed = f.pointer_n > 0;
     ensure!(
-        pointed || (f.pointer_rows == PointerRows::Off && f.pointer_aux == 0.0 && !f.pointer_decoy),
-        "connected farsignal pointer_rows, pointer_aux and pointer_decoy need pointer_n"
+        pointed
+            || (f.pointer_rows == PointerRows::Off
+                && f.pointer_gate == PointerGate::Shared
+                && f.pointer_aux == 0.0
+                && !f.pointer_decoy),
+        "connected farsignal pointer_rows, pointer_gate, pointer_aux and pointer_decoy need pointer_n"
+    );
+    ensure!(
+        f.pointer_gate == PointerGate::Shared || f.pointer_rows == PointerRows::Add,
+        "connected farsignal pointer_gate open needs pointer_rows add"
     );
     ensure!(
         (FAR_FROM as u32 + 1..=MAX_REACH).contains(&f.pointer_reach),

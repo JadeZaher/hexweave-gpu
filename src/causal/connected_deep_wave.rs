@@ -88,7 +88,7 @@ impl Batch {
                 }
             }
         }
-        self.pointers = Some(super::super::connected_farsignal::matcher::Pointers { found, own, fixed, add: pointing.add });
+        self.pointers = Some(super::super::connected_farsignal::matcher::Pointers { found, own, fixed, add: pointing.add, open: pointing.open });
     }
 
     /// Counts this training batch's pointer reasons (telemetry).
@@ -203,7 +203,13 @@ impl Batch {
             }
         }
         let (distances, pointed) = (self.distances(index), self.aux_row(index));
-        super::super::attention::DeepRows { rows, gate: gate.gate, distances, pointed }
+        let open_pointer = self.pointer_open(index);
+        super::super::attention::DeepRows { rows, gate: gate.gate, distances, pointed, open_pointer }
+    }
+
+    /// Whether position `index` holds its pointer row at gate 1 (`pointer_gate: open`).
+    pub fn pointer_open(&self, index: usize) -> bool {
+        self.pointers.as_ref().is_some_and(|pointers| pointers.open) && self.aux_row(index).is_some()
     }
 
     /// Sum over position `index`'s rows of how many waves of `wave` positions ago each source
@@ -268,7 +274,7 @@ impl Credit {
     /// Adds position `index`'s deep-row adjoints `adjoint` (newest first) at path `depth` and its
     /// mass-gate gradient. A row is `r = o + t`, so `dL/dt = a` and `dL/do = a`, owed to a
     /// same-wave source when `upstream` credit is on (cached rows are detached). At g = 0 every
-    /// row adjoint is exactly 0 and nothing is queued.
+    /// row adjoint is exactly 0 and nothing is queued, unless a pointer row is held open.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
@@ -279,7 +285,7 @@ impl Credit {
         upstream: bool,
     ) {
         self.gradient[0] += gate_gradient;
-        if gate.gate == 0.0 {
+        if gate.gate == 0.0 && !batch.pointer_open(index) {
             return;
         }
         let width = gate.kind.len();

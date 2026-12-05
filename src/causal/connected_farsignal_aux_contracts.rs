@@ -36,7 +36,7 @@ fn the_aux_key_and_query_gradients_equal_central_finite_differences() -> Result<
         let memory: Vec<f32> = (1..4).flat_map(|seed| vector(seed, width)).collect();
         let input = vector(9, width);
         let rows: Vec<f32> = (20..24).flat_map(|seed| vector(seed, width)).collect();
-        let deep = DeepRows { rows, gate: 0.5, distances: vec![34, 40, 90, 150], pointed: Some(2) };
+        let deep = DeepRows { rows, gate: 0.5, distances: vec![34, 40, 90, 150], pointed: Some(2), open_pointer: false };
         let cache = forward_rows(&tile, &input, &memory, deep.clone())?;
         let mut gradients = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
         aux::backward(&tile, &cache, lambda as f32, &mut gradients)?.expect("a pointed row");

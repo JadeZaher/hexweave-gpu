@@ -56,6 +56,24 @@ pub(in crate::causal) fn backward(
     Ok(Some((loss / heads, mass / heads)))
 }
 
+/// One visit's mean-over-heads probability of the pointed row in the softmax the forward used
+/// (gate times its ungated weight; the weight itself when held open) and of all window rows;
+/// read from the cache, no extra forward. None without a pointed row.
+pub(in crate::causal) fn effective_masses(tile: &Tile, cache: &Cache) -> Option<(f64, f64)> {
+    let (d, h) = (tile.geometry.width, tile.geometry.heads);
+    let rows = cache.deep.len() / d;
+    let pointed = cache.pointed.filter(|row| *row < rows)?;
+    let gate = if cache.open_pointer_row(d).is_some() { 1.0 } else { cache.gate };
+    let length = cache.probabilities.len() / h;
+    let shallow = length - cache.open_rows(d);
+    let (mut pointer, mut window) = (0.0f64, 0.0f64);
+    for head in 0..h {
+        pointer += f64::from(gate * cache.deep_weights[head * rows + pointed]);
+        window += cache.probabilities[head * length..head * length + shallow].iter().map(|p| f64::from(*p)).sum::<f64>();
+    }
+    Some((pointer / h as f64, window / h as f64))
+}
+
 /// The Frobenius norms of a gradient's K and Q matrices.
 pub(in crate::causal) fn key_query_norms(gradients: &TileGradients) -> [f64; 2] {
     [K, Q].map(|m| gradients.values[m].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt())
@@ -77,6 +95,9 @@ pub(in crate::causal) fn wave_terms<'a>(
         if let Some((loss, mass)) = backward(tile, Tile::attention_cache(cache), lambda, &mut aux)? {
             super::telemetry::observe_aux(mass, loss);
             any = true;
+        }
+        if let Some((pointer, window)) = effective_masses(tile, Tile::attention_cache(cache)) {
+            super::telemetry::observe_effective(pointer, window);
         }
     }
     if !any || lambda == 0.0 {

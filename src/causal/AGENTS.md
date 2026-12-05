@@ -249,6 +249,23 @@ critic amendments: `EXPERIMENT.md` at the repository root.
   row's true rope distance rides in `attention::DeepRows.distances` through `forward_rows`, the
   batched forward and both reverses (`attention::Cache.distances`, empty = the offset table);
   distances >= 4096 are refused.
+- `pointer_gate: open` (default `shared`, omitted from the identity; needs `pointer_rows: add`):
+  the pointed row's gate is the constant 1 while every other deep row keeps the learned shared
+  gate g, so `Z = W + g D_rest + exp(s_ptr)`, the pointer's probability is `exp(s_ptr)/Z` and the
+  rest's `g exp(s)/Z`. `attention::DeepRows.open_pointer` / `Cache.open_pointer` carry it;
+  `mass_weights` and `gated_softmax` take `(gate, held)`. At g = 0 the pointed row is still
+  attended: every deep row then stays in `probabilities` (the rest at exactly 0, so their
+  adjoints are exactly 0, same as dropping them), `Cache::open_rows` counts them. No pointed row
+  at a position: the shared path bit for bit. Backward is the exact adjoint: the pointer row adds
+  no term to dL/dg (`gate_gradient`; its dependence on g runs only through Z, already in the mean
+  over attended rows), and `Credit::add` no longer returns early at g = 0 for such a position, so
+  the row adjoints reach the type gradient. `deep_weights` stays the ungated `exp(s)/Z` for every
+  row, so the aux loss (a ratio, `Z` cancels) is unchanged. Deep rows already force the CPU
+  attention (`forward_rows` takes the GPU path only without deep rows; the batch is host-only),
+  so there is no GPU fallback to guard. Telemetry `pointed_effective_mass` (pointed row's
+  probability in the softmax actually used: `gate x weight` shared, the weight when open) and
+  `window_mass` (all window rows) are read from the visit's cache in `aux::effective_masses`.
+  `Pointing.open` is part of the cache identity, so a resume under the other mode is refused.
 - `pointer_aux` (lambda): tile-local loss `-lambda mean_h log q_ptr` on the deep-only softmax
   `q = w / sum w` of the ungated weights, so it trains K and Q with the gate closed; its terms
   join the tile's sum without counting a visit (`Accumulator::add_terms`), after the main terms,

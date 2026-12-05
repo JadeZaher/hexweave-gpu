@@ -27,6 +27,7 @@ fn the_matcher_gives_the_scorers_reason_and_distance_on_the_shared_table() {
             reach: number("reach") as u32,
             decoy: false,
             add: true,
+            open: false,
         };
         let (starts, keys) = (vec![false; bytes.len()], vec![0; bytes.len()]);
         let (pointer, reason) = *find(pointing, None, (&bytes, &starts, &keys), (7, true)).last().expect("one position");
