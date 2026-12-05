@@ -2248,3 +2248,17 @@ weights that have endured training on the pass they are on - maybe using the sha
 region as well as the look up data from nearest weight measurement neighboors in other areas
 could drive the work". Next build: repeat passes on the same anchor, on the c6 setting, so
 consumers of the far read train against the already-updated reader.
+
+**Correction, 2026-12-04: "attention on the pointed row" was the share among far rows only.**
+`pointed_deep_mass` is `q[pointed]` with `q = w / total` over the deep rows
+(`connected_farsignal_aux.rs:32-34`), before the shared scalar gate. The probability the
+forward uses is `g * exp(s) / (W + g * D)` (`attention.rs:197-209`). Total gated far mass
+(`deep_mass`) and gate at the end of each run: bind c1 0.081 at gate 0.228; bind c6 0.151 at
+gate 0.096 (gate fell from 0.137); bind c4 0.025 at gate 0.053; far-copy c6 0.109 at gate
+0.163. So the pointed row's real attention in bind c6 is about 0.15 x 0.6 = 0.09, against
+about 0.002 in c1: a real rise, but the read is a tenth of the mix, not half. One scalar gate
+is shared by the pointer row and the 32 other far rows, and it closes when the target is on.
+Under `anchor_exact` the reader's value and output matrices, the FFN, later tiles and the
+readout already receive the exact gradient through the read, scaled by that probability; the
+read is diluted, not stale. Next build therefore puts a gate-exempt pointer row (and the
+effective-probability telemetry) ahead of repeat passes.
