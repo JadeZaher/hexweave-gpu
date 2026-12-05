@@ -175,7 +175,7 @@ fn warm_final(probe: &mut State, store: &mut Store, corpus: &Corpus, lead: usize
             .iter()
             .map(|t| t.frames[..tiles].iter().map(|f| &f.output[..]).collect())
             .collect();
-        batch.push(&mut held, &outputs);
+        batch.push(&mut held, &outputs)?;
     }
     probe.cursor = corpus.cursor(first + lead as u64)?;
     probe.deep = Some(held);

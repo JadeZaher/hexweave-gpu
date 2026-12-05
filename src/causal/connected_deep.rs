@@ -192,6 +192,9 @@ pub(super) struct Cache {
     /// Measure-only far-adjoint predictor (exp/farsignal S2); omitted when off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synthetic: Option<Synthetic>,
+    /// The newest position awaits its target byte (generation; see `fill`); omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unfilled: bool,
 }
 
 impl Cache {
@@ -226,6 +229,7 @@ impl Cache {
             pointer: None,
             history: VecDeque::new(),
             synthetic: None,
+            unfilled: false,
         }
     }
 
@@ -275,25 +279,50 @@ impl Cache {
     }
 
     /// Appends position `key`'s per-depth outputs; a stream `start` or a key that does not follow
-    /// the newest empties the cache first.
-    pub fn push<'a>(&mut self, key: u64, start: bool, outputs: impl Iterator<Item = &'a [f32]>) {
-        self.push_next(key, start, outputs, None);
+    /// the newest empties the cache first. On a next-byte or oracle cache the position is left unfilled.
+    pub fn push<'a>(&mut self, key: u64, start: bool, outputs: impl Iterator<Item = &'a [f32]>) -> Result<()> {
+        self.push_next(key, start, outputs, None)
     }
 
-    /// The target byte of the cached position `back` before the newest (`next` caches).
-    pub fn byte(&self, back: usize) -> u8 {
-        self.bytes[self.bytes.len() - 1 - back]
+    /// The target byte of the cached position `back` before the newest (`next` caches); refused
+    /// for the newest while it is unfilled.
+    pub fn byte(&self, back: usize) -> Result<u8> {
+        ensure!(back > 0 || !self.unfilled, "the newest deep-row byte is not known yet (generation)");
+        Ok(self.bytes[self.bytes.len() - 1 - back])
     }
 
-    /// `push` that also records the position's target `byte` in a `next` cache.
+    /// Whether the newest position still awaits its target byte.
+    pub fn is_unfilled(&self) -> bool {
+        self.unfilled
+    }
+
+    /// Late fill (generation): the newest position's target is the own byte `byte` of the
+    /// following position `key`; a no-op unless the newest is unfilled and `key` follows it.
+    pub fn fill(&mut self, key: u64, byte: u8, seed: u64) {
+        if !self.unfilled || !self.follows(key) {
+            return;
+        }
+        if let (true, Some(newest)) = (self.next, self.bytes.back_mut()) {
+            *newest = byte;
+        }
+        if let (true, Some(row)) = (self.oracle > 0, self.depths[0].back_mut()) {
+            oracle::add_byte(seed, row, byte);
+        }
+        self.unfilled = false;
+    }
+
+    /// `push` that also records the position's target `byte` in a `next` cache; without a byte
+    /// an oracle or `next` position stays unfilled, and a following push is refused until `fill`.
     pub fn push_next<'a>(
         &mut self,
         key: u64,
         start: bool,
         outputs: impl Iterator<Item = &'a [f32]>,
         byte: Option<u8>,
-    ) {
-        if start || self.newest.and_then(|newest| newest.checked_add(1)) != Some(key) {
+    ) -> Result<()> {
+        let fresh = start || !self.follows(key);
+        ensure!(fresh || !self.unfilled, "deep-row position {key} pushed before its predecessor's byte was filled");
+        if fresh {
             self.depths.iter_mut().for_each(VecDeque::clear);
             self.bytes.clear();
             self.history.clear();
@@ -317,7 +346,9 @@ impl Cache {
                 deque.pop_front();
             }
         }
+        self.unfilled = byte.is_none() && (self.next || self.oracle > 0);
         self.newest = Some(key);
+        Ok(())
     }
 
     /// The output of path depth `depth` held `back` positions before the newest.
@@ -373,6 +404,7 @@ impl Cache {
                 && self.history.len() == if self.pointer.is_some() { length } else { 0 }
                 && self.depths.len() == Self::depth_count(self.last, tiles)
                 && length <= self.reach()
+                && (!self.unfilled || ((self.next || self.oracle > 0) && length > 0))
                 && (length == 0) == self.newest.is_none(),
             "deep-row cache shape mismatch"
         );

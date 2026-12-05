@@ -143,6 +143,12 @@ impl Replay<'_> {
         keys: &[u64],
         targets: Option<&[u8]>,
     ) -> Result<Vec<Trace>> {
+        // Late fill before any row is built: a generated newest position's target is this
+        // batch's own byte (see AGENTS.md §Generation with far rows).
+        // An empty window fills nothing, so the unfilled guard refuses the next push.
+        if let (Some(cache), Some(&byte)) = (self.deep.as_mut(), prefixes.first().and_then(|p| p.bytes.last())) {
+            cache.fill(keys[0], byte, self.state.seed);
+        }
         let (state, overlay) = (&self.state, self.overlay.as_ref());
         let batch = self
             .deep
@@ -255,7 +261,7 @@ impl Replay<'_> {
                 .iter()
                 .map(|f| f[..tiles].iter().map(|f| &f.output[..]).collect())
                 .collect();
-            batch.push(cache, &outputs);
+            batch.push(cache, &outputs)?;
         }
         if let Some(mut window) = window {
             let route = walker.finish();

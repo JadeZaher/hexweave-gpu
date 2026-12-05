@@ -2,7 +2,7 @@
 //! completion position) and their pass-4 credit; see CONNECTED.md §Deep rows.
 
 use super::{Cache, Gate, Source};
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 
 /// Same-wave adjoints owed to earlier positions' upstream: `(position, adjoint)` in the order
 /// they were produced (reading position ascending, then row newest first).
@@ -35,15 +35,23 @@ impl Batch {
         (windows, targets): (&[&[u8]], Option<&[u8]>),
     ) -> Result<Self> {
         if cache.oracle > 0 || cache.next {
-            let targets = targets.context("oracle and next-byte deep rows need each position's target (generation is refused)")?;
-            ensure!(windows.len() == targets.len(), "oracle and next-byte rows need one target per position");
-            self.targets = Some(targets.to_vec());
+            match targets {
+                Some(targets) => {
+                    ensure!(windows.len() == targets.len(), "oracle and next-byte rows need one target per position");
+                    self.targets = Some(targets.to_vec());
+                }
+                // Generation: the byte arrives with the next position (`Cache::fill`).
+                None => ensure!(self.keys.len() == 1, "oracle and next-byte rows generate one position per batch"),
+            }
         }
         if cache.oracle > 0 {
-            let targets = self.targets.clone().unwrap_or_default();
             let n = usize::from(cache.oracle);
-            let code = |(window, target): (&&[u8], &u8)| super::oracle::code(seed, width, n, window, *target);
-            self.codes = Some(windows.iter().zip(&targets).map(code).collect());
+            self.codes = Some(match &self.targets {
+                Some(targets) => (windows.iter().zip(targets))
+                    .map(|(window, target)| super::oracle::code(seed, width, n, window, *target))
+                    .collect(),
+                None => windows.iter().map(|window| super::oracle::context_code(seed, width, n, window)).collect(),
+            });
         }
         if let Some(pointing) = cache.pointer {
             let own: Vec<u8> = windows.iter().map(|w| w.last().copied().unwrap_or(0)).collect();
@@ -64,8 +72,11 @@ impl Batch {
             if let Some(targets) = targets {
                 super::super::connected_farsignal::matcher::observe_next_bytes(pointing, history, (&own, targets), &found);
             }
-            self.attach(cache, pointing, found, own);
+            self.attach(cache, pointing, found, own)?;
         }
+        // Guard: no row reads an unfilled newest position (generation reads offset 33 and beyond).
+        let unread = |sources: &Vec<Source>| !sources.contains(&Source::Cached(0));
+        ensure!(!cache.is_unfilled() || self.sources.iter().all(unread), "a deep row reads the unfilled newest position");
         Ok(self)
     }
 
@@ -76,19 +87,20 @@ impl Batch {
         pointing: super::super::connected_farsignal::matcher::Pointing,
         found: Vec<(Option<super::super::connected_farsignal::matcher::Pointer>, super::super::connected_farsignal::matcher::Reason)>,
         own: Vec<u8>,
-    ) {
+    ) -> Result<()> {
         let fixed: Vec<usize> = self.sources.iter().map(Vec::len).collect();
         if pointing.add {
             for (index, (pointer, _)) in found.iter().enumerate() {
                 if let Some(pointer) = pointer {
                     self.sources[index].push(pointer.source);
                     if cache.next {
-                        self.row_bytes[index].push(cache_byte(cache, pointer.source));
+                        self.row_bytes[index].push(cache_byte(cache, pointer.source)?);
                     }
                 }
             }
         }
         self.pointers = Some(super::super::connected_farsignal::matcher::Pointers { found, own, fixed, add: pointing.add, open: pointing.open });
+        Ok(())
     }
 
     /// Counts this training batch's pointer reasons (telemetry).
@@ -156,9 +168,9 @@ impl Batch {
         let row_bytes = (sources.iter())
             .map(|row| match cache.next {
                 true => row.iter().map(|s| cache_byte(cache, *s)).collect(),
-                false => Vec::new(),
+                false => Ok(Vec::new()),
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Self {
             keys,
             starts,
@@ -224,20 +236,21 @@ impl Batch {
     }
 
     /// Pushes every position's outputs (path depths below the last) in batch order.
-    pub fn push(&self, cache: &mut Cache, outputs: &[Vec<&[f32]>]) {
+    pub fn push(&self, cache: &mut Cache, outputs: &[Vec<&[f32]>]) -> Result<()> {
         let positions = self.keys.iter().zip(&self.starts).zip(outputs);
         for (index, ((key, start), outputs)) in positions.enumerate() {
             let byte = self.targets.as_ref().map(|targets| targets[index]);
             match &self.codes {
                 Some(codes) => {
-                    cache.push_next(*key, *start, std::iter::once(&codes[index][..]), byte)
+                    cache.push_next(*key, *start, std::iter::once(&codes[index][..]), byte)?
                 }
-                None => cache.push_next(*key, *start, outputs.iter().copied(), byte),
+                None => cache.push_next(*key, *start, outputs.iter().copied(), byte)?,
             }
             if let Some(pointers) = &self.pointers {
                 cache.push_own(pointers.own[index]);
             }
         }
+        Ok(())
     }
 }
 
@@ -343,9 +356,9 @@ pub(in crate::causal) fn train(
 }
 
 /// The target byte of a cached source (0 for a same-wave source, which `final_next` never has).
-fn cache_byte(cache: &Cache, source: Source) -> u8 {
+fn cache_byte(cache: &Cache, source: Source) -> Result<u8> {
     match source {
         Source::Cached(back) => cache.byte(back),
-        Source::Batch(_) => 0,
+        Source::Batch(_) => Ok(0),
     }
 }

@@ -49,3 +49,16 @@ pub(in crate::causal) fn code(seed: u64, width: usize, n: usize, window: &[u8], 
         .map(|e| entry(seed, 1, index, e) + entry(seed, 2, u64::from(target), e))
         .collect()
 }
+
+/// `code` without the target's entry: the row part a generated position knows before its byte.
+pub(in crate::causal) fn context_code(seed: u64, width: usize, n: usize, window: &[u8]) -> Vec<f32> {
+    let index = context_index(&context(window, n));
+    (0..width).map(|e| entry(seed, 1, index, e)).collect()
+}
+
+/// Adds the target entry to a `context_code` row: one f32 rounding, so equal to `code` bitwise.
+pub(in crate::causal) fn add_byte(seed: u64, row: &mut [f32], byte: u8) {
+    for (e, value) in row.iter_mut().enumerate() {
+        *value += entry(seed, 2, u64::from(byte), e);
+    }
+}

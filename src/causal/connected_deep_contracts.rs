@@ -185,7 +185,7 @@ fn resolved(chunk: usize, keys: std::ops::Range<u64>, start: u64) -> Result<Vec<
         }
         let rows: Vec<Vec<f32>> = part.iter().map(|key| vec![*key as f32; 2]).collect();
         let outputs: Vec<Vec<&[f32]>> = rows.iter().map(|row| vec![&row[..]; TILES - 1]).collect();
-        batch.push(&mut cache, &outputs);
+        batch.push(&mut cache, &outputs)?;
     }
     Ok(seen)
 }

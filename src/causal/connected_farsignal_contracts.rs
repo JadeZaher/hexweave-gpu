@@ -210,6 +210,7 @@ fn an_open_pointer_gate_lifts_the_pointed_mass_and_is_deterministic_and_identity
     assert!(mass(1, "window_mass") < mass(0, "window_mass"));
     assert_eq!(payloads[1], payloads[2]);
     assert_eq!(reports[1]["pointed_effective_mass"], reports[2]["pointed_effective_mass"]);
+    reports[..2].iter().for_each(tile_heads_average_to_the_means);
     // A resume under the other gate mode is refused: the record's options no longer match its cache.
     let mut record: Value = serde_json::from_slice(&payloads[1]["connected.json"])?;
     record["options"]["farsignal"]["pointer_gate"] = json!("shared");
@@ -217,6 +218,20 @@ fn an_open_pointer_gate_lifts_the_pointed_mass_and_is_deterministic_and_identity
     forged.insert("connected.json".into(), serde_json::to_vec(&record)?);
     assert!(State::restore(&forged, geometry(), Topology::built(), 7).is_err());
     Ok(())
+}
+
+/// Each visit adds every head of its tile once, so the visit-weighted per-tile-head means equal
+/// the overall means (up to summation order).
+fn tile_heads_average_to_the_means(report: &Value) {
+    let entries = report["pointed_effective_mass_by_tile_head"].as_array().expect("per tile-head");
+    assert!(!entries.is_empty(), "{report}");
+    let number = |entry: &Value, key: &str| entry[key].as_f64().unwrap_or_else(|| panic!("{key}: {entry}"));
+    let visits: f64 = entries.iter().map(|e| number(e, "visits")).sum();
+    for (field, mean) in [("pointed", "pointed_effective_mass"), ("window", "window_mass")] {
+        let weighted = entries.iter().map(|e| number(e, field) * number(e, "visits")).sum::<f64>() / visits;
+        let want = number(report, mean);
+        assert!((weighted - want).abs() <= 1e-12 * want.abs(), "{field}: {weighted} vs {want}");
+    }
 }
 
 #[test]
@@ -301,6 +316,5 @@ fn an_evaluated_final_pointer_run_keeps_its_samples() -> Result<()> {
     super::oracle_contracts::public_run(
         "final",
         json!({"pointer_n": 4, "pointer_rows": "add", "pointer_aux": 0.1, "far_gain_samples": 2}),
-        false,
     )
 }

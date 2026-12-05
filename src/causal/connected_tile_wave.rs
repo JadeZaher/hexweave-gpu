@@ -146,7 +146,7 @@ pub(super) fn wave<S: TrainingSource>(
                     .collect()
             })
             .collect();
-        batch.push(cache, &outputs);
+        batch.push(cache, &outputs)?;
     }
     state.deep = held;
     let clock = Instant::now();

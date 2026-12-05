@@ -178,6 +178,16 @@ impl<'a> Replay<'a> {
         self.deep.as_ref()
     }
 
+    /// Test seam: logits at `bytes` (position `key`) through the deep-row forward `generate`
+    /// runs, with `target` None as generation passes it, observing nothing.
+    #[cfg(test)]
+    pub fn forward_logits(&mut self, bytes: &[u8], key: u64, target: Option<u8>) -> Result<Vec<f32>> {
+        let prefix = self.prefix(bytes, key, 0)?;
+        let targets = target.map(|byte| [byte]);
+        let traces = self.forward_batch(std::slice::from_ref(&prefix), &[key], targets.as_ref().map(|t| &t[..]))?;
+        Ok(self.state.shared.readout(&traces[0].output)?.logits)
+    }
+
     /// Test view: the trace overlay, if any.
     #[cfg(test)]
     pub fn overlay(&self) -> Option<&Overlay> {

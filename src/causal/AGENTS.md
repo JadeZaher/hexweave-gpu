@@ -291,7 +291,10 @@ critic amendments: `EXPERIMENT.md` at the repository root.
   K and Q per tile step (both sides divided by the tile's visit count, the divisor the apply step
   uses), dL/dg summed for the pointed row vs the rest, S2 EV/cosine, far gain, and how often the
   byte after a pointer's matched n-gram equals the target (`pointer_next_equals_target`, and
-  `decoy_next_equals_target` for the control arm). The matcher asserts the cache history and depth
+  `decoy_next_equals_target` for the control arm). `pointed_effective_mass_by_tile_head` lists
+  `{tile, head, pointed, window, visits}` per tile and head (`aux::effective_masses` returns
+  per-head values; the means average them in head order, so they are unchanged); each visit adds
+  every head of its tile once, so the visit-weighted entries average to the two means. The matcher asserts the cache history and depth
   deques have equal length before it indexes them (`connected_deep_wave.rs` `coded`).
 - Scorer parity: `tests/pointer_matcher_cases.json` is asserted by both
   `connected_farsignal_match_contracts.rs` and `tests/test_honey_proxy_score.py`. The 256-candidate
@@ -317,7 +320,7 @@ the run identity, and the cache carries `oracle` (the length) so mismatches are 
   `[START]` reads as 0 and short windows are left-padded with 0, so a window with or without
   `[START]` (training, evaluation) gives the same row. Training takes the window and target from
   `Window`, evaluation and the probe from the scored `(bytes, target)`, and every scored byte is
-  teacher-forced; generation has no target when it pushes, so it is refused.
+  teacher-forced; generation pushes without a target and fills it late (§Generation with far rows).
 - **Scale.** Table entries are uniform with RMS 1/sqrt(2) from `tuning::hash(seed, ..)`, so a
   context plus byte code has RMS 1, the scale a post-visit-normalized final state is expected to
   have (not measured on a checkpoint).
@@ -342,11 +345,36 @@ the run identity, and the cache carries `oracle` (the length) so mismatches are 
   `t_q <= t_r - 34`. Cost: 256 x width x 3 floats per tile (about 390 KB at width 128, 7.4 MB
   for 19 tiles); `fleet_bytes` counts it per worker (table, moments and the f64 gradient sum)
   and the store cap counts it too. Gates are refused when their table disagrees with the
-  options (`Gate::of`). Admission, wave cap, evaluation, probe and generation refusal as `final` and
-  the oracle (`Batch::coded` needs each position's target). Teacher-forced training, replay and dev
-  scoring pass the true target; evaluation's story *samples* are free generation, so a run with an
-  oracle or next-byte source records none (`requested_samples: 0`, `samples_refused_by_deep_source`)
-  rather than aborting the first evaluation. `tests: oracle_contracts` drives `connected_train::run`.
+  options (`Gate::of`). Admission, wave cap, evaluation and probe as `final` and the oracle.
+  Teacher-forced training, replay and dev scoring pass the true target; evaluation's story
+  *samples* and `hexweave complete` are free generation, which fills the byte late (§Generation
+  with far rows); `samples_refused_by_deep_source` stays in the record, always false.
+  `tests: oracle_contracts` drives `connected_train::run`.
+
+### Generation with far rows
+
+- **Byte convention.** Position k has prefix `text[..k]`, own byte `text[k-1]` and target
+  `text[k]`, so position k-1's target is position k's own byte: it exists before k is pushed.
+- **Late fill.** With targets absent (`Batch::coded`, one key per batch), an oracle or
+  `final_next` position is pushed `unfilled` (byte placeholder 0; oracle row = context part
+  `oracle::context_code`). `Cache::fill`, called at the top of `Replay::forward_batch` before any
+  row byte is computed (`windowed` and `attach` read bytes before `coded`/`push`), writes the
+  following key's own byte and, for the oracle, adds `entry(seed, 2, byte)` to the row: one f32
+  rounding, bitwise equal to `oracle::code`. It is a no-op unless the newest is unfilled and the
+  key follows it (a gap clears the cache on push anyway).
+- **Guard.** Rows read offsets >= 33 (pointers, `FAR_FROM`) or >= 34 (fixed far rows), so only
+  `Cached(0)` is unfilled and never read. Enforced: `Cache::byte(0)` errors while unfilled,
+  `coded` refuses any `Cached(0)` source while unfilled, and `push_next` refuses a following push
+  while unfilled (aging). `unfilled` is serialized only when true, so caches that never generate
+  serialize unchanged.
+- **Matcher.** Unchanged: it reads the own-byte `history`; `observe_next_bytes` telemetry runs
+  only with targets. Tests: `oracle_contracts` (generate-then-teacher-force bitwise logits and
+  equal caches, gap case, aging guard).
+- **Training vs replay rows.** Training windows are `[START]`-led below a full window, replay and
+  generation windows are not; oracle rows agree (START reads 0), own bytes agree from position 1,
+  but tile final states (`final`, `final_next` rows) see different prefixes inside the first
+  window (pre-existing; not measured).
+
 - **`hexweave admit --config <run.json>`** runs `Config::validate` (anchor multiples, the wave
   activation bound, deep-row admission), corpus and manifest checks, the mined index and the
   fresh-run checkpoint rule `train` runs, prints one JSON line, and writes nothing.

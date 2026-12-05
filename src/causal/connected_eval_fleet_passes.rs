@@ -157,7 +157,7 @@ pub(super) fn finish_forward(chunk: &mut Chunk, lane: &mut Lane, facts: &Facts) 
             .iter()
             .map(|f| f[..lane.state.topology.tiles()].iter().map(|f| &f.output[..]).collect())
             .collect();
-        batch.push(cache, &outputs);
+        batch.push(cache, &outputs)?;
     }
     if let Some(mut window) = chunk.window.take() {
         let route = chunk.walker.take().expect("a unit in flight has a walker").finish();

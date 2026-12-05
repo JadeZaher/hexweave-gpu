@@ -38,7 +38,7 @@ fn chosen(far: bool, rows: usize, (t, n): (u64, usize)) -> Result<Vec<u64>> {
     let mut cache = Cache::with(rows, far, TILES);
     let output = [0.0f32; 2];
     for key in 0..t {
-        cache.push(key, key == 0, std::iter::repeat_n(&output[..], TILES - 1));
+        cache.push(key, key == 0, std::iter::repeat_n(&output[..], TILES - 1))?;
     }
     let batch = Batch::windowed(&cache, vec![t], vec![false], &[n])?;
     Ok(batch.sources[0]

@@ -105,16 +105,15 @@ fn oracle_run_builds_the_same_rows_in_training_and_evaluation_and_round_trips() 
     forged.insert("connected.json".into(), serde_json::to_vec(&record)?);
     assert!(State::restore(&forged, geometry, Topology::built(), SEED).is_err());
     for source in ["oracle", "final_next"] {
-        public_run(source, serde_json::Value::Null, true)?;
+        public_run(source, serde_json::Value::Null)?;
     }
     Ok(())
 }
 
 /// `hexweave train` on a tiny corpus: initial evaluation, two waves each followed by a
 /// checkpoint and an evaluation, and the final evaluation. Evaluation's story samples are free
-/// generation, which has no target for an oracle or next-byte row, so they are skipped
-/// (`refused`); other sources, with any `farsignal` settings, keep them.
-pub(super) fn public_run(source: &str, farsignal: serde_json::Value, refused: bool) -> Result<()> {
+/// generation, which every source (oracle and next-byte by late fill) produces.
+pub(super) fn public_run(source: &str, farsignal: serde_json::Value) -> Result<()> {
     use super::super::core_config::Config;
     use super::super::geometry::TILES;
     use super::super::storage_paths::digest;
@@ -146,8 +145,9 @@ pub(super) fn public_run(source: &str, farsignal: serde_json::Value, refused: bo
     let report = report?;
     assert_eq!((report["terminal"].as_str(), report["anchors"].as_u64()), (Some("completed"), Some(16)));
     let eval = &report["eval"];
-    assert_eq!(eval["requested_samples"].as_u64() == Some(0), refused, "{source}: {eval}");
-    assert_eq!(eval["samples_refused_by_deep_source"].as_bool(), Some(refused), "{source}");
+    assert!(eval["requested_samples"].as_u64().is_some_and(|n| n > 0), "{source}: {eval}");
+    assert!(eval["samples"].as_array().is_some_and(|s| !s.is_empty()), "{source}: {eval}");
+    assert_eq!(eval["samples_refused_by_deep_source"].as_bool(), Some(false), "{source}");
     assert!(eval["dev_bits_per_byte"].as_f64().is_some_and(f64::is_finite), "{source}: dev scoring ran");
     Ok(())
 }
@@ -169,7 +169,7 @@ fn final_next_rows_hold_the_state_plus_the_embedding_of_the_byte_that_followed_i
         cache.next = true;
         for (key, state) in outputs.iter().enumerate() {
             let per_depth = std::iter::repeat_n(&state[..], TILES);
-            cache.push_next(key as u64, key == 0, per_depth, Some(text[key]));
+            cache.push_next(key as u64, key == 0, per_depth, Some(text[key]))?;
         }
         let mut gate = Gate::with_table(width);
         gate.gate = 0.5;
@@ -186,6 +186,115 @@ fn final_next_rows_hold_the_state_plus_the_embedding_of_the_byte_that_followed_i
                 let want = outputs[source][c] + gate.kind[c] + gate.table[byte * width + c];
                 assert_eq!(rows[row * width + c], want, "reader {reader} offset {offset} column {c}");
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unfilled_position_refuses_its_byte_and_a_following_push_until_filled() -> Result<()> {
+    use super::super::geometry::TILES;
+    let width = Geometry::fixture().width;
+    for oracle in [false, true] {
+        let mut cache = Cache::sourced(4, (true, true), TILES);
+        (cache.next, cache.oracle) = (!oracle, if oracle { 6 } else { 0 });
+        // Generation pushes an oracle row's context part; the fill adds the byte entry.
+        let row = super::oracle::context_code(SEED, width, 6, b"the cat");
+        let push = |cache: &mut Cache, key: u64, byte| cache.push_next(key, key == 0, std::iter::once(&row[..]), byte);
+        push(&mut cache, 0, Some(b'a'))?;
+        push(&mut cache, 1, None)?;
+        assert!(cache.is_unfilled() && push(&mut cache, 2, None).is_err(), "oracle {oracle}: aging push refused");
+        if !oracle {
+            assert!(cache.byte(0).is_err() && cache.byte(1)? == b'a');
+        }
+        cache.fill(3, b'z', SEED);
+        assert!(cache.is_unfilled(), "a non-following key does not fill");
+        cache.fill(2, b'z', SEED);
+        push(&mut cache, 2, Some(b'b'))?;
+        match oracle {
+            false => assert_eq!(cache.byte(1)?, b'z'),
+            true => assert_eq!(cache.output(0, 1), &code(SEED, width, 6, b"the cat", b'z')[..], "split add is bitwise"),
+        }
+    }
+    Ok(())
+}
+
+/// Scores `text[first..end]`, then runs `n` positions from key `text.len()`: greedy generation
+/// (`forced` None) or teacher-forced; each position's bytes and logits, and the final cache.
+fn continue_text(
+    (state, store): (&State, &mut Store),
+    text: &[u8],
+    (first, end, n): (usize, usize, usize),
+    forced: Option<&[u8]>,
+) -> Result<(Vec<u8>, Vec<Vec<f32>>, Cache)> {
+    let mut replay = Replay::new(state, store)?;
+    for t in first..end {
+        replay.score_at(recent_window(&text[..t], 64), text[t], t as u64, 0)?;
+    }
+    let (mut text, mut bytes, mut logits) = (text.to_vec(), Vec::new(), Vec::new());
+    for at in 0..n {
+        let target = forced.map(|f| f[at]);
+        let row = replay.forward_logits(recent_window(&text, 64), text.len() as u64, target)?;
+        let next = target.map_or_else(|| super::super::generation::lowest_maximum(&row).map(|b| b as u8), Ok)?;
+        bytes.push(next);
+        logits.push(row);
+        text.push(next);
+    }
+    Ok((bytes, logits, replay.deep().expect("deep cache").clone()))
+}
+
+#[test]
+fn generating_with_late_fill_equals_teacher_forcing_the_generated_bytes() -> Result<()> {
+    let _guard = far_knobs(true);
+    let geometry = Geometry { context: 64, ..Geometry::fixture() };
+    let pointer = json!({"pointer_n": 4, "pointer_rows": "add", "pointer_gate": "open"});
+    // (source, farsignal, gap): a gap leaves the last two prompt positions unscored, so the
+    // first generated key does not follow the cache, which clears.
+    for (source, farsignal, gap) in [("final_next", json!(null), 0), ("oracle", json!(null), 0), ("final_next", pointer, 2)] {
+        let out = super::super::connected_storage_contracts::fresh(&format!("deep-generate-{source}-{gap}"))?;
+        let mut corpus = text_corpus(&out)?;
+        corpus.window = 64;
+        let change = json!({"deep_rows": 4, "deep_far": true, "deep_source": source, "deep_rows_credit": false, "farsignal": farsignal});
+        let options = options(change)?;
+        options.validate()?;
+        let state = State::new(geometry, Topology::built(), SEED, corpus.cursor(0)?, &options)?;
+        let mut store = Store::new_precision(&out.join("tiles"), geometry, Topology::built(), SEED, 2, options.precision)?;
+        store.set_paging(2, 0)?;
+        // Open gates (and a non-zero byte table) so far rows reach the logits.
+        for id in 0..super::super::geometry::TILES {
+            let mut gate = if source == "final_next" { Gate::with_table(geometry.width) } else { Gate::new(geometry.width) };
+            gate.gate = 0.5;
+            gate.table.iter_mut().enumerate().for_each(|(i, v)| *v = ((i * 7) % 13) as f32 / 13.0);
+            let mut lease = store.checkout(id)?;
+            lease.parts_mut()?.0.deep = Some(Box::new(gate));
+            store.commit(lease)?;
+        }
+        // `generate`'s prompt: END-led and 40 bytes past the cache reach, so `observed_from` > 1.
+        let reach = Replay::new(&state, &mut store)?.deep().expect("deep cache").reach();
+        let prompt = &b"the cat sat on the mat. a dog ran by; ".repeat(reach / 38 + 3)[..reach + 40];
+        let text = [&[super::super::core_corpus::END][..], prompt].concat();
+        let start = text.len() - 2;
+        let first = Replay::new(&state, &mut store)?.observed_from(start, recent_window(&text[..start], 64).len()).max(1);
+        assert!(first > 1, "{source}: the cache starts mid-text (first {first}, start {start})");
+        let span = (first, text.len() - gap, 48);
+        let (generated, logits, mut cache) = continue_text((&state, &mut store), &text, span, None)?;
+        let (forced, forced_logits, forced_cache) = continue_text((&state, &mut store), &text, span, Some(&generated))?;
+        assert_eq!(forced, generated);
+        for (at, (a, b)) in logits.iter().zip(&forced_logits).enumerate() {
+            assert!(a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits()), "{source} gap {gap}: logits at {at}");
+        }
+        // Only the newest byte is late; filling it makes the caches equal field for field.
+        assert!(cache.is_unfilled());
+        cache.fill(cache.newest.expect("newest") + 1, *generated.last().expect("generated"), SEED);
+        assert_eq!(cache, forced_cache, "{source} gap {gap}");
+        if gap == 0 {
+            let decode = super::super::connected_decode::Options { generated_feedback: false, trace_bytes: 1, ..Default::default() };
+            let started = std::time::Instant::now();
+            let timeout = std::time::Duration::from_secs(120);
+            let prompt = std::str::from_utf8(prompt)?;
+            let public = super::super::connected_eval::generate_frozen_with_options(&state, &mut store, &[], prompt, 64, 48, started, timeout, decode)?;
+            let raw: Vec<u8> = serde_json::from_value(public["raw_bytes"].clone())?;
+            assert_eq!(raw[..], generated[..raw.len()], "{source}: the public generate path agrees");
         }
     }
     Ok(())

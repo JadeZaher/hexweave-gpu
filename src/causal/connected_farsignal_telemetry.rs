@@ -5,6 +5,7 @@
 use super::matcher::Reason;
 use serde_json::{json, Value};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 /// Sums since the last report.
 #[derive(Default)]
@@ -17,6 +18,8 @@ struct Interval {
     /// Full-softmax probability of the pointed row and of the window rows, summed over visits.
     effective: [f64; 2],
     effective_visits: u64,
+    /// Per (tile, head): pointed-row probability sum, window-rows probability sum, visits.
+    effective_tile_head: BTreeMap<(usize, usize), [f64; 3]>,
     aux_loss: f64,
     aux_visits: u64,
     /// Per tile step: |aux| / |main| of the K and Q gradients, summed, and the steps.
@@ -92,6 +95,16 @@ pub(in crate::causal) fn observe_effective(pointer: f64, window: f64) {
     });
 }
 
+/// Adds one visit's per-head `(pointed, window)` probabilities of tile `tile`.
+pub(in crate::causal) fn observe_effective_heads(tile: usize, heads: &[(f64, f64)]) {
+    with(|interval| {
+        for (head, (pointer, window)) in heads.iter().enumerate() {
+            let sums = interval.effective_tile_head.entry((tile, head)).or_default();
+            *sums = [sums[0] + pointer, sums[1] + window, sums[2] + 1.0];
+        }
+    });
+}
+
 /// Adds one tile step's |aux| / |main| norm ratio for K and Q.
 pub(in crate::causal) fn observe_ratio(key: f64, query: f64) {
     with(|interval| {
@@ -147,6 +160,10 @@ pub(in crate::causal) fn report() -> Value {
         "pointed_deep_mass": mean(i.pointed_mass, i.pointed_visits),
         "pointed_effective_mass": mean(i.effective[0], i.effective_visits),
         "window_mass": mean(i.effective[1], i.effective_visits),
+        "pointed_effective_mass_by_tile_head": (i.effective_tile_head.iter())
+            .map(|((tile, head), [pointed, window, visits])| json!({"tile": tile, "head": head,
+                "pointed": pointed / visits, "window": window / visits, "visits": *visits as u64}))
+            .collect::<Vec<_>>(),
         "aux_loss": mean(i.aux_loss, i.aux_visits),
         "aux_over_main_key": mean(i.ratio[0], i.ratio_steps),
         "aux_over_main_query": mean(i.ratio[1], i.ratio_steps),

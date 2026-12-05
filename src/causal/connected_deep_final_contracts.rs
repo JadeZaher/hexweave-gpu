@@ -26,7 +26,7 @@ fn filled(last: bool, rows: usize) -> (Cache, Vec<Vec<Vec<f32>>>) {
     let mut cache = Cache::sourced(rows, (true, last), TILES);
     for (key, position) in outputs.iter().enumerate() {
         let per_depth = position.iter().map(Vec::as_slice);
-        cache.push(key as u64, key == 0, per_depth);
+        cache.push(key as u64, key == 0, per_depth).expect("a non-next cache never refuses a push");
     }
     (cache, outputs)
 }
@@ -198,7 +198,7 @@ fn final_next_table_gradient_and_checkpoint_bundle_round_trip() -> Result<()> {
     let cache = state.deep.as_ref().expect("deep cache");
     assert_eq!((cache.len(), cache.newest), (40, Some(63)));
     for back in 0..40 {
-        assert_eq!(cache.byte(back), text[63 - back], "back {back}");
+        assert_eq!(cache.byte(back)?, text[63 - back], "back {back}");
     }
     // Every reading tile (depth 0 included) trains the 256 x width table; it survives a
     // checkpoint (tile bundle flags word 4) and the state payload round trip.
@@ -229,7 +229,7 @@ fn final_next_table_gradient_and_checkpoint_bundle_round_trip() -> Result<()> {
     cache.next = true;
     for key in 0..40u64 {
         let state = vector(500 + key, 16);
-        cache.push_next(key, key == 0, std::iter::repeat_n(&state[..], TILES), Some((key % 5) as u8));
+        cache.push_next(key, key == 0, std::iter::repeat_n(&state[..], TILES), Some((key % 5) as u8))?;
     }
     let batch = Batch::windowed(&cache, vec![40], vec![false], &[500])?;
     let memory: Vec<f32> = (1..4).flat_map(|seed| vector(seed, 16)).collect();
