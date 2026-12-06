@@ -280,6 +280,14 @@ critic amendments: `EXPERIMENT.md` at the repository root.
   join the tile's sum without counting a visit (`Accumulator::add_terms`), after the main terms,
   in both the batched and per-visit backward, so they stay bitwise equal. No adjoint leaves Q;
   rows, gate and V get nothing from it (V never sees deep rows while g = 0).
+- `pointer_aux_until: N` (anchors; default 0 = no limit, omitted from the identity) anneals the
+  scaffold: a wave whose starting anchor count is below N trains with `pointer_aux`, every later
+  wave with exactly 0, derived from `state.anchors` (resume-safe, no stored state). The matched row,
+  matcher and telemetry run unchanged, so after N the run is a `pointer_measure`-style run from
+  scaffold-trained weights; it needs `pointer_aux` > 0 and `deep_gate: open` (refuses
+  `pointer_gate: open`, whose exemption would outlive the scaffold). It asks: once the scaffold has
+  taught the value pathway to use the answer row, does selection persist from the main loss alone?
+  Telemetry `aux_weight_effective` is the mean weight per tile step in the interval. The cut is quantised to waves: a wave whose starting anchor count is below N keeps the full weight, so choose N as a multiple of `anchor_batch`. The per-tile Adam moments still carry auxiliary gradient at the cut and decay afterwards, so the first few hundred steps after N are not purely main-loss steps; read persistence from later intervals.
 - `pointer_decoy`: the control arm points at a non-matching position, a distance drawn by keyed
   hash from the batch's real pointer distances (same distribution), else uniform in range.
 - S2 (`synthetic_rank` > 0) is MEASURE-ONLY: per producer depth (one for final states)

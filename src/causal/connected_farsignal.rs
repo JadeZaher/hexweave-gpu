@@ -74,6 +74,9 @@ pub(super) struct Farsignal {
     pub pointer_reach: u32,
     /// lambda of the tile-local auxiliary attention loss on the deep-only softmax.
     pub pointer_aux: f32,
+    /// Anneal: the aux weight is 0 for waves starting at or after this many anchors (0: never).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pointer_aux_until: u64,
     /// Control arm: point at a non-matching position drawn from the batch's pointer distances.
     pub pointer_decoy: bool,
     /// Measure-only pointer: the matched row is appended as in `add`, with no aux target and no
@@ -98,6 +101,7 @@ impl Default for Farsignal {
             deep_gate: DeepGate::Learned,
             pointer_reach: 512,
             pointer_aux: 0.0,
+            pointer_aux_until: 0,
             pointer_decoy: false,
             pointer_measure: false,
             synthetic_rank: 0,
@@ -111,6 +115,11 @@ impl Default for Farsignal {
 /// Serde skip: the default gate mode stays out of the options identity.
 fn is_shared(gate: &PointerGate) -> bool {
     *gate == PointerGate::Shared
+}
+
+/// Serde skip: an unset anneal stays out of the options identity.
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// Serde skip: the default deep-gate mode stays out of the options identity.
@@ -135,6 +144,11 @@ impl Farsignal {
     /// Whether a found pointer's row is appended to the deep rows (`add` or `pointer_measure`).
     pub fn adds_row(&self) -> bool {
         self.pointer_rows == PointerRows::Add || self.pointer_measure
+    }
+
+    /// The aux weight of a wave starting at `anchors`, derived from the count (resume-safe).
+    pub fn aux_at(&self, anchors: u64) -> f32 {
+        if self.pointer_aux_until > 0 && anchors >= self.pointer_aux_until { 0.0 } else { self.pointer_aux }
     }
 
     /// Pointer settings when pointers are on.
@@ -188,6 +202,7 @@ pub(super) fn validate(options: &Options) -> Result<()> {
             || (f.pointer_rows == PointerRows::Off
                 && f.pointer_gate == PointerGate::Shared
                 && f.pointer_aux == 0.0
+                && f.pointer_aux_until == 0
                 && !f.pointer_decoy
                 && !f.pointer_measure),
         "connected farsignal pointer_rows, pointer_gate, pointer_aux, pointer_decoy and pointer_measure need pointer_n"
@@ -213,6 +228,18 @@ pub(super) fn validate(options: &Options) -> Result<()> {
     ensure!(
         f.pointer_aux.is_finite() && (0.0..=1.0).contains(&f.pointer_aux),
         "connected farsignal pointer_aux must be in [0, 1]"
+    );
+    ensure!(
+        f.pointer_aux_until == 0 || f.pointer_aux > 0.0,
+        "connected farsignal pointer_aux_until needs pointer_aux > 0"
+    );
+    ensure!(
+        f.pointer_aux_until == 0 || f.pointer_gate == PointerGate::Shared,
+        "connected farsignal pointer_aux_until refuses pointer_gate open: the exemption would outlive the scaffold; use deep_gate open"
+    );
+    ensure!(
+        f.pointer_aux_until == 0 || f.deep_gate == DeepGate::Open,
+        "connected farsignal pointer_aux_until needs deep_gate open so every row stays at gate 1 after the scaffold"
     );
     ensure!(f.synthetic_rank <= 32, "connected farsignal synthetic_rank must be 0..=32");
     ensure!(

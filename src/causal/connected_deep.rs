@@ -492,6 +492,10 @@ mod oracle_contracts;
 mod farsignal_contracts;
 
 #[cfg(test)]
+#[path = "connected_farsignal_until_contracts.rs"]
+mod farsignal_until_contracts;
+
+#[cfg(test)]
 #[path = "connected_farsignal_match_contracts.rs"]
 mod farsignal_match_contracts;
 

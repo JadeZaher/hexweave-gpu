@@ -101,6 +101,7 @@ pub(in crate::causal) fn wave_terms<'a>(
     lambda: f32,
     sum: &mut super::super::connected_lane_apply::Accumulator,
 ) -> Result<()> {
+    super::telemetry::observe_weight(lambda);
     let mut aux = TileGradients::zeros(tile.geometry, tile.topology, tile.id)?;
     let mut any = false;
     for cache in caches {

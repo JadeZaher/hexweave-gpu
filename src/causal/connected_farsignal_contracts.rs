@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 
 /// Far deep rows plus the given farsignal settings.
-fn farsignal(settings: Value) -> Result<Options> {
+pub(super) fn farsignal(settings: Value) -> Result<Options> {
     options(json!({"deep_far": true, "farsignal": settings}))
 }
 
@@ -193,7 +193,7 @@ fn geometry() -> Geometry {
 }
 
 /// A deep-row state and store under `options`, trained `waves` waves on the repeated text.
-fn run(options: &Options, name: &str, waves: usize) -> Result<(State, Store, Corpus, ScratchDir)> {
+pub(super) fn run(options: &Options, name: &str, waves: usize) -> Result<(State, Store, Corpus, ScratchDir)> {
     let out = super::super::connected_storage_contracts::fresh(name)?;
     let mut corpus = text_corpus(&out)?;
     corpus.window = 64;

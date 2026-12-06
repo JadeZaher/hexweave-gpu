@@ -24,6 +24,9 @@ struct Interval {
     deep_tile_head: BTreeMap<(usize, usize), [f64; 2]>,
     aux_loss: f64,
     aux_visits: u64,
+    /// Aux weight applied per tile step, summed, and the steps.
+    aux_weight: f64,
+    aux_weight_steps: u64,
     /// Per tile step: |aux| / |main| of the K and Q gradients, summed, and the steps.
     ratio: [f64; 2],
     ratio_steps: u64,
@@ -88,6 +91,14 @@ pub(in crate::causal) fn observe_aux(mass: f64, loss: f64) {
         interval.pointed_visits += 1;
         interval.aux_loss += loss;
         interval.aux_visits += 1;
+    });
+}
+
+/// Adds one tile step's effective aux weight.
+pub(in crate::causal) fn observe_weight(lambda: f32) {
+    with(|interval| {
+        interval.aux_weight += f64::from(lambda);
+        interval.aux_weight_steps += 1;
     });
 }
 
@@ -214,6 +225,7 @@ pub(in crate::causal) fn report() -> Value {
                 "deep": deep / visits, "visits": *visits as u64}))
             .collect::<Vec<_>>(),
         "aux_loss": mean(i.aux_loss, i.aux_visits),
+        "aux_weight_effective": mean(i.aux_weight, i.aux_weight_steps),
         "aux_over_main_key": mean(i.ratio[0], i.ratio_steps),
         "aux_over_main_query": mean(i.ratio[1], i.ratio_steps),
         "gate_gradient_pointed": i.gate_split[0],
