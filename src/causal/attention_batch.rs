@@ -270,7 +270,7 @@ fn heads_backward(
             let rows = memory
                 .chunks_exact(d)
                 .chain(cache.deep.chunks_exact(d).take(open));
-            *deep.gate += gate_gradient(cache, head, (rows, probabilities), summary);
+            *deep.gate += gate_gradient(cache, (tile.id, head), (rows, probabilities), summary);
             if open > 0 {
                 let parts = (&score[shallow..], &probabilities[shallow..]);
                 add_prefix(deep.rows, parts, key, summary, |row| cache.deep_distance(row));

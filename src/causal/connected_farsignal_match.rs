@@ -35,7 +35,7 @@ impl Pointing {
             shift: super::shift(options) as u8,
             reach: f.pointer_reach,
             decoy: f.pointer_decoy,
-            add: f.pointer_rows == super::PointerRows::Add,
+            add: f.adds_row(),
             open: f.pointer_gate == super::PointerGate::Open,
         })
     }

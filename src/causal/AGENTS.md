@@ -360,6 +360,23 @@ the run identity, and the cache carries `oracle` (the length) so mismatches are 
   with far rows); `samples_refused_by_deep_source` stays in the record, always false.
   `tests: oracle_contracts` drives `connected_train::run`.
 
+**Credit rank (measure-only).** In the reverse pass (`attention_reverse::gate_gradient`), for
+every (position, head) with a pointed row m, `c_j = dot(row_j, summary_adjoint)` over all deep
+rows is `dL/d(attention on row j)` and `u_j = -c_j` how much reading row j would lower the loss.
+Telemetry logs m's rank by u (1 = best), `z_m = (u_m - mean u) / std u`, the best z over rows
+(`top_z`) and R, per tile and head (`credit_rank_by_tile_head`: n, top1, mrr, z_mean,
+top_z_mean, top_z_ge_2_5, rows_mean) and overall (`credit_top1`, `credit_mrr`, `credit_z_mean`),
+reset each interval. Chance: top-1 = 1/R, MRR ~ H_R/R, z_m = 0 (compare with `rows_mean`).
+Positions with fewer than two rows or zero std are skipped; ties rank against m. It reads the
+cache and never feeds training (no gradient, RNG or counter changes); nothing runs without a
+pointed row. `pointer_measure: true` (needs `pointer_n`; refused with `pointer_rows`,
+`pointer_aux` > 0 or `pointer_gate: open`) appends the matched row as `add` does but with no aux
+target and the ordinary gate, so with `deep_gate: open` the row sits at gate 1 like the others
+and the pinned-gate run can be read. It trains bit-identically to `pointer_rows: add` with aux 0
+(test), and so differs from a no-pointer run by that extra row and the widened `pointer_reach`
+cache retention (`reach_of`); `pointer_n` with rows off alone also widens retention and only
+names an existing far row at the matched distance, so it is not training-neutral either.
+
 ### Generation with far rows
 
 - **Byte convention.** Position k has prefix `text[..k]`, own byte `text[k-1]` and target

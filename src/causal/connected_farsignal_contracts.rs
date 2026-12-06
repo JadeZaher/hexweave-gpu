@@ -41,6 +41,10 @@ fn off_forms_keep_the_default_identity_and_bad_knobs_are_refused() -> Result<()>
         json!({"pointer_n": 4, "pointer_gate": "open"}),
         json!({"pointer_gate": "open"}),
         json!({"deep_gate": "open", "pointer_n": 4, "pointer_rows": "add", "pointer_gate": "open"}),
+        json!({"pointer_measure": true}),
+        json!({"pointer_n": 4, "pointer_measure": true, "pointer_rows": "add"}),
+        json!({"pointer_n": 4, "pointer_measure": true, "pointer_aux": 0.1}),
+        json!({"pointer_n": 4, "pointer_measure": true, "pointer_rows": "add", "pointer_gate": "open"}),
     ];
     for bad in refused {
         assert!(farsignal(bad.clone()).and_then(|o| o.validate()).is_err(), "{bad}");
@@ -52,6 +56,11 @@ fn off_forms_keep_the_default_identity_and_bad_knobs_are_refused() -> Result<()>
     assert!(open.validate().is_ok() && shared != open);
     assert!(serde_json::to_value(&shared)?["farsignal"].get("pointer_gate").is_none());
     assert_eq!(serde_json::to_value(&open)?["farsignal"]["pointer_gate"], "open");
+    // Measure-only pointers are identity-bound only when on, and admitted with a pinned gate.
+    let measure = farsignal(json!({"deep_gate": "open", "pointer_n": 4, "pointer_measure": true}))?;
+    assert!(measure.validate().is_ok());
+    assert_eq!(serde_json::to_value(&measure)?["farsignal"]["pointer_measure"], true);
+    assert!(serde_json::to_value(&shared)?["farsignal"].get("pointer_measure").is_none());
     // The pinned deep gate needs no pointer and is identity-bound only when open.
     let pinned = farsignal(json!({"deep_gate": "open"}))?;
     assert!(pinned.validate().is_ok() && pinned != base);
@@ -343,4 +352,40 @@ fn an_evaluated_final_pointer_run_keeps_its_samples() -> Result<()> {
         "final",
         json!({"pointer_n": 4, "pointer_rows": "add", "pointer_aux": 0.1, "far_gain_samples": 2}),
     )
+}
+
+/// One run's tile versions and packed weights, then its interval report.
+fn weights_and_report(settings: Value, name: &str) -> Result<(Vec<(u64, [Vec<u8>; 11])>, Value)> {
+    let _ = telemetry::report();
+    let (_state, mut store, _, _out) = run(&farsignal(settings)?, name, 64)?;
+    let report = telemetry::report();
+    let mut tiles = Vec::new();
+    for id in 0..TILES {
+        store.read(id, |tile| Ok(tiles.push((tile.version, tile.packed().map(<[u8]>::to_vec)))))?;
+    }
+    Ok((tiles, report))
+}
+
+#[test]
+fn the_credit_rank_is_reported_per_tile_head_and_measure_mode_trains_like_add_without_aux() -> Result<()> {
+    let _guard = far_knobs(true);
+    let handed = json!({"pointer_n": 4, "pointer_rows": "add", "pointer_gate": "open", "pointer_aux": 0.1});
+    let (_, report) = weights_and_report(handed, "farsignal-credit-handed")?;
+    let entries = report["credit_rank_by_tile_head"].as_array().expect("credit entries");
+    assert!(!entries.is_empty(), "{report}");
+    for entry in entries {
+        let number = |key: &str| entry[key].as_f64().unwrap_or_else(|| panic!("{key}: {entry}"));
+        assert!(number("n") > 0.0 && number("mrr") > 0.0 && number("mrr") <= 1.0 && number("rows_mean") >= 2.0, "{entry}");
+    }
+    assert!(report["credit_top1"].as_f64().is_some() && report["credit_z_mean"].as_f64().is_some(), "{report}");
+    // Direction: a trained handed row stands out as the row whose reading lowers the loss.
+    assert!(report["credit_z_mean"].as_f64().is_some_and(|z| z > 0.0), "{report}");
+    // `pointer_measure` appends the same row as `add` with no aux and the shared gate, so it
+    // trains bit-identically to that run, and reading the rank changes no weight.
+    let (added, added_report) = weights_and_report(json!({"pointer_n": 4, "pointer_rows": "add"}), "farsignal-credit-add")?;
+    let (measured, measured_report) = weights_and_report(json!({"pointer_n": 4, "pointer_measure": true}), "farsignal-credit-measure")?;
+    assert!(added == measured, "measure mode must train like add without aux");
+    assert_eq!(added_report["credit_rank_by_tile_head"], measured_report["credit_rank_by_tile_head"]);
+    assert!(measured_report["credit_mrr"].as_f64().is_some(), "{measured_report}");
+    Ok(())
 }

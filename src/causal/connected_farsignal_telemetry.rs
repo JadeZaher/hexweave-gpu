@@ -29,6 +29,9 @@ struct Interval {
     ratio_steps: u64,
     /// dL/dg summed over heads and visits: the pointed row's term, every other row's.
     gate_split: [f64; 2],
+    /// Per (tile, head) credit rank of the pointed row: sums of n, top1, 1/rank, z_m, top_z,
+    /// top_z >= 2.5, rows.
+    credit: BTreeMap<(usize, usize), [f64; 7]>,
     /// Pointers whose next byte equals the target, and pointers checked: [real, decoy].
     next_hits: [u64; 2],
     next_total: [u64; 2],
@@ -134,6 +137,31 @@ pub(in crate::causal) fn observe_gate_split(pointed: f64, rest: f64) {
     });
 }
 
+/// Adds one (position, head) observation of the pointed row's credit rank among `rows` deep rows
+/// (1 = best), its z-score and the best z-score; measure-only.
+pub(in crate::causal) fn observe_credit_rank(tile: usize, head: usize, rank: usize, z_pointed: f64, top_z: f64, rows: usize) {
+    with(|interval| {
+        let sums = interval.credit.entry((tile, head)).or_default();
+        let add = [1.0, f64::from(u8::from(rank == 1)), 1.0 / rank as f64, z_pointed, top_z, f64::from(u8::from(top_z >= 2.5)), rows as f64];
+        sums.iter_mut().zip(add).for_each(|(sum, value)| *sum += value);
+    });
+}
+
+/// The credit-rank report: per (tile, head) entries and the all-observation top1, MRR and z means.
+fn credit_report(credit: &BTreeMap<(usize, usize), [f64; 7]>) -> (Vec<Value>, [Option<f64>; 3]) {
+    let entries = (credit.iter())
+        .map(|((tile, head), [n, top1, mrr, z, top_z, top_z_high, rows])| json!({"tile": tile, "head": head, "n": *n as u64,
+            "top1": top1 / n, "mrr": mrr / n, "z_mean": z / n, "top_z_mean": top_z / n,
+            "top_z_ge_2_5": top_z_high / n, "rows_mean": rows / n}))
+        .collect();
+    let total = credit.values().fold([0.0; 7], |mut all, sums| {
+        all.iter_mut().zip(sums).for_each(|(sum, value)| *sum += value);
+        all
+    });
+    let share = |sum: f64| (total[0] > 0.0).then(|| sum / total[0]);
+    (entries, [share(total[1]), share(total[2]), share(total[3])])
+}
+
 /// Adds S2 sums in normalised units: [|a - M o|^2, |a|^2, cosine(a, M o), a.(M o), |M o|^2] and the sample count.
 pub(in crate::causal) fn observe_synthetic([error, energy, cosine, dot, ynorm]: [f64; 5], samples: u64) {
     with(|interval| {
@@ -160,7 +188,12 @@ pub(in crate::causal) fn report() -> Value {
     let i = INTERVAL.with(|interval| std::mem::take(&mut *interval.borrow_mut()));
     let mean = |sum: f64, count: u64| (count > 0).then(|| sum / count as f64);
     let positions: u64 = i.reasons.iter().sum();
+    let (credit_entries, [credit_top1, credit_mrr, credit_z_mean]) = credit_report(&i.credit);
     json!({
+        "credit_rank_by_tile_head": credit_entries,
+        "credit_top1": credit_top1,
+        "credit_mrr": credit_mrr,
+        "credit_z_mean": credit_z_mean,
         "positions": positions,
         "coverage": mean(i.reasons[0] as f64, positions),
         "reasons": {"covered": i.reasons[0], "none": i.reasons[1], "near": i.reasons[2],

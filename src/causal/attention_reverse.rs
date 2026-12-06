@@ -166,7 +166,7 @@ fn head_backward(
         );
     }
     if let Some(deep) = deep {
-        *deep.gate += gate_gradient(cache, head, (rows(), probabilities), &summary_adjoint);
+        *deep.gate += gate_gradient(cache, (tile.id, head), (rows(), probabilities), &summary_adjoint);
         if open > 0 {
             let (scores, probabilities) = (&scores[shallow..], &probabilities[shallow..]);
             let parts = (scores, probabilities);
@@ -183,7 +183,7 @@ fn head_backward(
 /// term of its own.
 pub(super) fn gate_gradient<'a>(
     cache: &Cache,
-    head: usize,
+    (tile, head): (usize, usize),
     (attended, probabilities): (impl Iterator<Item = &'a [f32]>, &[f32]),
     summary: &[f32],
 ) -> f64 {
@@ -206,7 +206,18 @@ pub(super) fn gate_gradient<'a>(
     if let Some(pointed) = cache.pointed.and_then(|row| terms.get(row)) {
         super::connected_farsignal::telemetry::observe_gate_split(*pointed, total - pointed);
     }
+    if let Some(row) = cache.pointed {
+        observe_credit_rank(cache, (tile, head), row, summary);
+    }
     total
+}
+
+/// Telemetry only: ranks the pointed deep row among all deep rows by `u_j = -dot(row_j, summary)`.
+fn observe_credit_rank(cache: &Cache, (tile, head): (usize, usize), pointed: usize, summary: &[f32]) {
+    let c: Vec<f64> = cache.deep.chunks_exact(summary.len()).map(|row| f64::from(dot(row, summary))).collect();
+    if let Some(r) = super::connected_farsignal::credit::credit_rank(&c, pointed) {
+        super::connected_farsignal::telemetry::observe_credit_rank(tile, head, r.rank, r.z_pointed, r.top_z, r.rows);
+    }
 }
 
 pub(super) fn score_adjoint<'a>(

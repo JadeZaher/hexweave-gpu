@@ -12,6 +12,9 @@ pub(super) mod matcher;
 #[path = "connected_farsignal_aux.rs"]
 pub(super) mod aux;
 
+#[path = "connected_farsignal_credit.rs"]
+pub(super) mod credit;
+
 #[path = "connected_farsignal_telemetry.rs"]
 pub(super) mod telemetry;
 
@@ -73,6 +76,10 @@ pub(super) struct Farsignal {
     pub pointer_aux: f32,
     /// Control arm: point at a non-matching position drawn from the batch's pointer distances.
     pub pointer_decoy: bool,
+    /// Measure-only pointer: the matched row is appended as in `add`, with no aux target and no
+    /// gate exemption, so the credit rank can be read in a run the pointer does not train.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pointer_measure: bool,
     /// Rank of the measure-only far-adjoint predictor (0: off).
     pub synthetic_rank: u8,
     pub synthetic_rate: f64,
@@ -92,6 +99,7 @@ impl Default for Farsignal {
             pointer_reach: 512,
             pointer_aux: 0.0,
             pointer_decoy: false,
+            pointer_measure: false,
             synthetic_rank: 0,
             synthetic_rate: 0.001,
             synthetic_scale: 0.0,
@@ -122,6 +130,11 @@ impl Farsignal {
             || self.synthetic_rank > 0
             || self.far_gain_samples > 0
             || self.deep_gate == DeepGate::Open
+    }
+
+    /// Whether a found pointer's row is appended to the deep rows (`add` or `pointer_measure`).
+    pub fn adds_row(&self) -> bool {
+        self.pointer_rows == PointerRows::Add || self.pointer_measure
     }
 
     /// Pointer settings when pointers are on.
@@ -175,8 +188,14 @@ pub(super) fn validate(options: &Options) -> Result<()> {
             || (f.pointer_rows == PointerRows::Off
                 && f.pointer_gate == PointerGate::Shared
                 && f.pointer_aux == 0.0
-                && !f.pointer_decoy),
-        "connected farsignal pointer_rows, pointer_gate, pointer_aux and pointer_decoy need pointer_n"
+                && !f.pointer_decoy
+                && !f.pointer_measure),
+        "connected farsignal pointer_rows, pointer_gate, pointer_aux, pointer_decoy and pointer_measure need pointer_n"
+    );
+    ensure!(
+        !f.pointer_measure
+            || (f.pointer_rows == PointerRows::Off && f.pointer_aux == 0.0 && f.pointer_gate == PointerGate::Shared),
+        "connected farsignal pointer_measure appends the row itself: drop pointer_rows, pointer_aux and pointer_gate open"
     );
     ensure!(
         f.pointer_gate == PointerGate::Shared || f.pointer_rows == PointerRows::Add,
@@ -214,7 +233,7 @@ pub(super) fn validate(options: &Options) -> Result<()> {
 
 /// Deep rows a frame may hold beyond `deep_rows`: the pointer row in `add` mode.
 pub(super) fn extra_rows(options: &Options) -> usize {
-    usize::from(of(options).is_some_and(|f| f.pointer_n > 0 && f.pointer_rows == PointerRows::Add))
+    usize::from(of(options).is_some_and(|f| f.pointer_n > 0 && f.adds_row()))
 }
 
 /// Admission bytes beyond the pointer-widened cache (`reach_of`): per cache its byte history
