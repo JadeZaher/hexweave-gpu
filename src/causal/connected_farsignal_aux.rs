@@ -74,6 +74,18 @@ pub(in crate::causal) fn effective_masses(tile: &Tile, cache: &Cache) -> Option<
     Some((0..h).map(head).collect())
 }
 
+/// One visit's per-head probability on all deep rows in the softmax the forward used (needs no
+/// pointer); None when the visit read no deep rows.
+pub(in crate::causal) fn deep_masses(tile: &Tile, cache: &Cache) -> Option<Vec<f64>> {
+    let (d, h) = (tile.geometry.width, tile.geometry.heads);
+    let open = cache.open_rows(d);
+    let length = cache.probabilities.len() / h;
+    (cache.deep.len() > 0).then(|| {
+        let mass = |head: usize| cache.probabilities[head * length + length - open..(head + 1) * length].iter().map(|p| f64::from(*p)).sum();
+        (0..h).map(mass).collect()
+    })
+}
+
 /// The Frobenius norms of a gradient's K and Q matrices.
 pub(in crate::causal) fn key_query_norms(gradients: &TileGradients) -> [f64; 2] {
     [K, Q].map(|m| gradients.values[m].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt())
@@ -102,6 +114,9 @@ pub(in crate::causal) fn wave_terms<'a>(
             let count = heads.len() as f64;
             super::telemetry::observe_effective(pointer / count, window / count);
             super::telemetry::observe_effective_heads(tile.id, &heads);
+        }
+        if let Some(masses) = deep_masses(tile, Tile::attention_cache(cache)) {
+            super::telemetry::observe_deep_heads(tile.id, &masses);
         }
     }
     if !any || lambda == 0.0 {

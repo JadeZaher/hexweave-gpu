@@ -44,6 +44,16 @@ pub(super) enum PointerGate {
     Open,
 }
 
+/// How deep rows are weighted: by the tile's shared learned gate, or all held open at the
+/// constant gate 1 so they compete with the window rows on equal terms (the pinned gate).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DeepGate {
+    #[default]
+    Learned,
+    Open,
+}
+
 /// The farsignal settings; absent from the options identity unless one feature is on.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -54,6 +64,9 @@ pub(super) struct Farsignal {
     /// Gate of the pointed row: the shared learned gate or the constant 1 (needs `add`).
     #[serde(skip_serializing_if = "is_shared")]
     pub pointer_gate: PointerGate,
+    /// Gate of every deep row: the shared learned gate or the constant 1 (the gate never trains).
+    #[serde(skip_serializing_if = "is_learned")]
+    pub deep_gate: DeepGate,
     /// Farthest pointer distance, also the cache's retained positions.
     pub pointer_reach: u32,
     /// lambda of the tile-local auxiliary attention loss on the deep-only softmax.
@@ -75,6 +88,7 @@ impl Default for Farsignal {
             pointer_n: 0,
             pointer_rows: PointerRows::Off,
             pointer_gate: PointerGate::Shared,
+            deep_gate: DeepGate::Learned,
             pointer_reach: 512,
             pointer_aux: 0.0,
             pointer_decoy: false,
@@ -91,10 +105,23 @@ fn is_shared(gate: &PointerGate) -> bool {
     *gate == PointerGate::Shared
 }
 
+/// Serde skip: the default deep-gate mode stays out of the options identity.
+fn is_learned(gate: &DeepGate) -> bool {
+    *gate == DeepGate::Learned
+}
+
+/// Whether every deep row of the run is held at the constant gate 1 (`deep_gate: open`).
+pub(super) fn deep_open(options: &Options) -> bool {
+    of(options).is_some_and(|f| f.deep_gate == DeepGate::Open)
+}
+
 impl Farsignal {
     /// Whether any feature is on (otherwise the settings normalize to absent).
     pub fn is_on(&self) -> bool {
-        self.pointer_n > 0 || self.synthetic_rank > 0 || self.far_gain_samples > 0
+        self.pointer_n > 0
+            || self.synthetic_rank > 0
+            || self.far_gain_samples > 0
+            || self.deep_gate == DeepGate::Open
     }
 
     /// Pointer settings when pointers are on.
@@ -109,7 +136,7 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(reader: D) -> Result<Option
     let value: Option<Farsignal> = Option::deserialize(reader)?;
     match value {
         Some(value) if !value.is_on() && value != Farsignal::default() => Err(serde::de::Error::custom(
-            "farsignal knobs need pointer_n, synthetic_rank or far_gain_samples",
+            "farsignal knobs need pointer_n, synthetic_rank, far_gain_samples or deep_gate open",
         )),
         Some(value) => Ok(value.is_on().then_some(value)),
         None => Ok(None),
@@ -154,6 +181,10 @@ pub(super) fn validate(options: &Options) -> Result<()> {
     ensure!(
         f.pointer_gate == PointerGate::Shared || f.pointer_rows == PointerRows::Add,
         "connected farsignal pointer_gate open needs pointer_rows add"
+    );
+    ensure!(
+        f.deep_gate == DeepGate::Learned || f.pointer_gate == PointerGate::Shared,
+        "connected farsignal deep_gate open already holds every deep row at gate 1; drop pointer_gate open"
     );
     ensure!(
         (FAR_FROM as u32 + 1..=MAX_REACH).contains(&f.pointer_reach),

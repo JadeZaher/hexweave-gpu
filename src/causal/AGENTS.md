@@ -266,6 +266,15 @@ critic amendments: `EXPERIMENT.md` at the repository root.
   probability in the softmax actually used: `gate x weight` shared, the weight when open) and
   `window_mass` (all window rows) are read from the visit's cache in `aux::effective_masses`.
   `Pointing.open` is part of the cache identity, so a resume under the other mode is refused.
+- `deep_gate: open` (default `learned`, omitted from the identity; needs no pointer, refused with
+  `pointer_gate: open`): every deep row sits at the constant gate 1, so `Z = W + D` and deep rows
+  compete with window rows on equal terms. It is the no-code-scaffold "pinned gate" measurement:
+  does a tile learn to select a useful far row with no pointer and no target when the gate cannot
+  close? `Batch::effective_gate` hands 1 to `DeepRows.gate` for training, replay, completion and
+  generation alike (`Cache.deep_open` is cache identity); `Credit::add` drops the gate gradient, so
+  the Adam step leaves the stored gate at its creation value 0 exactly. The far-gain rerun still
+  drops deep rows entirely. Telemetry `deep_effective_mass_by_tile_head` lists `{tile, head, deep,
+  visits}`: real softmax mass on all deep rows, per visit mean, independent of pointers.
 - `pointer_aux` (lambda): tile-local loss `-lambda mean_h log q_ptr` on the deep-only softmax
   `q = w / sum w` of the ungated weights, so it trains K and Q with the gate closed; its terms
   join the tile's sum without counting a visit (`Accumulator::add_terms`), after the main terms,

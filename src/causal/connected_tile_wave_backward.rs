@@ -62,7 +62,8 @@ pub(super) fn backward(
     let mut updates = Vec::with_capacity(tiles);
     let synthetic = rows.and_then(|(_, cache)| cache.synthetic.as_ref());
     let mut fit = synthetic.map(|s| s.fit());
-    let aux = options.farsignal.filter(|f| f.pointer_n > 0).map(|f| f.pointer_aux);
+    // Any farsignal run visits `wave_terms` for its telemetry; the aux loss needs a pointer.
+    let aux = options.farsignal.map(|f| if f.pointer_n > 0 { f.pointer_aux } else { 0.0 });
     for depth in (0..steer.0.tiles.len()).rev() {
         let tile_id = steer.0.tiles[depth];
         let mut sum = Accumulator::default();
@@ -180,7 +181,7 @@ fn frame_backward(
                 Some(gradient),
             )?;
             credit.add(batch, (index, gate), &rows_adjoint, gate_gradient, upstream);
-            if gate.gate > 0.0 {
+            if batch.effective_gate(gate) > 0.0 {
                 let weights = tile.deep_weights(&frame.cache, memory.len() / tile.geometry.width);
                 let reader_norm = adjoint.norms.first().copied().unwrap_or(0.0);
                 deep::keys::observe(batch, index, (&rows_adjoint, &weights), reader_norm);
@@ -262,7 +263,7 @@ fn batch_backward(
     for (index, ((adjoint, (upstream, history_adjoint)), rows)) in positions.enumerate() {
         if let (Some((rows, gate_gradient)), Some((credit, batch, gate))) = (rows, deep.as_mut()) {
             credit.add(batch, (index, gate), &rows, gate_gradient, upstream_credit);
-            if gate.gate > 0.0 {
+            if batch.effective_gate(gate) > 0.0 {
                 let shallow = windows[index].prefix.memory.len() / tile.geometry.width;
                 let weights = tile.deep_weights(&traces[index].frames[depth].cache, shallow);
                 let reader_norm = adjoint.norms.first().copied().unwrap_or(0.0);

@@ -21,6 +21,8 @@ pub(in crate::causal) struct Batch {
     targets: Option<Vec<u8>>,
     /// Per position and row, the target byte of the row's source (`next` caches only).
     row_bytes: Vec<Vec<u8>>,
+    /// `deep_gate: open`: every deep row sits at gate 1 and the shared gate never trains.
+    pub deep_open: bool,
     /// exp/farsignal: per position its pointer and reason, and its own byte (pointer caches).
     pub pointers: Option<super::super::connected_farsignal::matcher::Pointers>,
 }
@@ -179,6 +181,7 @@ impl Batch {
             codes: None,
             targets: None,
             row_bytes,
+            deep_open: cache.deep_open,
             pointers: None,
         })
     }
@@ -216,7 +219,12 @@ impl Batch {
         }
         let (distances, pointed) = (self.distances(index), self.aux_row(index));
         let open_pointer = self.pointer_open(index);
-        super::super::attention::DeepRows { rows, gate: gate.gate, distances, pointed, open_pointer }
+        super::super::attention::DeepRows { rows, gate: self.effective_gate(gate), distances, pointed, open_pointer }
+    }
+
+    /// The mass gate the softmax uses: the constant 1 when `deep_gate` is open, else the learned one.
+    pub fn effective_gate(&self, gate: &Gate) -> f32 {
+        if self.deep_open { 1.0 } else { gate.gate }
     }
 
     /// Whether position `index` holds its pointer row at gate 1 (`pointer_gate: open`).
@@ -297,8 +305,11 @@ impl Credit {
         gate_gradient: f64,
         upstream: bool,
     ) {
-        self.gradient[0] += gate_gradient;
-        if gate.gate == 0.0 && !batch.pointer_open(index) {
+        // A pinned gate gets no gradient, so its Adam step moves nothing.
+        if !batch.deep_open {
+            self.gradient[0] += gate_gradient;
+        }
+        if batch.effective_gate(gate) == 0.0 && !batch.pointer_open(index) {
             return;
         }
         let width = gate.kind.len();

@@ -28,7 +28,7 @@ fn farsignal(settings: Value) -> Result<Options> {
 #[test]
 fn off_forms_keep_the_default_identity_and_bad_knobs_are_refused() -> Result<()> {
     let base = options(json!({"deep_far": true}))?;
-    for off in [json!(null), json!({}), json!({"pointer_n": 0, "pointer_reach": 512})] {
+    for off in [json!(null), json!({}), json!({"pointer_n": 0, "pointer_reach": 512}), json!({"deep_gate": "learned"})] {
         let options = farsignal(off.clone())?;
         assert_eq!(options, base, "{off}");
         assert!(serde_json::to_value(options)?.get("farsignal").is_none(), "{off}");
@@ -40,6 +40,7 @@ fn off_forms_keep_the_default_identity_and_bad_knobs_are_refused() -> Result<()>
         json!({"pointer_n": 4, "pointer_aux": 2.0}),
         json!({"pointer_n": 4, "pointer_gate": "open"}),
         json!({"pointer_gate": "open"}),
+        json!({"deep_gate": "open", "pointer_n": 4, "pointer_rows": "add", "pointer_gate": "open"}),
     ];
     for bad in refused {
         assert!(farsignal(bad.clone()).and_then(|o| o.validate()).is_err(), "{bad}");
@@ -51,6 +52,31 @@ fn off_forms_keep_the_default_identity_and_bad_knobs_are_refused() -> Result<()>
     assert!(open.validate().is_ok() && shared != open);
     assert!(serde_json::to_value(&shared)?["farsignal"].get("pointer_gate").is_none());
     assert_eq!(serde_json::to_value(&open)?["farsignal"]["pointer_gate"], "open");
+    // The pinned deep gate needs no pointer and is identity-bound only when open.
+    let pinned = farsignal(json!({"deep_gate": "open"}))?;
+    assert!(pinned.validate().is_ok() && pinned != base);
+    assert_eq!(serde_json::to_value(&pinned)?["farsignal"]["deep_gate"], "open");
+    Ok(())
+}
+
+#[test]
+fn a_pinned_deep_gate_never_trains_and_attends_far_rows_without_a_pointer() -> Result<()> {
+    let _guard = far_knobs(true);
+    let options = farsignal(json!({"deep_gate": "open"}))?;
+    let _ = telemetry::report();
+    let (_state, mut store, _corpus, _out) = run(&options, "farsignal-deep-gate-open", 64)?;
+    let report = telemetry::report();
+    let entries = report["deep_effective_mass_by_tile_head"].as_array().expect("per tile-head");
+    assert!(!entries.is_empty(), "{report}");
+    assert!(entries.iter().all(|e| e["deep"].as_f64().is_some_and(|mass| mass > 0.0)), "{report}");
+    let mut gated = 0;
+    for id in 0..TILES {
+        // The gate parameter stays at its creation value exactly (tiles that never read deep rows have none).
+        let gate = store.read(id, |tile| Ok(tile.deep.as_ref().map(|deep| deep.gate)))?;
+        assert!(gate.map_or(true, |g| g == 0.0), "tile {id} gate {gate:?}");
+        gated += usize::from(gate.is_some());
+    }
+    assert!(gated > 0, "no tile stepped a gate, so the frozen-gate check proved nothing");
     Ok(())
 }
 

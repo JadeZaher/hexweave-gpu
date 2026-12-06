@@ -20,6 +20,8 @@ struct Interval {
     effective_visits: u64,
     /// Per (tile, head): pointed-row probability sum, window-rows probability sum, visits.
     effective_tile_head: BTreeMap<(usize, usize), [f64; 3]>,
+    /// Per (tile, head): probability sum on all deep rows and visits (no pointer needed).
+    deep_tile_head: BTreeMap<(usize, usize), [f64; 2]>,
     aux_loss: f64,
     aux_visits: u64,
     /// Per tile step: |aux| / |main| of the K and Q gradients, summed, and the steps.
@@ -105,6 +107,16 @@ pub(in crate::causal) fn observe_effective_heads(tile: usize, heads: &[(f64, f64
     });
 }
 
+/// Adds one visit's per-head probability on all deep rows of tile `tile`.
+pub(in crate::causal) fn observe_deep_heads(tile: usize, masses: &[f64]) {
+    with(|interval| {
+        for (head, mass) in masses.iter().enumerate() {
+            let sums = interval.deep_tile_head.entry((tile, head)).or_default();
+            *sums = [sums[0] + mass, sums[1] + 1.0];
+        }
+    });
+}
+
 /// Adds one tile step's |aux| / |main| norm ratio for K and Q.
 pub(in crate::causal) fn observe_ratio(key: f64, query: f64) {
     with(|interval| {
@@ -163,6 +175,10 @@ pub(in crate::causal) fn report() -> Value {
         "pointed_effective_mass_by_tile_head": (i.effective_tile_head.iter())
             .map(|((tile, head), [pointed, window, visits])| json!({"tile": tile, "head": head,
                 "pointed": pointed / visits, "window": window / visits, "visits": *visits as u64}))
+            .collect::<Vec<_>>(),
+        "deep_effective_mass_by_tile_head": (i.deep_tile_head.iter())
+            .map(|((tile, head), [deep, visits])| json!({"tile": tile, "head": head,
+                "deep": deep / visits, "visits": *visits as u64}))
             .collect::<Vec<_>>(),
         "aux_loss": mean(i.aux_loss, i.aux_visits),
         "aux_over_main_key": mean(i.ratio[0], i.ratio_steps),

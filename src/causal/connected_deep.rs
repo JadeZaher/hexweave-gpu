@@ -186,6 +186,9 @@ pub(super) struct Cache {
     /// Match pointers (exp/farsignal); omitted when off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<Pointing>,
+    /// Every deep row is held at gate 1 (`deep_gate: open`); omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deep_open: bool,
     /// Each cached position's own byte (its window's last), newest at the back (pointers only).
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub history: VecDeque<u8>,
@@ -227,6 +230,7 @@ impl Cache {
                 .map(|_| VecDeque::with_capacity(reach(far, rows)))
                 .collect(),
             pointer: None,
+            deep_open: false,
             history: VecDeque::new(),
             synthetic: None,
             unfilled: false,
@@ -401,6 +405,7 @@ impl Cache {
                 && self.next == options.deep_source.is_next()
                 && self.bytes.len() == if self.next { length } else { 0 }
                 && self.pointer == Pointing::of(options)
+                && self.deep_open == super::connected_farsignal::deep_open(options)
                 && self.history.len() == if self.pointer.is_some() { length } else { 0 }
                 && self.depths.len() == Self::depth_count(self.last, tiles)
                 && length <= self.reach()
@@ -449,6 +454,7 @@ pub(super) fn fresh(options: &Options, tiles: usize) -> Option<Cache> {
         cache.oracle = oracle_bytes(options);
         cache.next = options.deep_source.is_next();
         cache.pointer = Pointing::of(options);
+        cache.deep_open = super::connected_farsignal::deep_open(options);
         cache
     })
 }
