@@ -2308,3 +2308,97 @@ not the reference without deep rows; second seed for any real-text gain under 0.
 target weight cannot lift the plateau. The matcher's joined-stream risk is cleared by
 training telemetry on TinyStories: coverage 0.35 and precision 35/56, matching the direct
 measurement.
+
+### 23.16 The far read does not move the gate; what selection needs (2026-12-05 to 2026-12-06)
+
+**Verdict.** The learned-row far read lowers held-out bits per byte on TinyStories on two seeds and
+leaves the story pair set unchanged. Under section 23.8 it is **not recorded as an improvement**.
+The byte-match pointer line is closed for tuning; the three match-length arms were dropped unrun.
+
+**Pair set (story-360-v5, seed 8, 98,304 anchors, direct `hexweave score` in 30-item chunks).**
+
+| Family | Learned row (2.195) | Reference (2.273) | Gate |
+|---|---|---|---|
+| word_order | 43/60 | 48/60 | 36 |
+| pronoun_agreement | 30/60 | 30/60 | 39 |
+| reference | 31/60 | 30/60 | 36 |
+| cause_effect | 27/60 | 29/60 | 39 |
+| contrast | 31/60 | 30/60 | 36 |
+| completion | 31/60 | 29/60 | 36 |
+| total | 193/360 | 196/360 | 270 |
+
+No pronoun item changed outcome. Mean good-over-bad margin: word order +3.20 vs +5.90 bits; every
+mirrored family within 0.3 bits of zero on both checkpoints. The objection in 23.8 (a continuation
+lookup raises both members of a mirrored pair equally) held. The reference is itself at chance on
+four families, so the far read is not the first-order gap.
+
+**TinyStories, held-out bits per byte at 98,304 anchors** (`*` = held-out pass cut short).
+
+| Arm | Seed 7 | Seed 8 |
+|---|---|---|
+| reference (s6) | 2.260 | 2.273 |
+| far rows only, pointer off (ts-a0) | 2.281 | |
+| handed pointer, oracle rows (ts-g1) | 2.261 | |
+| handed pointer, decoy (ts-g1d) | 2.353 | |
+| learned row `final_next` (ts-g2, ts-g2s8b) | 2.226 | 2.195 |
+| learned row, decoy (ts-g2d) | | 2.350* |
+
+The first seed-8 attempt (ts-g2s8, 2.177*) is superseded. Partial passes came from machine
+contention; on short proxy runs the `partial` flag is set by sample generation alone
+(`connected_eval.rs:195-200`), so read `heldout_budget_exhausted`, not `partial`.
+
+**Bind proxy, 196,608 anchors, baseline 0.524.** Only one cell works.
+
+| Arm | Score | Attention on answer row | Far gain (nats) |
+|---|---|---|---|
+| pointer + target, other rows behind the shared gate (g1) | 0.509 | 0.44 | 0.3-0.5 |
+| same, `final_next` rows (g2; g2s2 reproduces on the new binary) | 0.500 | 0.67 | 0.49 |
+| every row at gate 1, no pointer, oracle rows (p1o) | 0.524 | 0.007 | 0.02 |
+| every row at gate 1, no pointer, `final` rows (p1) | 0.544 | | 0.005 |
+| every row at gate 1 + pointer row + target 0.1 (m4) | 0.523 | 0.35 | 0.02 |
+| same, target 0.5, 98,304 anchors (m5) | 0.607 at 98k | 0.34 | 0.04 |
+
+Far-copy agrees: every row at gate 1 with no pointer gives 4.672 against baseline 4.668 and the
+handed pointer's 4.473. So: (a) holding the gate open does not produce selection; (b) with a
+target and every row open the tile learns selection (share among far rows 0.56) and still gets
+no benefit; (c) the working cell needs the answer row admitted while the others are kept out. The
+shared gate's closing was protective as well as starving. Why (b) fails is not established (the
+early-phase reading, that the value pathway learns to ignore far rows while they are mostly
+unhelpful, is untested; the target weight is a weak lever under per-tile Adam).
+
+**Credit rank (measure-only, `connected_farsignal_credit.rs`, hook in `gate_gradient`).** Share of
+(position, head) where the matcher's row ranks first by `-dL/d(attention)`, chance 0.030: no
+scaffold 0.031 (z +0.06), working scaffold 0.07 (z +0.4), decoy 0.027 (z 0.00). Pre-set bar was
+0.15 and z 1. A target built from the first-order gradient was **not built**.
+
+**S2 predictor re-measure** (gate fixed, attention on the row 0.70): cosine 0.00, explained
+variance 0.0. The earlier null was not caused by the closed gate.
+
+**Builds on `exp/farsignal`** (each: separate author and reviewer, review verdict "approve with
+fixes", one sweep; last sweep 285 library tests plus integration).
+`fb7067e` generation with far rows (late-filled next byte) and per-tile-head telemetry;
+`81882c0` `deep_gate: "open"`; `4ac303a` credit rank and `pointer_measure`;
+`97c6d59` `pointer_aux_until` (built, unused: the open gate it relies on gives no benefit).
+
+**Designs stopped before a build** (files in `.omc/research/`, each with its critic verdict):
+multi-length pointer; per-head far bias alone; hindsight target from the loss gradient; exact
+per-row counterfactual; state-match pointer (expected to reduce to a soft byte match; if revisited,
+do it offline with order-k and short-suffix nulls and a pair-item probe first); wave accumulation
+(mostly repeats the larger-wave runs; two wave-64 rate arms queued as the no-code test).
+
+**Outside critique (2026-12-05)** was right on: the scaffold trap, the missing pair-set score, the
+S2 re-test, and the CPU attention path for far rows (`attention.rs:130-134`; a far-row checkpoint
+scores a 30-item chunk in about 290 s against 9 s for the reference).
+
+**Samples.** Reference and learned-row samples are both word-shaped story fragments without
+sentence sense. The owner reads the learned-row sample as smoother continuous grammar; a larger
+batch is being drawn to quantify it.
+
+**Still handed:** row selection (byte match), admission (one row exempt), the attention target.
+**Next:** arms that change the training signal for every position, already queued on TinyStories:
+dense supervision at wave 32 (`tail_queries` 4 and 8), wave 64 at scaled rates, and a
+same-binary reference. Judge each on the pair set first, bits per byte second.
+
+**Failed-experiment hypotheses to revisit:** (1) far rows help only if the value pathway meets
+useful far content early: test by admitting rows on a schedule; (2) binding needs a signal that
+differs between the members of a pair, which no continuation row provides.
