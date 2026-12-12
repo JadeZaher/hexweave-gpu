@@ -118,13 +118,13 @@ def validate(items, construction, target):
         assert item["gap_bytes"] == len(after) and abs(item["gap_bytes"] - target) <= max(9, 0.2 * target), item
 
 
-def generate(gaps=TARGET_GAPS):
-    """All twin items, per construction and target gap, with validation."""
+def generate(gaps=TARGET_GAPS, pairs=PAIRS_PER_GAP):
+    """All twin items, per construction and target gap, with validation; the first 20 pairs never change."""
     items = []
     for construction in ("pronoun", "animal"):
         for target in gaps:
             rng, taken, batch = random.Random(f"{construction}-{target}"), set(), []
-            for index in range(PAIRS_PER_GAP):
+            for index in range(pairs):
                 batch += twin_items(construction, target, index, rng, taken)
             validate(batch, construction, target)
             items += batch
@@ -189,12 +189,13 @@ def main():
     parser.add_argument("--score-binary", required=True)
     parser.add_argument("--out")
     parser.add_argument("--max-gap", type=int, help="skip target gaps above this (short-window runs)")
+    parser.add_argument("--pairs", type=int, default=PAIRS_PER_GAP, help="twin pairs per gap cell")
     args = parser.parse_args()
     out = pathlib.Path(args.out) if args.out else (
         honey_rubric.DATA / "work/probes" / f"cue-gap-{args.run}-{args.checkpoint}.json")
     if any("heldout" in str(path).lower() for path in (out, args.score_binary)):
         raise SystemExit("refused: held-out text is never read")
-    items = generate(tuple(gap for gap in TARGET_GAPS if args.max_gap is None or gap <= args.max_gap))
+    items = generate(tuple(gap for gap in TARGET_GAPS if args.max_gap is None or gap <= args.max_gap), args.pairs)
     preamble, digest = story_preamble(args.run)
     scored = score_items(args.run, args.checkpoint, pathlib.Path(args.score_binary), items, preamble)
     summary = summarize(items, scored)
