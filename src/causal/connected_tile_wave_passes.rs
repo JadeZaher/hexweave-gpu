@@ -35,6 +35,16 @@ pub(in crate::causal) fn validate(options: &Options) -> Result<()> {
                 && options.route_training == RouteTraining::Sweep),
         "connected wave_passes above 1 requires wave_order tile, credit_mode anchor_exact and route_training sweep"
     );
+    // Trace memory writes this wave's adjoint-derived rows in pass k for pass k+1 to read (label leak).
+    ensure!(
+        options.wave_passes == 1 || options.memory_kind.is_records(),
+        "connected wave_passes above 1 requires memory_kind records (trace memory leaks labels across passes)"
+    );
+    // Each pass advances tile revisions by one, so the source-tile lag must exceed K.
+    ensure!(
+        options.wave_passes == 1 || options.memory_lag > u64::from(options.wave_passes),
+        "connected wave_passes above 1 requires memory_lag greater than wave_passes"
+    );
     Ok(())
 }
 

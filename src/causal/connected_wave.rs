@@ -92,7 +92,13 @@ pub(super) fn validate_state(state: &State) -> Result<()> {
                 <= waves
                     .completed
                     .saturating_mul(state.topology.tiles() as u64)
-                    .saturating_mul(u64::from(state.options.wave_passes)),
+                    .saturating_mul(u64::from(state.options.wave_passes))
+            // K > 1 admits only tile-order sweep waves, which step every tile on every pass.
+            && (state.options.wave_passes == 1
+                || waves.tiles_stepped
+                    == waves.completed
+                        * state.topology.tiles() as u64
+                        * u64::from(state.options.wave_passes)),
         "connected wave accounting mismatch"
     );
     Ok(())

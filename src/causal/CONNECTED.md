@@ -1014,11 +1014,25 @@ last pass: the memory publish and observe, the shared (E, readout bias, prefix-c
 `loss_sum`. Memory reads use the wave-start revisions in every pass and nothing publishes
 mid-wave, so no pass reads a record of its own wave (no label leak); but each pass advances
 tile revisions, which eat the 8-revision source-tile lag of later waves' reads (K = 8 leaves
-one wave of eligible records). Restart's gradient signal observes each pass's mean. Admission:
-`wave_order: tile`, `credit_mode: anchor_exact`, `route_training: sweep` when K > 1. Logs add
+one wave of eligible records). Restart's gradient signal observes each pass's mean. Admission
+when K > 1: `wave_order: tile`, `credit_mode: anchor_exact`, `route_training: sweep`,
+`memory_kind: records` and `memory_lag > K` (so revisions advancing K per wave cannot leave zero
+eligible records). Validation of saved state requires `tiles_stepped == completed x tiles x K`
+at K > 1. Logs add
 `wave_passes`, `wave_passes_first_loss` and `wave_passes_last_loss` (interval means of the
 first- and last-pass wave loss; last below first is the per-wave gain). Untested: any
 quality effect, and the GPU wave queue under K > 1.
+
+Reading K > 1 runs:
+- (a) Tile movement per wave is about K x `local_rate`: Adam steps K times on near-identical
+  gradients, the schedule anchor does not advance between passes, and Adam bias correction warms
+  K times faster. Shared E, bias and prefix steps stay once per wave, so the tile/shared rate
+  ratio shifts by K. Compare against a K = 1 run at K x `local_rate`.
+- (b) Logged training loss/bpb at K > 1 is in-sample after K-1 fits; do not compare it with
+  K = 1. Compare on dev/eval only.
+- (c) Restart's gradient signal is observed K times per wave, so thresholds tuned at K = 1 shift.
+- (d) Trace memory is refused: it writes this wave's adjoint-derived rows in pass k that pass
+  k+1 reads back (a label leak).
 
 ### Walk routes
 EXPERIMENT (docs/HONEY-GROUPS.md §15.6 design v2 and §15.7). `connected.route_training: "walk"`
