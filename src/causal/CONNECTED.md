@@ -1003,6 +1003,23 @@ upper bound under landmark spans). Logs and the report add `wave_order` and
 (process lifetime); `paging.peak_resident` is the store's loaded-tile peak. Untested: the
 GPU wave queue under tile order (19 flushes per wave) and any quality effect.
 
+### Repeated wave passes
+`connected.wave_passes: K` (1..=8; absent = 1, omitted from serialization so every earlier
+identity and checkpoint holds) repeats a tile-order wave's passes 2-4 K times on the windows
+pass 1 built (`connected_tile_wave_passes.rs`): forward along the sweep path, readout, then
+backward with each tile's local step. Pass k+1 reads the tiles pass k stepped (Gauss-Seidel),
+so each tile takes K local steps per wave and `local_updates`/`tiles_stepped` count K times
+(state validation scales its bound by K). Everything else stays once per wave and uses the
+last pass: the memory publish and observe, the shared (E, readout bias, prefix-conv) steps,
+`loss_sum`. Memory reads use the wave-start revisions in every pass and nothing publishes
+mid-wave, so no pass reads a record of its own wave (no label leak); but each pass advances
+tile revisions, which eat the 8-revision source-tile lag of later waves' reads (K = 8 leaves
+one wave of eligible records). Restart's gradient signal observes each pass's mean. Admission:
+`wave_order: tile`, `credit_mode: anchor_exact`, `route_training: sweep` when K > 1. Logs add
+`wave_passes`, `wave_passes_first_loss` and `wave_passes_last_loss` (interval means of the
+first- and last-pass wave loss; last below first is the per-wave gain). Untested: any
+quality effect, and the GPU wave queue under K > 1.
+
 ### Walk routes
 EXPERIMENT (docs/HONEY-GROUPS.md §15.6 design v2 and §15.7). `connected.route_training: "walk"`
 with `connected.walk_visits: V` (2..=`TILES`) replaces the sweep path of a tile-order wave by one

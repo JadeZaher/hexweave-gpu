@@ -73,6 +73,8 @@ impl State {
         } else {
             self.counters.observed_records + self.counters.predicted_records
         };
+        // Repeated tile-order wave passes step each tile once per pass.
+        let max_updates = max_updates.saturating_mul(u64::from(self.options.wave_passes));
         // Restart replays step only their restarted tile, counted per tile (CONNECTED.md).
         let max_updates =
             max_updates.saturating_add(super::super::connected_restart::replay_steps(self));

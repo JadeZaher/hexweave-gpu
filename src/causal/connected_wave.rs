@@ -48,6 +48,7 @@ pub(super) fn validate(options: &Options) -> Result<()> {
     );
     super::connected_tail::validate(options)?;
     tile_wave::validate(options)?;
+    tile_wave::validate_passes(options)?;
     if options.anchor_batch == 1 {
         return Ok(());
     }
@@ -90,7 +91,8 @@ pub(super) fn validate_state(state: &State) -> Result<()> {
             && waves.tiles_stepped
                 <= waves
                     .completed
-                    .saturating_mul(state.topology.tiles() as u64),
+                    .saturating_mul(state.topology.tiles() as u64)
+                    .saturating_mul(u64::from(state.options.wave_passes)),
         "connected wave accounting mismatch"
     );
     Ok(())

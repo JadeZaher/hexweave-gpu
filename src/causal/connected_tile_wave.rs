@@ -42,6 +42,12 @@ use credit::credits;
 mod reverse;
 use reverse::backward;
 
+#[path = "connected_tile_wave_passes.rs"]
+mod repeat;
+#[cfg(test)]
+pub(super) use repeat::last_wave;
+pub(super) use repeat::{is_one as passes_is_one, report as report_passes, validate as validate_passes};
+
 /// One position's backward state across pass 4: the running adjoint and per-frame records.
 struct Adjoint {
     upstream: Vec<f32>,
@@ -79,40 +85,22 @@ pub(super) fn wave<S: TrainingSource>(
         })
         .transpose()?;
     let rows = batch.as_ref().zip(held.as_ref());
-    let (walker, mut window) = walker(state, &options);
-    let route = (revisions.as_slice(), walker, window.as_mut());
-    let (mut traces, reads, route) = forward(state, store, &options, route, (&windows, rows))?;
-    walk::log_routes(state.anchors..state.anchors + length, &route.tiles);
-    if let (Some(charges), Some(window)) = (state.walk.as_mut(), window) {
-        charges.window = window;
-    }
-    let clock = lap(phase_clock::ROUTE, clock);
-    let started = Instant::now();
-    let tasks = traces
-        .iter()
-        .zip(&windows)
-        .map(|(trace, window)| state.shared.task(&trace.output, window.target))
-        .collect::<Result<Vec<_>>>()?;
-    phase_clock::tile_lap(phase_clock::TASK, started);
-    let clock = lap(phase_clock::GATHER, clock);
-    let mean = windows.iter().map(|window| window.scale).sum::<f64>() / windows.len() as f64;
-    let scale = rate_scale(&options, mean);
-    // The tile step's schedule anchor is the wave's last, as at the position-order boundary.
     let anchor = state.anchors + length - 1;
-    // Walk routes train on the wave's mean loss against the route baseline before this wave.
-    let losses = tasks.iter().map(|task| f64::from(task.loss)).sum::<f64>() / tasks.len() as f64;
-    let baseline = state.walk.as_ref().map_or(0.0, |charges| charges.baseline);
-    let advantage = (losses - baseline) as f32;
-    let (adjoints, updates) = backward(
-        state,
-        store,
-        &options,
-        (windows.as_slice(), traces.as_mut_slice(), reads.as_slice()),
-        (&tasks, rows),
-        (anchor, scale),
-        (&route, rate, advantage),
-        clock,
-    )?;
+    let pass = repeat::Wave {
+        windows: &windows,
+        rows,
+        revisions: &revisions,
+        rate,
+        anchor,
+    };
+    let repeat::Outcome {
+        traces,
+        tasks,
+        adjoints,
+        updates,
+        route,
+        losses,
+    } = repeat::run(state, store, &options, &pass, clock)?;
     if let (Some(batch), Some(cache)) = (&batch, held.as_mut()) {
         let outputs: Vec<Vec<&[f32]>> = traces
             .iter()

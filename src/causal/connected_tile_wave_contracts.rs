@@ -197,6 +197,11 @@ fn tile_order_admission() -> Result<()> {
             false,
         ),
         (json!({"wave_order":"position","memory_lag":65}), 32, false),
+        (json!({"wave_passes":8}), 32, true),
+        (json!({"wave_passes":0}), 32, false),
+        (json!({"wave_passes":9}), 32, false),
+        (json!({"wave_order":"position"}), 32, true),
+        (json!({"wave_order":"position","wave_passes":2}), 32, false),
     ] {
         let shown = format!("{connected} {window}");
         assert_eq!(
@@ -205,6 +210,33 @@ fn tile_order_admission() -> Result<()> {
             "{shown}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn repeated_wave_passes_lower_the_wave_loss_and_default_identity_is_unchanged() -> Result<()> {
+    // Absent `wave_passes` is one pass and never enters the serialized options identity.
+    let default = serde_json::to_value(options()?)?;
+    assert!(default.get("wave_passes").is_none());
+    let mut explicit = default.clone();
+    explicit["wave_passes"] = json!(1);
+    assert_eq!(
+        serde_json::to_value(serde_json::from_value::<Options>(explicit)?)?,
+        default
+    );
+    let _guard = knobs();
+    let out = fresh("tile-wave-passes")?;
+    let corpus = text_corpus(&out)?;
+    let mut repeated = options()?;
+    repeated.wave_passes = 2;
+    let (mut state, mut store) = arm_with(&out, &corpus, Geometry::fixture(), repeated)?;
+    train(&mut state, &mut store, &corpus, WaveOrder::Tile, 1)?;
+    // Pass 2 reads the tiles pass 1 stepped, on the same windows and targets.
+    let (first, last) = last_wave();
+    assert!(last < first, "last pass {last} not below first {first}");
+    // Two passes step every tile twice; the saved state validates its K-times counters.
+    assert_eq!(state.counters.local_updates, 2 * TILES as u64);
+    state.validate()?;
     Ok(())
 }
 

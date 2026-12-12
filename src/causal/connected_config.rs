@@ -97,6 +97,9 @@ pub(super) struct Options {
     pub tail_queries: u32,
     #[serde(skip_serializing_if = "super::connected_tile_wave::WaveOrder::is_position")]
     pub wave_order: super::connected_tile_wave::WaveOrder,
+    /// Tile order repeats each wave's forward and backward this many times (1..=8).
+    #[serde(skip_serializing_if = "super::connected_tile_wave::passes_is_one")]
+    pub wave_passes: u32,
     #[serde(skip_serializing_if = "super::connected_trace::MemoryKind::is_records")]
     pub memory_kind: super::connected_trace::MemoryKind,
     /// Trace memory writes credit traces (false: content traces only).
@@ -190,6 +193,7 @@ impl Default for Options {
             anchor_batch: 1,
             tail_queries: 1,
             wave_order: super::connected_tile_wave::WaveOrder::Position,
+            wave_passes: 1,
             memory_kind: super::connected_trace::MemoryKind::Records,
             trace_credit: true,
             wave_rate_scale: true,

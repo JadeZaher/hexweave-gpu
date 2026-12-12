@@ -161,6 +161,7 @@ pub(super) fn add_waves(value: &mut Value, state: &State, previous: &Counters) {
         value["wave_order"] = json!(state.options.wave_order);
         value["wave_activation_bytes"] =
             json!(crate::causal::connected_tile_wave::peak_activation());
+        crate::causal::connected_tile_wave::report_passes(value, &state.options);
     }
     if !state.options.memory_kind.is_records() {
         value["trace_memory"] = crate::causal::connected_trace::report(&state.options);
