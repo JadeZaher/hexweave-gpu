@@ -90,7 +90,11 @@ impl Evidence {
                 && self.slopes.iter().all(|s| s.is_finite() && *s > 0.0)
                 && self.sigma_square.is_finite()
                 && self.sigma_square >= 0.0
-                && self.last_sign.iter().all(|s| (-1..=1).contains(s)),
+                && self.last_sign.iter().all(|s| (-1..=1).contains(s))
+                && self
+                    .last_segment
+                    .iter()
+                    .all(|&s| usize::from(s) < self.slopes.len()),
             "embedding evidence values invalid"
         );
         Ok(())

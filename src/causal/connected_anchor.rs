@@ -218,8 +218,13 @@ pub(super) fn gather<S: TileStore>(
     norm::add(&mut prefix_adjoint[final_row..], &upstream)?;
     let read_adjoint = trace.read.as_ref().map(|_| upstream);
     let mut embedding = task.embedding_gradient;
-    let evidence_embedding =
-        super::connected_evidence::distance_gradient(shared, prefix, &prefix_adjoint, &embedding)?;
+    let evidence_embedding = super::connected_evidence::distance_gradient(
+        shared,
+        prefix,
+        &prefix_adjoint,
+        &embedding,
+        None,
+    )?;
     let conv_gradient =
         shared.add_prefix_gradient_with_conv(prefix, &prefix_adjoint, &mut embedding)?;
     let gate_gradient =

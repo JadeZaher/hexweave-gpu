@@ -76,6 +76,7 @@ fn credit(
         prefix,
         &prefix_adjoint,
         &embedding,
+        Some(columns),
     )?;
     let conv_gradient =
         shared.add_prefix_gradient_with_table(prefix, &prefix_adjoint, &mut embedding, columns)?;

@@ -2372,6 +2372,12 @@ Wired axes:
   rate independent of how many coordinates crossed. Survival is judged lazily, at
   the coordinate's next crossing.
 
+Operating notes:
+
+- **Schedule**: evidence mode ignores the rate schedule and warmup; σ_g is the only scale on E's step. The `rate` argument reaches the rule unused.
+- **Frozen E**: ρ = 0 (trust 0 on every visited tile, with `use_trust_rho`) gives s = 0, so no counter moves and E is frozen. The symptom is `embedding_trits.transitions: 0` in every row. The row's `embedding_evidence` block (`rho_mean`, `gain_mean` per interval, `sigma_g`, θ, γ) names the cause.
+- **Resume**: the reversal ratio dips after a resume because the probe state (`embedding_trits`) is session-only; the evidence counters, last crossings and slopes themselves are checkpointed.
+
 Deferred:
 
 - **λ_src** = 1. A per-byte source weight needs D3 source ids threaded into the

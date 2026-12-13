@@ -243,6 +243,25 @@ pub(super) fn validate(options: &Options) -> Result<()> {
     }
 }
 
+/// Per-interval mean ρ and G the evidence rule used, for the report row; None in sign mode.
+pub(super) fn report(
+    state: &super::connected_state::State,
+    previous: &super::connected_state::Counters,
+    interval_anchors: u64,
+) -> Option<serde_json::Value> {
+    let rule = active(&state.options)?;
+    let mean = |now: f64, before: f64| {
+        (interval_anchors > 0).then(|| (now - before) / interval_anchors as f64)
+    };
+    let counters = &state.counters;
+    Some(serde_json::json!({
+        "theta": rule.theta, "gamma": rule.gamma,
+        "rho_mean": mean(counters.evidence_rho_sum, previous.evidence_rho_sum),
+        "gain_mean": mean(counters.evidence_gain_sum, previous.evidence_gain_sum),
+        "sigma_g": state.evidence.as_ref().map(|e| e.sigma_square.sqrt()),
+    }))
+}
+
 /// E gradient with each pooled byte weighted `w^γ` (undoing the B3 `1/w` dilution at γ = 1),
 /// built from `readout` (the task's E gradient) under the thread's tuned γ; None when γ = 0
 /// or no row pools more than one byte, where the summed gradient already is the signal.
@@ -251,6 +270,7 @@ pub(super) fn distance_gradient(
     prefix: &super::shared::Prefix,
     prefix_adjoint: &[f32],
     readout: &[f32],
+    table: Option<&[Vec<f32>]>,
 ) -> Result<Option<Vec<f32>>> {
     let gamma = super::tuning::current().embedding_gamma;
     let pooled = prefix
@@ -260,12 +280,17 @@ pub(super) fn distance_gradient(
     if gamma == 0.0 || !pooled {
         return Ok(None);
     }
-    let columns = match prefix.conv_weights {
-        Some(_) => super::connected_embedding_columns::table(shared)?,
-        None => Vec::new(),
+    let built;
+    let columns = match (table, &prefix.conv_weights) {
+        (Some(table), _) => table,
+        (None, Some(_)) => {
+            built = super::connected_embedding_columns::table(shared)?;
+            &built
+        }
+        (None, None) => &[],
     };
     let mut signal = readout.to_vec();
-    shared.add_prefix_gradient_scaled(prefix, prefix_adjoint, &mut signal, &columns, gamma)?;
+    shared.add_prefix_gradient_scaled(prefix, prefix_adjoint, &mut signal, columns, gamma)?;
     Ok(Some(signal))
 }
 

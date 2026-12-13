@@ -60,9 +60,18 @@ pub(super) struct Counters {
     /// Sum over anchors of their relative E-plus-local-tile change (CONNECTED.md §Warm restarts).
     #[serde(default)]
     pub change_sum: f64,
+    /// Evidence mode only: per-anchor ρ and G summed (CONNECTED.md §D5); omitted at 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub evidence_rho_sum: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub evidence_gain_sum: f64,
     /// Anchor waves completed and tiles they stepped (CONNECTED.md §Anchor waves); omitted at 0.
     #[serde(default, skip_serializing_if = "Waves::is_unused")]
     pub waves: Waves,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 impl Counters {

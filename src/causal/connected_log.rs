@@ -86,6 +86,11 @@ impl Log {
             "memory_reach": state.reach.report(&self.previous_reach, state.options.memory_lag),
             "embedding_trits": state.trits.report(self.previous_trits),
         });
+        if let Some(evidence) =
+            super::super::connected_evidence::report(state, &self.previous, interval_anchors)
+        {
+            line["embedding_evidence"] = evidence;
+        }
         if state.options.replay.is_some() {
             line["replay"] = state.replay.report();
         }

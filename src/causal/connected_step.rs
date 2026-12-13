@@ -1,5 +1,6 @@
 //! Observed anchor followed by predictor-driven local lanes; see AGENTS.md.
 
+pub(super) use super::connected_embedding_step::step_shared;
 use super::{
     connected_anchor::{self, Credit, Trace},
     connected_config::{CreditMode, Options},
@@ -8,13 +9,12 @@ use super::{
     connected_signal::{Kind, Record},
     connected_state::State,
     connected_store::Store,
-    connected_update,
     execution::TrainingSource,
     shared::Prefix,
     tile_gradients::TileGradients,
     tuning,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 
 pub(super) fn step<S: TrainingSource>(
     state: &mut State,
@@ -173,46 +173,6 @@ impl Tally {
             route: super::connected_balance::Visit::of(trace),
         })
     }
-}
-
-/// Steps E and the readout bias on one anchor's credit; both Adam clocks track `anchors`.
-pub(super) fn step_shared(
-    state: &mut State,
-    credit: &Credit,
-    rate: f64,
-    options: &Options,
-) -> Result<()> {
-    let before = state.shared.embedding.clone();
-    let embedding = match (
-        super::connected_evidence::active(options),
-        state.evidence.is_some(),
-    ) {
-        (Some(rule), true) => {
-            let tiles = credit.tiles.as_deref();
-            let weights = super::connected_evidence::signal_weights(state, tiles, &rule);
-            let signal = credit
-                .evidence_embedding
-                .as_ref()
-                .unwrap_or(&credit.embedding);
-            let evidence = state
-                .evidence
-                .as_mut()
-                .context("missing embedding evidence")?;
-            evidence.apply(&mut state.shared, signal, weights, &rule, state.anchors)?
-        }
-        (Some(_), false) => anyhow::bail!("missing embedding evidence"),
-        (None, _) => connected_update::apply_embedding(
-            &mut state.shared,
-            &mut state.shared_latent,
-            &credit.embedding,
-            rate,
-            options,
-        )?,
-    };
-    state.trits.observe(&before, &state.shared.embedding);
-    state.counters.embedding_transitions += embedding.transitions as u64;
-    state.counters.change_sum += restart::relative(&embedding);
-    super::connected_landmark::step_extras(state, credit, rate, options)
 }
 
 pub(super) fn advance<S: TrainingSource>(
