@@ -144,6 +144,23 @@ string seen in context. `truth_nearer_rate` per family is the share of items whe
 the answer is the later occurrence, so a recency bias is visible; `skipped` counts
 records that yielded no item.
 
+### honey_planted_corpus
+`honey_planted_corpus.py --out work/corpora/planted-<name> [--gaps 8,32,48,128,512] [--unpaired]`
+writes a planted far-lookup corpus (design: `honey-world/findings/DIAGNOSTICS.md` arms 1-2). A record is
+`#K<d-1 filler>=V<END>`: K one of 16 cue letters, filler i.i.d. over 16 disjoint letters, V = sigma(K) for
+a pinned permutation (or uniform under `--unpaired`, every byte count kept). Unlike `copyfar`
+(48-200 B mixed, 3.5% far-determined bytes), each record has exactly one decision byte whose only
+informative byte is K at a pinned gap from a fixed set, and the optimum is closed-form:
+`log2|gaps| + 4 + 4(d-1)` bits per record (+4 unpaired). `heldout.txt` is a synthetic dev split from its
+own seed (the trainer requires the file; no external held-out text is copied). `probe.jsonl` holds
+mirrored twins (seed 3) in the `honey_cue_gap` item schema, `preamble.txt` seed-4 records. Capped at 30 MB
+and refused outside `planted-*` or over an existing manifest.
+
+`honey_planted_control.py <planted corpus>` is the probe's positive control: it scores `probe.jsonl` with
+a task-blind lag-bigram mixture trained on train.txt (MI-weighted, Miller bias correction), an analytic
+oracle (reach unbounded and 64 B) and a unigram, and summarizes with `honey_cue_gap.summarize`. Expected:
+skipgram about +0.7 bits at 48 and 512 B on paired, about 0 on unpaired; blind exactly 0.
+
 ## Windows resource helpers
 
 `owner_resources.py` samples host memory and the child's working set and builds
