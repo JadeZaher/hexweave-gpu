@@ -91,3 +91,10 @@ artifact. Corrections are dated and stay visible; do not silently rewrite.
 Every number and equation cites file:line, each item is tagged implemented,
 planned or speculative, and a new term gets a formal definition in the glossary.
 
+## Record inference checks (owner rule 2026-12-13)
+
+Every finished run gets a recorded inference check before it counts as done:
+`scripts/sample_quality.py` and the 60-pair `honey_cue_gap.py` probe on the final
+checkpoint, raw output under `work/probes/`, and an entry (prompt, verbatim
+sample, metrics, verdict) in `honey-world/findings/INFERENCE-LOG.md`. Queue
+scripts should run these steps after each run.
