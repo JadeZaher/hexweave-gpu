@@ -80,3 +80,14 @@ fixtures small, deterministic and bounded; do not launch large models, download
 data or leave background workers for routine validation. Report what was checked
 and any deliberately unrun checks without implying unexecuted tests passed.
 
+## Keep the textbook current (owner rule 2026-12-13)
+
+The program textbook is `honey-world/findings/textbook.html` (sibling repo),
+published as the artifact "Honey textbook: from trits to flowers". It applies to
+hexweave, hexweave-gpu and honey-world. Whenever a result, retraction, new
+mechanism, formal definition, derived bound or corrected mistake lands, update
+the affected chapter in the same piece of work, commit it and republish the
+artifact. Corrections are dated and stay visible; do not silently rewrite.
+Every number and equation cites file:line, each item is tagged implemented,
+planned or speculative, and a new term gets a formal definition in the glossary.
+
