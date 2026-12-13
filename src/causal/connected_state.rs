@@ -116,6 +116,10 @@ pub(super) struct State {
     pub deep: Option<super::connected_deep::Cache>,
     /// Walk-route charges and turn, present exactly under `route_training: walk`.
     pub walk: Option<super::connected_walk::Charges>,
+    /// D5 evidence counters, present exactly under `embedding_update: evidence`; checkpointed.
+    pub evidence: Option<super::connected_evidence::Evidence>,
+    /// Session-only E trit reversal tally for the logs (CONNECTED.md §D5).
+    pub trits: super::connected_trit_probe::TritProbe,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -159,6 +163,8 @@ struct Record {
     deep: Option<super::connected_deep::Cache>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     walk: Option<super::connected_walk::Charges>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<super::connected_evidence::Evidence>,
 }
 
 impl AdamRecord {
@@ -218,6 +224,9 @@ impl State {
             prefix_conv: super::connected_prefix_conv::fresh(geometry, options),
             deep: super::connected_deep::fresh(options, tiles),
             walk: super::connected_walk::fresh(options, topology),
+            evidence: super::connected_evidence::active(options)
+                .map(|e| super::connected_evidence::Evidence::fresh(geometry.width * VOCAB, &e)),
+            trits: Default::default(),
         };
         if options.precision.uses_float_forward() {
             state.shared_latent = Some(super::connected_adam::fresh(
@@ -268,6 +277,7 @@ impl State {
             prefix_conv: self.prefix_conv.as_ref().map(AdamRecord::of),
             deep: self.deep.clone(),
             walk: self.walk.clone(),
+            evidence: self.evidence.clone(),
         };
         let mut payloads = BTreeMap::from([
             ("connected.json".into(), serde_json::to_vec(&record)?),
@@ -302,6 +312,11 @@ impl State {
             connected_sections::load(payloads, record.shared, geometry, topology, &record.options)?;
         topology.check_len(record.gains.len(), "connected state")?;
         record.options.validate_tiles(topology)?;
+        super::connected_evidence::check_state(
+            &record.options,
+            record.evidence.as_ref(),
+            shared.embedding.len(),
+        )?;
         let mut counters = record.counters;
         // Absent from records older than the field: one zero per tile, as the array default was.
         if counters.master_rms_max.is_empty() {
@@ -334,6 +349,8 @@ impl State {
             prefix_conv: record.prefix_conv.map(AdamRecord::latent),
             deep: record.deep,
             walk: record.walk,
+            evidence: record.evidence,
+            trits: Default::default(),
         };
         state.attach_view(state.options.precision.forward_view())?;
         state.validate()?;

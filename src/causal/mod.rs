@@ -37,6 +37,7 @@ mod connected_lane_apply;
 mod connected_lanes;
 mod connected_phase_clock;
 mod connected_wait_clock;
+mod connected_evidence;
 mod connected_plasticity;
 mod connected_precision;
 #[cfg(test)]
@@ -71,6 +72,7 @@ mod connected_sweep_contracts;
 mod connected_store_codec;
 mod connected_store_read;
 mod connected_tile_signal;
+mod connected_trit_probe;
 mod connected_train;
 mod connected_update;
 mod connected_update_scale;

@@ -14,7 +14,7 @@ use super::{
     tile_gradients::TileGradients,
     tuning,
 };
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 
 pub(super) fn step<S: TrainingSource>(
     state: &mut State,
@@ -182,13 +182,34 @@ pub(super) fn step_shared(
     rate: f64,
     options: &Options,
 ) -> Result<()> {
-    let embedding = connected_update::apply_embedding(
-        &mut state.shared,
-        &mut state.shared_latent,
-        &credit.embedding,
-        rate,
-        options,
-    )?;
+    let before = state.shared.embedding.clone();
+    let embedding = match (
+        super::connected_evidence::active(options),
+        state.evidence.is_some(),
+    ) {
+        (Some(rule), true) => {
+            let tiles = credit.tiles.as_deref();
+            let weights = super::connected_evidence::signal_weights(state, tiles, &rule);
+            let signal = credit
+                .evidence_embedding
+                .as_ref()
+                .unwrap_or(&credit.embedding);
+            let evidence = state
+                .evidence
+                .as_mut()
+                .context("missing embedding evidence")?;
+            evidence.apply(&mut state.shared, signal, weights, &rule, state.anchors)?
+        }
+        (Some(_), false) => anyhow::bail!("missing embedding evidence"),
+        (None, _) => connected_update::apply_embedding(
+            &mut state.shared,
+            &mut state.shared_latent,
+            &credit.embedding,
+            rate,
+            options,
+        )?,
+    };
+    state.trits.observe(&before, &state.shared.embedding);
     state.counters.embedding_transitions += embedding.transitions as u64;
     state.counters.change_sum += restart::relative(&embedding);
     super::connected_landmark::step_extras(state, credit, rate, options)

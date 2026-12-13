@@ -86,7 +86,8 @@ pub(super) fn scaled(
 }
 
 /// Tierless log-scale spans walking backward from the newest byte: width grows smoothly as
-/// `max(1, dist / 16)` (letter -> word -> word-pair -> phrase -> sentence, ~95 rows for 4,095B).
+/// `max(1, dist / 16)` (letter -> word -> word-pair -> phrase -> sentence); exactly 116 rows
+/// for 4,095 B and 139 for 16,383 B.
 pub(super) fn log_spans(len: usize) -> Vec<(usize, usize)> {
     let mut out = Vec::with_capacity(128);
     let mut end = len;

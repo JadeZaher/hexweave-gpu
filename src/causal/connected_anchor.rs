@@ -70,6 +70,10 @@ pub(super) struct Credit {
     pub gate_gradient: Option<f32>,
     /// dL/dconv of the causal prefix conv (`LAGS * width`); None without `prefix_conv`.
     pub conv_gradient: Option<Vec<f32>>,
+    /// Visited tiles in frame order (None: every tile, a tile-order wave); D5's ρ and G.
+    pub tiles: Option<Vec<usize>>,
+    /// D5 distance-corrected E gradient (γ > 0 over pooled rows); None: `embedding` is the signal.
+    pub evidence_embedding: Option<Vec<f32>>,
 }
 
 /// Execute a target-free route from the prefix's last row; each frame retains its exact detached
@@ -214,6 +218,8 @@ pub(super) fn gather<S: TileStore>(
     norm::add(&mut prefix_adjoint[final_row..], &upstream)?;
     let read_adjoint = trace.read.as_ref().map(|_| upstream);
     let mut embedding = task.embedding_gradient;
+    let evidence_embedding =
+        super::connected_evidence::distance_gradient(shared, prefix, &prefix_adjoint, &embedding)?;
     let conv_gradient =
         shared.add_prefix_gradient_with_conv(prefix, &prefix_adjoint, &mut embedding)?;
     let gate_gradient =
@@ -229,6 +235,8 @@ pub(super) fn gather<S: TileStore>(
         read_adjoint,
         gate_gradient,
         conv_gradient,
+        tiles: Some(trace.frames.iter().map(|frame| frame.tile).collect()),
+        evidence_embedding,
     })
 }
 

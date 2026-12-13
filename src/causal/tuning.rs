@@ -69,6 +69,9 @@ pub(super) struct Knobs {
     /// Tierless log-scale span pooling (`width = max(1, dist / 16)`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub log_spans: bool,
+    /// D5 distance exponent γ for the evidence signal; 0 computes no distance-corrected gradient.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub embedding_gamma: f32,
 }
 
 impl Knobs {
@@ -98,6 +101,7 @@ impl Knobs {
         rope: false,
         prefix_landmark: false,
         log_spans: false,
+        embedding_gamma: 0.0,
     };
 
     /// Core path (causal-latent-v1): latent Adam on tiles and E, greedy routes, pinned forward.
@@ -134,6 +138,11 @@ impl Knobs {
 /// Serde helper: omit a `bool` field from the identity payload when it holds its default `true`.
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+/// Serde helper: omit a zero `f32` field from the identity payload.
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 thread_local! {
@@ -188,6 +197,7 @@ pub(super) fn set_connected(options: &super::connected_config::Options) {
             rope: options.rope,
             prefix_landmark: options.prefix_landmark,
             log_spans: options.log_spans,
+            embedding_gamma: super::connected_evidence::active(options).map_or(0.0, |e| e.gamma),
             ..cell.get()
         })
     });

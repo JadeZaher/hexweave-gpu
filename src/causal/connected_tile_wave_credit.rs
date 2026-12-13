@@ -71,6 +71,12 @@ fn credit(
     norm::add(&mut prefix_adjoint[final_row..], &upstream)?;
     let mut embedding = task.embedding_gradient;
     let prefix = &window.prefix;
+    let evidence_embedding = super::super::connected_evidence::distance_gradient(
+        shared,
+        prefix,
+        &prefix_adjoint,
+        &embedding,
+    )?;
     let conv_gradient =
         shared.add_prefix_gradient_with_table(prefix, &prefix_adjoint, &mut embedding, columns)?;
     let gate_gradient = super::super::connected_context_gate::gradient(
@@ -89,5 +95,7 @@ fn credit(
         read_adjoint: None,
         gate_gradient,
         conv_gradient,
+        tiles: None,
+        evidence_embedding,
     })
 }

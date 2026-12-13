@@ -222,7 +222,8 @@ impl State {
             );
         } else {
             ensure!(
-                self.anchors == 0 && self.options.precision.is_ternary(),
+                (self.anchors == 0 || self.evidence.is_some())
+                    && self.options.precision.is_ternary(),
                 "missing connected embedding master state"
             );
         }

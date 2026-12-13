@@ -224,6 +224,18 @@ impl Shared {
         gradient: &mut [f32],
         columns: &[Vec<f32>],
     ) -> Result<Option<Vec<f32>>> {
+        self.add_prefix_gradient_scaled(prefix, prefix_adjoint, gradient, columns, 0.0)
+    }
+
+    /// `add_prefix_gradient_with_table` with each pooled byte's share `w^(gamma-1)` (exact `1/w` at 0).
+    pub fn add_prefix_gradient_scaled(
+        &self,
+        prefix: &Prefix,
+        prefix_adjoint: &[f32],
+        gradient: &mut [f32],
+        columns: &[Vec<f32>],
+        gamma: f32,
+    ) -> Result<Option<Vec<f32>>> {
         let d = self.geometry.width;
         ensure!(
             prefix.shared_version == self.version,
@@ -264,8 +276,13 @@ impl Shared {
                 &prefix_adjoint[r * d..(r + 1) * d],
             )?;
             if end - start > 1 {
-                let inv_len = ((end - start) as f32).recip();
-                row.iter_mut().for_each(|v| *v *= inv_len);
+                let width = (end - start) as f32;
+                let share = if gamma == 0.0 {
+                    width.recip()
+                } else {
+                    width.powf(gamma - 1.0)
+                };
+                row.iter_mut().for_each(|v| *v *= share);
             }
             super::connected_prefix_conv::accumulate_span(
                 self,

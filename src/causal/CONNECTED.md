@@ -2318,3 +2318,93 @@ opt-in owner recovery after clean memory stops; see `scripts/AGENTS.md` at
 repository root. Dynamic tile growth and training from corpus-verified generated
 attempts remain later stages. The throughput change preserves the existing
 training arithmetic and evidence provenance.
+
+## Evidence-stepped embedding (D5)
+
+Spec: `honey-world/findings/FLOWER-SPEC.md` §D5. `connected.embedding_update: "evidence"`
+with an optional `connected.embedding_evidence` block replaces the E step; the default
+`"sign"` keeps today's path and serializes nothing, so default identities, checkpoints
+and numerics are unchanged. Correction to bound B4: in this connected protocol E is
+*not* stepped by `Shared::apply`'s sign rule. `connected_update::apply_embedding`
+steps an FP32 Adam master (`shared_latent`) and projects it to trits; the threshold-one
+sign rule (`shared.rs` `apply`, `ternary.rs` `apply_gradient`) is the core/legacy
+`credit::apply_shared` path. "sign" therefore names "unchanged", which here is Adam.
+
+Per anchor and E coordinate k (`connected_evidence_rule.rs`):
+
+```
+s_k = ρ · (−ĝ_k) / σ_g             ĝ_k = Σ_b w(d_b)^γ · g_{k,b}  (γ wired, see below)
+c_k ← (1 − 1/(decay_base + age_k)) · c_k + G · f_θ(s_k)
+|c_k| ≥ θ  ⇒  e_k ← clip(e_k + sign(c_k), −1, 1);  c_k ← 0;  age_k ← 0
+```
+
+`σ_g² = mean_k(ĝ_k²)` on the first anchor, then an EMA with weight 0.01. `age_k`
+counts anchors since k last crossed. `f_θ` is odd, piecewise linear through the
+origin and the configured positive knots (default identity `[[1,1]]`), extrapolating
+the last slope; `curve: "sign"` gives the parity control. The shared version bumps
+once when any trit moved, as `Shared::apply` does.
+
+Wired axes:
+
+- **|g|**: via `s_k`, normalized by σ_g.
+- **γ (distance)**: wired exactly. With γ > 0 and pooled log_spans/landmark rows,
+  `distance_gradient` re-runs the prefix backward into a second buffer, giving
+  each pooled byte the share `w^(γ−1)` instead of `1/w`
+  (`Shared::add_prefix_gradient_scaled`). Since w = max(1, ⌊d/16⌋) is the row's span
+  width, this is `w(d)^γ` times the B3 byte gradient, and γ = 1 undoes the dilution.
+  Rows of one byte (every row without pooling) give the summed gradient, so no
+  second pass runs. The extra pass costs one prefix backward per anchor.
+- **ρ, G**: per anchor, not per byte. The E gradient reaches each byte summed over
+  every visited tile through one prefix adjoint, so no per-tile split exists at this
+  seam. ρ is the mean predictor `trust_k` over the anchor's visited frames, and G is
+  the mean Lambert gain `value` over the same frames. Tile-order waves visit every
+  tile, so they use the mean over all tiles. Each can be switched off
+  (`use_trust_rho`, `use_lambert_gain`). Trust is 0 before a tile's first
+  observation, so with ρ on, a fresh run does not move E until trust builds.
+- **Decay**: the Lambert age decay as the forgetting rate. `decay_base: 0` disables
+  it, and `reset_each_step` zeroes counters before every anchor.
+- **Reversal penalty** (knot credit, partial): each crossing of k is judged against
+  k's previous crossing. It is *reversed* when the sign is opposite and the gap is
+  at most `loss_credit_delay` = T anchors. Per anchor, each curve segment that has
+  reversed fraction r among its judged steps takes `slope ← max(slope·(1 − p·r),
+  0.05·slope₀)` and then relaxes `slope += p·(1 − r)·(slope₀ − slope)`. Slopes stay
+  positive, so f_θ stays monotone. Applying the update once per anchor keeps the
+  rate independent of how many coordinates crossed. Survival is judged lazily, at
+  the coordinate's next crossing.
+
+Deferred:
+
+- **λ_src** = 1. A per-byte source weight needs D3 source ids threaded into the
+  prefix backward.
+- **Delayed held-out loss credit** for the knots. No dev evaluation runs inside
+  training, so T is used only as the reversal window.
+- **Per-byte/per-tile ρ and G**. These need a per-tile prefix adjoint split.
+- **Memory records M_i as trits**. Records are FP32 corrections averaged by
+  retrieval, so making them trits changes the record codec and retrieval maths.
+  That is not a small change.
+
+Admission refuses: θ ≤ 0; decay_base in (0, 1); γ outside [0, 2]; knots that are
+empty, longer than 8, non-finite or not strictly increasing in x and y from the
+origin; reversal_penalty outside [0, 1) or with `curve: "sign"`; T outside 1..=4096;
+an evidence block under `sign`; and evidence with FP32-forward precision (the rule
+steps trits directly and has no master).
+
+Persistence: `connected.json` carries `evidence` (schema 1: c_k, age_k, σ_g², its
+count, learned slopes, and each coordinate's last crossing) only in evidence mode.
+A load refuses another schema, the wrong shape, evidence state without evidence
+options, or evidence options without state. Older records have no field and load as
+sign mode. The options are part of the record, so a resume under different
+evidence options is refused by the existing options equality.
+
+Parity (`connected_evidence_contracts.rs`): f = sign, G = 1, γ = 0, ρ = 1, no decay,
+reset each step and θ = 1 reproduce `Shared::apply` bit for bit (trits, transition
+count, version) **on the summed per-coordinate gradient only**. sign(Σ_b g_b) ≠
+Σ_b sign(g_b), so per-byte terms would diverge.
+
+Instruments (every report row, both modes, session-only):
+
+- `embedding_trits`: transitions, reversals, and `reversal_ratio` = reversals /
+  transitions. A reversal is a trit move opposite to that coordinate's previous move.
+- `memory_reach.effective_records_mean` and `_p90`: the retrieval weights' (Σa)²/Σa²
+  per live read (`connected_retrieval.rs`). The p90 is nearest-rank over at most
+  2²⁰ samples per interval.

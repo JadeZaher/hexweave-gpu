@@ -158,6 +158,11 @@ pub(super) struct Options {
     pub log_spans: bool,
     #[serde(skip_serializing_if = "super::connected_prefix_conv::is_off")]
     pub window_curriculum: bool,
+    /// E update rule (CONNECTED.md §Evidence-stepped embedding (D5)); `sign` keeps today's path.
+    #[serde(skip_serializing_if = "super::connected_evidence::EmbeddingUpdate::is_sign")]
+    pub embedding_update: super::connected_evidence::EmbeddingUpdate,
+    #[serde(default, skip_serializing_if = "super::connected_evidence::is_absent")]
+    pub embedding_evidence: Option<super::connected_evidence::EvidenceOptions>,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -219,6 +224,8 @@ impl Default for Options {
             prefix_landmark: false,
             log_spans: false,
             window_curriculum: false,
+            embedding_update: super::connected_evidence::EmbeddingUpdate::Sign,
+            embedding_evidence: None,
         }
     }
 }
@@ -281,6 +288,7 @@ impl Options {
         super::connected_prefix_conv::validate_options(self)?;
         super::connected_trace::validate(self)?;
         super::connected_deep::validate(self)?;
+        super::connected_evidence::validate(self)?;
         self.validate_paging_and_replay()
     }
 

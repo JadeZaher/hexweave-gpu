@@ -18,6 +18,7 @@ pub(super) struct Log {
     previous: Counters,
     previous_reach: super::super::connected_reach::Reach,
     previous_context: super::super::connected_context::Tally,
+    previous_trits: (u64, u64),
     previous_anchors: u64,
     previous_seconds: f64,
     initial_anchors: u64,
@@ -39,6 +40,7 @@ impl Log {
             previous: state.counters.clone(),
             previous_reach: state.reach,
             previous_context: super::super::connected_context::tally(state),
+            previous_trits: state.trits.mark(),
             previous_anchors: state.anchors,
             previous_seconds: 0.0,
             initial_anchors: state.anchors,
@@ -82,6 +84,7 @@ impl Log {
             "gains": gains(state, store), "trust": trust(state),
             "memory_records": state.memory.records.len(),
             "memory_reach": state.reach.report(&self.previous_reach, state.options.memory_lag),
+            "embedding_trits": state.trits.report(self.previous_trits),
         });
         if state.options.replay.is_some() {
             line["replay"] = state.replay.report();
@@ -111,6 +114,7 @@ impl Log {
         self.previous = current.clone();
         self.previous_reach = state.reach;
         self.previous_context = super::super::connected_context::tally(state);
+        self.previous_trits = state.trits.mark();
         self.previous_anchors = state.anchors;
         self.previous_seconds = seconds;
         Ok(())

@@ -37,6 +37,12 @@ pub(super) fn validate(options: &Options) -> Result<()> {
 /// Largest live-read lag since the last report; process telemetry, reset by `Reach::report`.
 static INTERVAL_LAG_MAX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Effective records `(Σa)²/Σa²` of each live read since the last report (bounded; for the p90).
+static INTERVAL_EFFECTIVE: std::sync::Mutex<Vec<f32>> = std::sync::Mutex::new(Vec::new());
+
+/// Most effective-record samples one report interval keeps for its p90.
+const EFFECTIVE_SAMPLES: usize = 1 << 20;
+
 /// Session-only tally of live training-anchor memory reads; never checkpointed.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Reach {
@@ -44,6 +50,8 @@ pub(super) struct Reach {
     records: u64,
     lag_sum: u64,
     lag_max: u64,
+    effective_reads: u64,
+    effective_sum: f64,
 }
 
 impl Reach {
@@ -52,7 +60,12 @@ impl Reach {
         let reads = self.reads - previous.reads;
         let records = self.records - previous.records;
         let lags = (self.lag_sum - previous.lag_sum) as f64;
+        let effective_reads = self.effective_reads - previous.effective_reads;
+        let effective =
+            (self.effective_sum - previous.effective_sum) / effective_reads.max(1) as f64;
         json!({"memory_lag": memory_lag, "reads": reads,
+            "effective_records_mean": (effective_reads > 0).then_some(effective),
+            "effective_records_p90": interval_p90(),
             "records_per_read": (reads > 0).then(|| records as f64 / reads as f64),
             "mean_lag": (records > 0).then(|| lags / records as f64),
             "lag_max": INTERVAL_LAG_MAX.swap(0, std::sync::atomic::Ordering::Relaxed),
@@ -85,9 +98,30 @@ pub(super) fn anchor_read(
     reach.lag_sum += retrieval.lag_sum;
     reach.lag_max = reach.lag_max.max(retrieval.lag_max);
     INTERVAL_LAG_MAX.fetch_max(retrieval.lag_max, std::sync::atomic::Ordering::Relaxed);
+    if retrieval.weight_square_sum > 0.0 {
+        let effective = retrieval.weight_sum.powi(2) / retrieval.weight_square_sum;
+        reach.effective_reads += 1;
+        reach.effective_sum += effective;
+        let mut samples = INTERVAL_EFFECTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if samples.len() < EFFECTIVE_SAMPLES {
+            samples.push(effective as f32);
+        }
+    }
     let history = options.history_input(retrieval.values);
     super::connected_trace::observe_history(&history);
     Ok(history)
+}
+
+/// Nearest-rank p90 of this interval's effective-record samples, clearing them.
+fn interval_p90() -> Option<f32> {
+    let mut samples =
+        std::mem::take(&mut *INTERVAL_EFFECTIVE.lock().unwrap_or_else(|e| e.into_inner()));
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_by(f32::total_cmp);
+    let rank = (samples.len() * 9).div_ceil(10).max(1);
+    Some(samples[rank - 1])
 }
 
 impl Options {

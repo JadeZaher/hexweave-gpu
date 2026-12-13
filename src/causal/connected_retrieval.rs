@@ -12,6 +12,9 @@ pub(in super::super) struct Retrieval {
     /// Sum and maximum of `shared - record.shared_revision` over the averaged records.
     pub lag_sum: u64,
     pub lag_max: u64,
+    /// Σa and Σa² of the averaged records' weights (effective records `(Σa)²/Σa²`).
+    pub weight_sum: f64,
+    pub weight_square_sum: f64,
 }
 
 impl Memory {
@@ -86,7 +89,7 @@ impl Memory {
         norm::vector(input, self.geometry.width)?;
         ensure!(tile_id < revisions.len(), "invalid memory reader tile");
         let mut result = vec![0.0f64; self.geometry.width];
-        let mut mass = 0.0;
+        let (mut mass, mut weight_square_sum) = (0.0, 0.0);
         let (mut records, mut cross_lane_records, mut lag_sum, mut lag_max) = (0, 0, 0, 0);
         for record in &self.records {
             let Some(age) = epoch.checked_sub(record.epoch) else {
@@ -110,6 +113,7 @@ impl Memory {
                 *sum += weight * f64::from(*value);
             }
             mass += weight;
+            weight_square_sum += weight * weight;
             records += 1;
             // `eligible` has checked the subtraction.
             let lag = shared_revision - record.shared_revision;
@@ -133,6 +137,8 @@ impl Memory {
             cross_lane_records,
             lag_sum,
             lag_max,
+            weight_sum: mass,
+            weight_square_sum,
         })
     }
 }
