@@ -15,5 +15,6 @@
   ],
   "parallel": 1,
   "min_available_gb": 4.0,
-  "poll_seconds": 60
+  "poll_seconds": 60,
+  "wait_for_lock": "work/unpaired40k.lock"
 }
