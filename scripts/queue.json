@@ -1,0 +1,19 @@
+{
+  "arms": [
+    {
+      "name": "honey-flower-cross-786k-s7-20261214",
+      "binary": "work/bin/hexweave-7431e344.exe"
+    },
+    {
+      "name": "honey-flower-cross-unpaired-786k-s7-20261214",
+      "binary": "work/bin/hexweave-7431e344.exe"
+    },
+    {
+      "name": "honey-flower-cross-786k-s11-20261214",
+      "binary": "work/bin/hexweave-7431e344.exe"
+    }
+  ],
+  "parallel": 1,
+  "min_available_gb": 4.0,
+  "poll_seconds": 60
+}
