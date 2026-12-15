@@ -1,4 +1,5 @@
 """Cue families, answer permutation and gap sampler for honey_flower_corpus.py (pure, unit-tested)."""
+import json
 import math, re, sys
 from pathlib import Path
 
@@ -51,9 +52,43 @@ def forbidden_pattern(family):
     """Whole-word pattern of every cue and answer word of the family (plus gendered words for pronouns)."""
     cues = FAMILIES[family]["cues"]
     words = {word.lower() for word in [*cues, *cues.values()]}
-    if family == "name_pronoun":
+    if words & GENDERED:  # the built-in pronoun family and any declared family with a gendered answer
         words |= GENDERED
     return re.compile(rb"\b(" + b"|".join(word.encode() for word in sorted(words)) + rb")\b", re.I)
+
+
+def validate_family(name, spec):
+    """Raises ValueError unless `spec` is a usable family: single-word cue-answer pairs and both templates."""
+    word = re.compile(r"[A-Za-z]+$")
+    problems = []
+    if not isinstance(name, str) or not name:
+        problems.append("family name")
+    cues = spec.get("cues") if isinstance(spec, dict) else None
+    if not isinstance(cues, dict) or len(cues) < 2 or not all(isinstance(k, str) and isinstance(v, str) for k, v in cues.items()):
+        problems.append("cues must map at least two cue words to answer words")
+    else:
+        problems += [f"multi-word or empty cue/answer {k!r}/{v!r}" for k, v in cues.items() if not word.match(k) or not word.match(v)]
+    for key, marker in (("cue_templates", "{cue}"), ("decision_templates", "{answer}")):
+        templates = spec.get(key)
+        if not isinstance(templates, list) or not templates or not all(isinstance(s, str) and marker in s for s in templates):
+            problems.append(f"{key} needs at least one template containing {marker}")
+    if problems:
+        raise ValueError(f"family {name!r}: " + "; ".join(problems))
+
+
+def load_families(path):
+    """Validates every family in a JSON file and adds them to FAMILIES; returns the added names. A family replaces nothing."""
+    declared = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(declared, dict) or not declared:
+        raise ValueError("a families file is a JSON object with at least one family")
+    for name, spec in declared.items():
+        validate_family(name, spec)
+        if name in FAMILIES:
+            raise ValueError(f"family {name!r} is already defined")
+    for name, spec in declared.items():
+        FAMILIES[name] = {"cues": dict(spec["cues"]), "cue_templates": list(spec["cue_templates"]),
+                          "decision_templates": list(spec["decision_templates"])}
+    return list(declared)
 
 
 def probe_overlap():

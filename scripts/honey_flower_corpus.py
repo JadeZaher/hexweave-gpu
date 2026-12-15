@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from honey_flower_families import FAMILIES, forbidden_pattern, probe_overlap, sample_gap, unpair  # noqa: E402
+from honey_flower_families import FAMILIES, forbidden_pattern, load_families, probe_overlap, sample_gap, unpair  # noqa: E402
 
 END = b"\x03"
 DEFAULT_SOURCES = ["tinystories,0.6,work/corpora/tinystories/train.txt",
@@ -231,7 +231,7 @@ def summarize(arguments, sources, records, answers, stats, train):
         families[family] = {"episodes": sum(not r["reref"] for r in mine), "rerefs": sum(r["reref"] for r in mine),
                             "match_rate": sum(answers[r["index"]] == r["answer"] for r in mine) / len(mine)}
     real = sum(stats["real"].values())
-    return {"seed": arguments.seed, "cross": arguments.cross, "unpaired": arguments.unpaired,
+    return {"seed": arguments.seed, "families_file": str(arguments.families or ""), "cross": arguments.cross, "unpaired": arguments.unpaired,
             "train_bytes": len(train), "synthetic_share": stats["synthetic"] / len(train),
             "episode_share": sum(r["length"] for r in records) / len(train), "families": families,
             "gap_histogram": histogram(stats["gaps"]), "gap_range": [min(stats["gaps"]), max(stats["gaps"])],
@@ -255,7 +255,10 @@ def main():
     parser.add_argument("--unpaired", action="store_true", help="permute answers within each family")
     parser.add_argument("--heldout-from", type=Path, default=Path("work/corpora/tinystories-mix20-cue"))
     parser.add_argument("--seed", type=int, default=20261213)
+    parser.add_argument("--families", type=Path, help="JSON file of extra flower families: {name: {cues, cue_templates, decision_templates}}")
     arguments = parser.parse_args()
+    if arguments.families:
+        load_families(arguments.families)
     if (arguments.out / "manifest.json").exists():
         raise SystemExit(f"{arguments.out} already holds a corpus; runs pin its manifest")
     if overlap := probe_overlap():
